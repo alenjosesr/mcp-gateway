@@ -156,6 +156,7 @@ def test_the_stack_runs_the_images_just_built(service, variable):
     )
 
 
+@compose_only  # the kind setup (deploy/overlays/dev) sets no metrics token
 def test_prometheus_can_scrape_both_copies_with_the_generated_token():
     """The compose setup makes a metrics token at the first start (ADR section 16)."""
     token = compose("exec", "-T", "gateway", "cat", "/var/lib/mcpgw/metrics/token").strip()
