@@ -180,3 +180,27 @@ async def test_list_changed_reaches_a_server_address(stack, samples):
             with anyio.fail_after(15):
                 await anext(aiter(subscription))
         assert [t.name for t in await c.list_tools()] == ["get_page", "search_docs"]
+
+
+async def test_connect_settings_offer_all_servers_or_one(stack):
+    r = stack.api(
+        "POST",
+        "/api/apps",
+        json={"name": "snippets", "rules": [{"server": "tickets"}, {"server": "docs"}]},
+    )
+    created = r.json()
+    key, base = created["key"], stack.url(0)
+    assert f"gateway {base}/mcp " in created["connect"]["claude_code"]
+    assert set(created["connect_servers"]) == {"docs", "tickets"}
+    one = created["connect_servers"]["tickets"]
+    assert one["claude_code"] == (
+        f"claude mcp add --transport http tickets {base}/mcp/tickets "
+        f'--header "Authorization: Bearer {key}"'
+    )
+    assert f'"tickets": {{\n      "url": "{base}/mcp/tickets"' in one["cursor"]
+    assert f'"{base}/mcp/tickets"' in one["vscode"] and key in one["python"]
+    detail = stack.api("GET", "/api/apps/snippets").json()
+    assert "<your key>" in detail["connect_servers"]["docs"]["claude_code"]
+    assert key not in str(detail)
+    second = stack.api("POST", "/api/apps/snippets/keys", json={}).json()
+    assert second["key"] in second["connect_servers"]["docs"]["claude_code"]
