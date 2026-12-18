@@ -132,6 +132,10 @@ export interface paths {
         /**
          * Change Server
          * @description Change a server. A new address must be confirmed or needs the secret again.
+         *
+         *     ``on_change: accept`` was chosen for one address and sign-in: changing either
+         *     switches it back to ``review`` (outside the local setup), unless the same
+         *     request chooses ``accept`` again.
          */
         patch: operations["change_server_api_servers__name__patch"];
         trace?: never;
@@ -434,11 +438,15 @@ export interface paths {
          * App Budget
          * @description How much of a model's context this app's tool list takes, and which tools go unused.
          *
-         *     The tools are exactly what ``tools/list`` on ``/mcp`` gives the app; the
-         *     tokens are an estimate (``mcpgw.budget``). Calls come from the per-minute
-         *     counts, which are kept for ``MCPGW_LOG_DAYS``, so the window is the shorter
-         *     of that and 30 days. "Unused" is only claimed when the app is older than
-         *     the window; otherwise ``unused_known`` is false and the UI says so.
+         *     The tools are exactly what ``tools/list`` on ``/mcp`` gives the app (for
+         *     a person in every group its rules name, so the longest list); the
+         *     tokens are an estimate (``mcpgw.budget``). Calls come from the call log,
+         *     which is kept for ``MCPGW_LOG_DAYS``, so the window is the shorter of that
+         *     and 30 days. Only the app's own calls count: an admin's Try it run
+         *     (``via = 'try_it'``) says nothing about whether the app's model uses a
+         *     tool, and the per-minute counts can't tell those apart. "Unused" is only
+         *     claimed when the app is older than the window; otherwise ``unused_known``
+         *     is false and the UI says so.
          */
         get: operations["app_budget_api_apps__name__budget_get"];
         put?: never;
@@ -771,6 +779,32 @@ export interface paths {
         patch: operations["change_channel_api_notifications__name__patch"];
         trace?: never;
     };
+    "/api/notifications/{name}/secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * New Secret
+         * @description Sign a webhook channel's messages with a new secret. The old one stops working at once.
+         *
+         *     Returns the secret the gateway made, this once (``None`` if you sent your own).
+         */
+        post: operations["new_secret_api_notifications__name__secret_post"];
+        /**
+         * Remove Secret
+         * @description Stop signing a channel's messages.
+         */
+        delete: operations["remove_secret_api_notifications__name__secret_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/notifications/{name}/test": {
         parameters: {
             query?: never;
@@ -783,6 +817,8 @@ export interface paths {
         /**
          * Test Channel
          * @description Send a test message now and say what happened. Works on a switched-off channel too.
+         *
+         *     No database connection is held while the receiver answers (``send_now``).
          */
         post: operations["test_channel_api_notifications__name__test_post"];
         delete?: never;
@@ -1091,6 +1127,17 @@ export interface components {
              * @default false
              */
             allow_http: boolean;
+            /**
+             * Signed
+             * @description Webhook only: sign each message (X-MCPGW-Signature)
+             * @default true
+             */
+            signed: boolean;
+            /**
+             * Secret
+             * @description Webhook only: sign with this secret instead of one the gateway makes
+             */
+            secret?: string | null;
         };
         /**
          * ChannelPatch
@@ -1258,6 +1305,14 @@ export interface components {
              * @default
              */
             confirm: string;
+        };
+        /**
+         * SecretIn
+         * @description A new signing secret: your own, or leave it out to have one made.
+         */
+        SecretIn: {
+            /** Secret */
+            secret?: string | null;
         };
         /**
          * ServerIn
@@ -2886,6 +2941,76 @@ export interface operations {
                 "application/json": components["schemas"]["ChannelPatch"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    new_secret_api_notifications__name__secret_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SecretIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_secret_api_notifications__name__secret_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
