@@ -94,7 +94,7 @@ export function AdminKeys() {
           <tbody>
             {rows.map((k) => (
               <tr key={k.id}>
-                <Td>
+                <Td primary>
                   <span className="text-ink">{k.name}</span>
                   <div className="font-mono text-[12px] text-muted">{k.prefix}…</div>
                 </Td>
@@ -119,7 +119,7 @@ export function AdminKeys() {
                   )}
                 </Td>
                 <Td className="text-muted">{ago(k.last_used_at)}</Td>
-                <Td className="text-right">
+                <Td actions className="text-right">
                   <Button variant="danger" size="sm" onClick={() => (revoke.reset(), setRevoking(k))} edits>
                     Revoke
                   </Button>

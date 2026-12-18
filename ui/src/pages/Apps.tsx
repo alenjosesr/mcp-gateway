@@ -42,7 +42,7 @@ export function AppsPage() {
             <tbody className="stagger">
               {apps.data?.map((a, i) => (
                 <tr key={a.name} style={{ ["--i" as string]: i }} className="hover:bg-[var(--row-hover)]">
-                  <Td>
+                  <Td primary>
                     <Link to={`/apps/${a.name}`} className="font-mono font-medium text-ink hover:text-accent-ink hover:underline">
                       {a.name}
                     </Link>

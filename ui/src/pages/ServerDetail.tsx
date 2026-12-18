@@ -1,4 +1,4 @@
-/** Server detail: copies, tools, sign-in state with time to expiry, and the apps that use it. */
+/** Server detail: connection, tools, sign-in state with time to expiry, and the apps that use it. */
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -188,13 +188,13 @@ export function ServerDetailPage() {
                     <tr>
                       <Th>Tool</Th>
                       <Th>State</Th>
-                      <Th>Description</Th>
+                      <Th cardLabel="">Description</Th>
                     </tr>
                   </thead>
                   <tbody className="stagger">
                     {s.tools.map((t, i) => (
                       <tr key={t.id} style={{ ["--i" as string]: i }}>
-                        <Td>
+                        <Td primary>
                           <code className="font-mono text-[12.5px] text-ink">{t.exposed_name}</code>
                           <div className="mt-1 flex flex-wrap gap-1">
                             {t.may_change_data && <ChangesData />}
@@ -257,7 +257,6 @@ export function ServerDetailPage() {
                 <Item label="Address" stacked>
                   <OneLine value={s.url} copyLabel="Copy address" />
                 </Item>
-                <Item label="Copies">1 (one address per server in this release)</Item>
                 <Item label="Protocol">{s.protocol ?? "not known yet"}</Item>
                 <Item label="Server version">{s.server_version ?? "not known yet"}</Item>
                 <Item label="Time limit">{s.timeout_s} s per call</Item>

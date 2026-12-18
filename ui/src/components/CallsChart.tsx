@@ -88,7 +88,7 @@ export default function CallsChart({ stats, window, height = 200 }: { stats: Sta
             <YAxis allowDecimals={false} stroke="var(--faint)" tick={{ fontSize: 11, fill: "var(--muted)" }} tickLine={false} axisLine={false} width={44} />
             <Tooltip
               labelFormatter={(t) => fmt(Number(t))}
-              contentStyle={{ background: "var(--glass-strong)", border: "1px solid var(--rule)", borderRadius: 10, color: "var(--ink)", fontSize: 12 }}
+              contentStyle={{ background: "var(--overlay)", backdropFilter: "blur(20px)", boxShadow: "var(--overlay-shadow)", border: "1px solid var(--rule)", borderRadius: 10, color: "var(--ink)", fontSize: 12 }}
               itemStyle={{ color: "var(--ink)" }}
             />
             <Area type="monotone" dataKey="calls" name="Calls" stroke="var(--accent)" strokeWidth={1.8} fill="url(#g-calls)" isAnimationActive={false} />

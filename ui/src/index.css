@@ -44,6 +44,10 @@
 
   --glass: rgb(13 17 15 / 0.7);
   --glass-strong: rgb(13 17 15 / 0.86);
+  /* Dialogs, the menu drawer, toasts and chart tooltips: nearly solid, so what is
+     behind never reads through their text; the blur keeps the glass feel. */
+  --overlay: rgb(17 22 19 / 0.96);
+  --overlay-shadow: 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 30px 70px -20px rgb(0 0 0 / 0.85);
   --glass-border: rgb(255 255 255 / 0.09);
   --glass-edge: rgb(255 255 255 / 0.16);
   --glass-shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 18px 40px -18px rgb(0 0 0 / 0.75);
@@ -81,6 +85,8 @@
 
   --glass: rgb(255 255 255 / 0.72);
   --glass-strong: rgb(255 255 255 / 0.88);
+  --overlay: rgb(255 255 255 / 0.97);
+  --overlay-shadow: 0 1px 0 rgb(255 255 255 / 0.9) inset, 0 28px 64px -24px rgb(20 40 20 / 0.45);
   --glass-border: rgb(15 18 16 / 0.1);
   --glass-edge: rgb(255 255 255 / 0.95);
   --glass-shadow: 0 1px 0 rgb(255 255 255 / 0.8) inset, 0 16px 36px -20px rgb(20 40 20 / 0.35);
@@ -218,6 +224,83 @@ pre,
   mask-image: linear-gradient(to right, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
 }
 
+/*
+ * Phone cards (components/Table.tsx): under 768 px each row of a table is a
+ * card. The primary cell is its title; the other cells sit under it, each
+ * with its column's name (data-label) beside it; the actions cell goes last.
+ * Still a real table underneath, so screen readers keep rows and columns.
+ */
+@media (max-width: 767.98px) {
+  .table-cards {
+    overflow-x: visible;
+    mask-image: none !important;
+  }
+  .table-cards table {
+    display: block;
+    min-width: 0;
+  }
+  .table-cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .table-cards tbody {
+    display: block;
+  }
+  .table-cards tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.3rem;
+    padding: 0.875rem 1.25rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  .table-cards tr:last-child {
+    border-bottom: 0;
+  }
+  .table-cards td {
+    display: grid;
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+    align-items: baseline;
+    gap: 0.75rem;
+    padding: 0;
+    border: 0;
+    max-width: none;
+    min-width: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  .table-cards td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  /* The title, a cell without a column name, and the actions take the whole width. */
+  .table-cards td[data-primary],
+  .table-cards td[data-actions],
+  .table-cards td:not([data-label]) {
+    display: block;
+  }
+  .table-cards td[data-primary]::before,
+  .table-cards td[data-actions]::before,
+  .table-cards td:not([data-label])::before {
+    content: none;
+  }
+  .table-cards td[data-primary] {
+    padding-bottom: 0.2rem;
+  }
+  .table-cards td[data-actions] {
+    padding-top: 0.4rem;
+  }
+  /* A column hidden on narrow screens stays hidden on a card. */
+  .table-cards td.hidden {
+    display: none;
+  }
+}
+
 /* The page heading takes focus after navigation (Layout.tsx) so screen readers start there;
    it isn't a control, so it draws no focus ring. */
 h1[tabindex="-1"]:focus {
@@ -321,6 +404,14 @@ h1[tabindex="-1"]:focus {
 .glass-strong {
   background: var(--glass-strong);
 }
+/* A surface over the page (dialog, drawer, toast): opaque enough to read on any
+   background, with a strong blur so the page still glows through as colour. */
+.glass-overlay {
+  background: var(--overlay);
+  box-shadow: var(--overlay-shadow);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+}
 .lift {
   transition:
     transform 0.25s var(--ease-out),
@@ -367,7 +458,7 @@ h1[tabindex="-1"]:focus {
 
 /* ---------- Motion ---------- */
 .page-enter {
-  animation: page-in 0.38s var(--ease-out) both;
+  animation: page-in 0.38s var(--ease-out) backwards;
 }
 @keyframes page-in {
   from {
@@ -376,7 +467,7 @@ h1[tabindex="-1"]:focus {
   }
 }
 .stagger > * {
-  animation: row-in 0.4s var(--ease-out) both;
+  animation: row-in 0.4s var(--ease-out) backwards;
   animation-delay: calc(min(var(--i, 0), 12) * 35ms);
 }
 @keyframes row-in {
@@ -432,7 +523,7 @@ h1[tabindex="-1"]:focus {
 
 /* Test steps: a tick that draws itself, a cross that shakes. */
 .step-in {
-  animation: row-in 0.35s var(--ease-out) both;
+  animation: row-in 0.35s var(--ease-out) backwards;
 }
 .tick path {
   stroke-dasharray: 24;
@@ -510,7 +601,7 @@ h1[tabindex="-1"]:focus {
 
 /* Toasts spring in. */
 .toast-in {
-  animation: toast-in 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  animation: toast-in 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
 }
 @keyframes toast-in {
   from {
@@ -521,7 +612,7 @@ h1[tabindex="-1"]:focus {
 
 /* Chart reveal: a wipe from the left. */
 .chart-reveal {
-  animation: chart-in 0.9s var(--ease-out) both;
+  animation: chart-in 0.9s var(--ease-out) backwards;
 }
 @keyframes chart-in {
   from {
@@ -544,7 +635,7 @@ dialog {
   width: 100%;
 }
 dialog[open] {
-  animation: dialog-in 0.28s var(--ease-out) both;
+  animation: dialog-in 0.28s var(--ease-out) backwards;
 }
 @keyframes dialog-in {
   from {
@@ -552,8 +643,16 @@ dialog[open] {
     transform: translateY(10px) scale(0.98);
   }
 }
+/* The scrim behind a modal: dims and blurs the page, so only the dialog reads.
+   Set per theme on the selector, not with variables: older browsers don't let
+   ::backdrop inherit custom properties. */
 dialog::backdrop {
-  background: rgb(4 8 6 / 0.6);
+  background: rgb(4 8 6 / 0.62);
+  backdrop-filter: blur(6px) saturate(120%);
+  -webkit-backdrop-filter: blur(6px) saturate(120%);
+}
+[data-theme="light"] dialog::backdrop {
+  background: rgb(24 32 26 / 0.36);
 }
 
 /* The menu drawer on narrow screens: full height, on the left, slides in. */
@@ -567,7 +666,7 @@ dialog.drawer {
   padding: 0.75rem 0 0.75rem 0.75rem;
 }
 dialog.drawer[open] {
-  animation: drawer-in 0.32s var(--ease-out) both;
+  animation: drawer-in 0.32s var(--ease-out) backwards;
 }
 @keyframes drawer-in {
   from {

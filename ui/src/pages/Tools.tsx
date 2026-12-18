@@ -41,14 +41,14 @@ export function ToolsPage() {
                 {/* The tool name starts with its server, so narrow screens drop this column. */}
                 <Th className="hidden lg:table-cell">Server</Th>
                 <Th>State</Th>
-                <Th>Apps that can call it</Th>
-                <Th>Description</Th>
+                <Th cardLabel="Apps">Apps that can call it</Th>
+                <Th cardLabel="">Description</Th>
               </tr>
             </thead>
             <tbody className="stagger">
               {rows.map((t, i) => (
                 <tr key={t.name} style={{ ["--i" as string]: i }} className="hover:bg-[var(--row-hover)]">
-                  <Td className="whitespace-nowrap">
+                  <Td primary className="whitespace-nowrap">
                     {/* Identifiers never break at a hyphen or underscore; a very long one is cut, whole in the tooltip. */}
                     <code title={t.name} className="block w-max max-w-[22rem] truncate font-mono text-[12.5px] font-medium text-ink">
                       {t.name}

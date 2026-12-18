@@ -242,7 +242,7 @@ export function AppDetailPage() {
                 <tbody>
                   {a.keys.map((k) => (
                     <tr key={k.id}>
-                      <Td>
+                      <Td primary>
                         <code className="font-mono text-[12.5px] text-ink">{k.prefix}…</code>
                         <div className="text-[12px] text-muted">{k.name}</div>
                       </Td>
@@ -253,7 +253,7 @@ export function AppDetailPage() {
                         {k.expires_soon && <div className="text-[12px] text-warn">Add a new key soon.</div>}
                       </Td>
                       <Td className="text-muted">{ago(k.last_used_at)}</Td>
-                      <Td className="text-right">
+                      <Td actions className="text-right">
                         <Button variant="danger" size="sm" onClick={() => setDeletingKey(k.id)} edits>
                           Delete
                         </Button>
