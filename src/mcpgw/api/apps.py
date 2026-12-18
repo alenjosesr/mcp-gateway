@@ -14,8 +14,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from mcpgw import budget, identity
+from mcpgw.api import try_run
 from mcpgw.api.deps import Editor, Session, State, Viewer
-from mcpgw.db.models import GROUPS_FORMAT, ApiKey, App, AppClient, CallStats, Rule, Server
+from mcpgw.db.models import GROUPS_FORMAT, ApiKey, App, AppClient, CallLog, Rule, Server
 from mcpgw.names import check_name
 from mcpgw.registry import managed
 from mcpgw.registry.changes import record
@@ -348,10 +349,13 @@ async def app_budget(name: str, session: Session, state: State, _: Viewer) -> di
     """How much of a model's context this app's tool list takes, and which tools go unused.
 
     The tools are exactly what ``tools/list`` on ``/mcp`` gives the app; the
-    tokens are an estimate (``mcpgw.budget``). Calls come from the per-minute
-    counts, which are kept for ``MCPGW_LOG_DAYS``, so the window is the shorter
-    of that and 30 days. "Unused" is only claimed when the app is older than
-    the window; otherwise ``unused_known`` is false and the UI says so.
+    tokens are an estimate (``mcpgw.budget``). Calls come from the call log,
+    which is kept for ``MCPGW_LOG_DAYS``, so the window is the shorter of that
+    and 30 days. Only the app's own calls count: an admin's Try it run
+    (``via = 'try_it'``) says nothing about whether the app's model uses a
+    tool, and the per-minute counts can't tell those apart. "Unused" is only
+    claimed when the app is older than the window; otherwise ``unused_known``
+    is false and the UI says so.
     """
     app = await _get(session, name)
     rules = (await budget.stored_rules(session, app.id)).get(app.id, ())
@@ -364,14 +368,13 @@ async def app_budget(name: str, session: Session, state: State, _: Viewer) -> di
         (server, tool): (int(calls), last)
         for server, tool, calls, last in (
             await session.execute(
-                select(
-                    CallStats.server,
-                    CallStats.tool,
-                    func.sum(CallStats.count),
-                    func.max(CallStats.minute),
+                select(CallLog.server, CallLog.tool, func.count(), func.max(CallLog.ts))
+                .where(
+                    CallLog.app == app.name,
+                    CallLog.ts >= since,
+                    CallLog.via.is_distinct_from(try_run.VIA),
                 )
-                .where(CallStats.app == app.name, CallStats.minute >= since)
-                .group_by(CallStats.server, CallStats.tool)
+                .group_by(CallLog.server, CallLog.tool)
             )
         ).all()
     }

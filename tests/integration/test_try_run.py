@@ -13,6 +13,7 @@ import time
 
 import httpx2
 import pytest
+from fastmcp import Client
 
 from mcpgw.crypto import Vault
 from mcpgw.gateway.calllog import person_label
@@ -223,6 +224,33 @@ async def test_csrf_origin_and_confirmation_are_checked_before_anything_runs(sta
 
     after = stack.api("GET", "/api/activity/changes").json()
     assert len(after) == before  # nothing ran, so nothing is on record
+
+
+async def test_try_it_runs_dont_count_as_the_apps_own_use(stack):
+    """The context budget's "used in the last N days" is the app's own calls only.
+
+    An admin trying a tool says nothing about whether the app's model uses it.
+    """
+    key = stack.add_app(
+        "budgeted", [{"server": "tickets", "tools": ["get_ticket", "search_tickets"]}]
+    )
+    tried = run(stack, "budgeted", "tickets_get_ticket", {"number": 1})
+    assert tried.status_code == 200, tried.text
+    await logged(stack, tried.json()["call_id"])
+    async with Client(stack.mcp(0), auth=key) as c:
+        await c.call_tool("tickets_search_tickets", {"text": "vpn"})
+
+    async def counted():
+        tools = {
+            t["name"]: t for t in stack.api("GET", "/api/apps/budgeted/budget").json()["tools"]
+        }
+        return tools["tickets_search_tickets"]["calls"] == 1 and tools
+
+    tools = await eventually(counted, timeout=15)
+    assert tools["tickets_get_ticket"]["calls"] == 0
+    assert tools["tickets_get_ticket"]["unused"] is True
+    assert tools["tickets_get_ticket"]["last_called_at"] is None
+    assert tools["tickets_search_tickets"]["last_called_at"] is not None
 
 
 async def test_each_admin_has_a_small_rate_limit_of_their_own(stack):
