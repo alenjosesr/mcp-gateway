@@ -139,10 +139,14 @@ def _listen(address: str, port: int, host: str, context: ssl.SSLContext) -> str 
             socket.create_connection((address, port), timeout=DIAGNOSE_S) as raw,
             context.wrap_socket(raw, server_hostname=host) as connection,
         ):
-            data = connection.recv(1)
-    except (ssl.SSLEOFError, ssl.SSLZeroReturnError):
-        return CLOSED_AFTER_HANDSHAKE
+            # The handshake finished. A server that accepts us now waits for a request.
+            try:
+                data = connection.recv(1)
+            except (ssl.SSLEOFError, ssl.SSLZeroReturnError):
+                return CLOSED_AFTER_HANDSHAKE
     except ssl.SSLError as error:
+        # A closed connection *during* the handshake (a reset, an overloaded
+        # server) says nothing about our certificate; only a named alert does.
         alert = _alert(error)
         return f"The server refused the client certificate ({alert})" if alert else None
     except OSError:  # a time-out included: the server is waiting for a request

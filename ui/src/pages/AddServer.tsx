@@ -422,9 +422,14 @@ function SignInStep({
   const chosen = existing.data?.find((s) => s.name === form.existing);
   const existingNeedsSecret =
     chosen && (chosen.type === "fixed" || chosen.type === "basic" || ((chosen.settings.extra_headers as HeaderRow[] | undefined) ?? []).some((h) => h.secret));
-  // Only the secrets that are sent as they are; a client certificate's key isn't asked again.
+  // Only the secrets that are sent as they are. A fetched or file token's own
+  // secret never reaches the server, and a client certificate's key isn't asked again.
+  const tokenType = chosen?.type === "service_token" || chosen?.type === "token_file";
   const existingKeys = chosen
-    ? [...types[chosen.type].secrets, ...((chosen.settings.extra_headers as HeaderRow[] | undefined) ?? []).filter((h) => h.secret).map((h) => `header:${h.name}`)]
+    ? [
+        ...(tokenType ? [] : types[chosen.type].secrets),
+        ...((chosen.settings.extra_headers as HeaderRow[] | undefined) ?? []).filter((h) => h.secret).map((h) => `header:${h.name}`),
+      ]
     : [];
 
   const signInName = signInNameOf(form);

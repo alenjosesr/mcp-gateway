@@ -50,11 +50,17 @@ def tls_for(sign_in: SignInSnap | None) -> TLS | None:
         cert = _read(settings.client_cert_file, "client certificate file")
         key = _read(settings.client_key_file, "client key file")
     elif settings.client_cert_pem:
-        cert, key = settings.client_cert_pem, sign_in.values["client_key"].reveal()
+        stored = sign_in.values.get("client_key")
+        if stored is None:
+            raise SignInFailed("the client certificate's key is missing. Enter it again")
+        cert, key = settings.client_cert_pem, stored.reveal()
     tls = TLS(settings.ca_pem, cert, key)
     try:
         tls.context()
-    except (ValueError, OSError) as error:  # ssl.SSLError is an OSError
+    except Exception as error:
+        # Whatever the file holds (an encrypted key is a TypeError, an unknown
+        # one UnsupportedAlgorithm), calls and health checks must see a sign-in
+        # problem, not an unexpected error that stops a check round.
         reason = getattr(error, "reason", None) or type(error).__name__
         raise SignInFailed(f"the client certificate or its key can't be used ({reason})") from None
     return tls

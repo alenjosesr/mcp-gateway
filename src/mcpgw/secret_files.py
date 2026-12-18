@@ -90,7 +90,18 @@ def resolve(name: str) -> Path:
 
 
 def read(name: str) -> str:
-    """The text of a secret file, read again only when the file changed."""
+    """The text of a secret file, read again only when the file changed.
+
+    Tried twice: Kubernetes switches ``..data`` and then deletes the old
+    folder, so a read that falls in between fails once and works right after.
+    """
+    try:
+        return _read(name)
+    except SecretFileError:
+        return _read(name)
+
+
+def _read(name: str) -> str:
     real = resolve(name)
     try:
         info = real.stat()
@@ -103,6 +114,10 @@ def read(name: str) -> str:
         # O_NOFOLLOW: the real path has no links left; if one appeared since, refuse it.
         fd = os.open(real, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "rb") as file:
+            opened = os.fstat(file.fileno())
+            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                # A folder on the way was swapped since resolve(): don't trust what we opened.
+                raise SecretFileError(f"{name} changed while it was read; try again")
             data = file.read(MAX_BYTES + 1)
     except OSError:
         raise SecretFileError(f"{name} can't be read") from None

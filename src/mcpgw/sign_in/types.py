@@ -117,6 +117,13 @@ class Common(BaseModel):
             raise ValueError("give a pasted client certificate or certificate files, not both")
         if bool(self.client_cert_file) != bool(self.client_key_file):
             raise ValueError("a client certificate file needs its key file, and the other way")
+        for name in ("ca_pem", "client_cert_pem"):
+            if "PRIVATE KEY" in (getattr(self, name) or ""):
+                # Settings are stored as they are and shown back; a key belongs in a secret.
+                raise ValueError(
+                    "the certificate text contains a private key. Paste only the "
+                    "certificate here; the key goes in the client key field, which is encrypted"
+                )
         if self.client_cert_pem:
             check_client_certificate(self.client_cert_pem)
         return self
@@ -248,6 +255,9 @@ class ServiceTokenSettings(Common):
         if self.send_credentials == "headers":
             check_header_name(self.credential_names.id)
             check_header_name(self.credential_names.secret)
+        if self.send_credentials == "private_key_jwt" and self.method != "POST":
+            # RFC 7523 sends the assertion in a form body; in a URL it ends up in logs.
+            raise ValueError("a signed assertion is sent with POST only")
         return self
 
     @property

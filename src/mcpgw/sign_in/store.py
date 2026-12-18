@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mcpgw import secret_files
 from mcpgw.crypto import Vault
 from mcpgw.db.models import Server, ServerCopy, SignIn, SignInToken
+from mcpgw.registry.snapshot import TOKEN_TYPES
 from mcpgw.sign_in.service_token import signing_key
 from mcpgw.sign_in.types import parse_settings, secret_fields, to_store
 from mcpgw.tls import check_client_certificate
@@ -74,6 +75,22 @@ def check_files(settings: Any) -> None:
             raise SignInProblem(f"{str(error)[:1].upper()}{str(error)[1:]}.") from None
 
 
+def _header_secrets(settings: Any, secrets: dict[str, str]) -> dict[str, str]:
+    """Take the secret header values out of ``secrets``, trimmed and checked."""
+    headers: dict[str, str] = {}
+    for header in settings.extra_headers:
+        if header.secret:
+            raw = secrets.pop(f"header:{header.name}", None)
+            if raw is None or not str(raw).strip():
+                raise SignInProblem(f"The value of the secret header {header.name} is required.")
+            if any(c in str(raw) for c in "\r\n"):
+                raise SignInProblem(
+                    f"The value of the secret header {header.name} contains a line break."
+                )
+            headers[header.name] = str(raw).strip()
+    return headers
+
+
 def clean_secrets(
     kind: str, settings: Any, secrets: dict[str, str] | None, *, client_key: bool = True
 ) -> dict[str, Any]:
@@ -96,17 +113,7 @@ def clean_secrets(
             raise SignInProblem(f"The {field.replace('_', ' ')} contains a line break.")
         values[field] = value
     check_keys(settings, values)
-    headers: dict[str, str] = {}
-    for header in settings.extra_headers:
-        if header.secret:
-            raw = secrets.pop(f"header:{header.name}", None)
-            if raw is None or not str(raw).strip():
-                raise SignInProblem(f"The value of the secret header {header.name} is required.")
-            if any(c in str(raw) for c in "\r\n"):
-                raise SignInProblem(
-                    f"The value of the secret header {header.name} contains a line break."
-                )
-            headers[header.name] = str(raw).strip()
+    headers = _header_secrets(settings, secrets)
     if secrets:
         raise SignInProblem(f"Unknown secret fields: {', '.join(sorted(secrets))}")
     return {"values": values, "headers": headers}
@@ -218,9 +225,15 @@ async def bind_server(
                 f"The address of {server} is new for the sign-in {row.name}. "
                 "Enter its secret again."
             )
-        fresh = clean_secrets(row.type, settings, secrets, client_key=False)
-        stored = {k: blob.get(k, {}) for k in ("values", "headers")}
-        stored["values"] = {k: v for k, v in stored["values"].items() if k != "client_key"}
+        if row.type in TOKEN_TYPES:
+            # The client secret or private key never reaches the server, only
+            # the secret headers do: those are what confirm the new address.
+            fresh = {"headers": _header_secrets(settings, dict(secrets))}
+            stored = {"headers": blob.get("headers", {})}
+        else:
+            fresh = clean_secrets(row.type, settings, secrets, client_key=False)
+            stored = {k: blob.get(k, {}) for k in ("values", "headers")}
+            stored["values"] = {k: v for k, v in stored["values"].items() if k != "client_key"}
         if fresh != stored:
             raise SignInProblem(
                 "The secret you entered doesn't match the stored one. To "

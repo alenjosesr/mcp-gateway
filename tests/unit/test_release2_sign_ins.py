@@ -497,3 +497,78 @@ async def test_a_checked_host_without_addresses_is_refused_not_resolved_again():
     bound = PinnedTransport(trust_env=False, host="pinned.invalid", addresses=())
     with pytest.raises(EgressDenied, match="no approved address"):
         await bound.handle_async_request(httpx2.Request("GET", "http://pinned.invalid/"))
+
+
+def test_a_private_key_is_never_accepted_in_a_certificate_field():
+    """Settings are stored as they are and shown back; a pasted bundle would leak the key."""
+    mine = Authority().issue("gw", client=True)
+    for field in ("client_cert_pem", "ca_pem"):
+        with pytest.raises(ValueError, match="contains a private key"):
+            parse_settings({"type": "none", field: mine.cert + mine.key})
+
+
+def test_a_signed_assertion_is_never_sent_in_a_url():
+    with pytest.raises(ValueError, match="POST only"):
+        _jwt_settings("ES256", method="GET")
+
+
+def test_an_encrypted_key_file_is_a_sign_in_failure(folder):
+    from cryptography.hazmat.primitives import serialization
+
+    from mcpgw.sign_in.headers import tls_for
+
+    ca = Authority()
+    mine = ca.issue("gw", client=True)
+    key = serialization.load_pem_private_key(mine.key.encode(), None)
+    locked = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(b"pass"),
+    ).decode()
+    _kubernetes_secret(folder, {"tls.crt": mine.cert, "tls.key": locked}, "v1")
+    snap = _snap("none", {"client_cert_file": "tls.crt", "client_key_file": "tls.key"})
+    with pytest.raises(SignInFailed, match="can't be used"):
+        tls_for(snap)
+    pasted = _snap("none", {"client_cert_pem": mine.cert})  # its key was never stored
+    with pytest.raises(SignInFailed, match="key is missing"):
+        tls_for(pasted)
+
+
+def test_diagnosis_does_not_blame_the_certificate_for_a_reset_handshake(monkeypatch):
+    """Only a named alert, or a close after a finished handshake, points at the certificate."""
+    import socket as socket_module
+    import threading
+
+    from mcpgw.upstream import CLOSED_AFTER_HANDSHAKE, _listen
+
+    listener = socket_module.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+
+    def drop_at_once():
+        conn, _ = listener.accept()
+        conn.close()  # mid-handshake, like a load balancer reset
+
+    threading.Thread(target=drop_at_once, daemon=True).start()
+    try:
+        result = _listen("127.0.0.1", port, "127.0.0.1", ssl.create_default_context())
+    finally:
+        listener.close()
+    assert result is None and result != CLOSED_AFTER_HANDSHAKE
+
+
+async def test_a_new_address_for_a_signed_assertion_needs_only_its_secret_headers():
+    """The private key never reaches the server, so it isn't asked for again."""
+    from mcpgw.crypto import Vault
+    from mcpgw.db.models import SignIn
+    from mcpgw.sign_in.store import bind_server
+
+    vault = Vault([Vault.new_key().encode()])
+    settings = _jwt_settings("ES256", extra_headers=[{"name": "X-Api-Key", "secret": True}])
+    values = {"private_key": key_pem(ec_key())}
+    blob = {"values": values, "headers": {"X-Api-Key": "k-123"}, "bound": {"servers": {}}}
+    row = SignIn(name="s", type="service_token", used_by=["a"])
+    row.settings, row.secret = settings.model_dump(mode="json"), vault.encrypt_json(blob)
+    with pytest.raises(SignInProblem, match="doesn't match"):
+        await bind_server(None, vault, row, "b", "https://b/mcp", {"header:X-Api-Key": "wrong"})
+    await bind_server(None, vault, row, "b", "https://b/mcp", {"header:X-Api-Key": "k-123"})
+    assert vault.decrypt_json(row.secret)["bound"]["servers"]["b"] == "https://b/mcp"

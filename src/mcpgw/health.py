@@ -195,7 +195,7 @@ async def probe(
             refused = certificate_refused(error)
             if refused:
                 refused = f"The server refused the client certificate ({refused})"
-            elif code is None:
+            elif code is None and result.signed_in:  # a sign-in failure already says why
                 refused = await diagnose_certificate(url, tls)
             if refused:
                 result.reachable, result.signed_in = True, False
