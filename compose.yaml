@@ -1,0 +1,158 @@
+# The local setup (ADR section 5): `podman compose up` or `docker compose up`.
+#
+# Starts Postgres, creates a random encryption key in a volume, runs the
+# gateway (both roles in one container) and two sample MCP servers, one behind
+# a fake token service. Ports are open on this computer only. Open the link the
+# gateway prints, or run:  podman compose exec gateway mcpgw admin-link
+#
+# Two gateway copies (for testing what production does):
+#   podman compose --profile ha up
+#
+# The sample credentials below are for this local setup only.
+
+name: mcp-gateway
+
+x-gateway-env: &gateway-env
+  MCPGW_DATABASE_URL: postgresql://mcpgw:mcpgw@postgres:5432/mcpgw
+  MCPGW_PUBLIC_URL: http://localhost:${MCPGW_HTTP_PORT:-8080}
+  MCPGW_LOCAL_SETUP: "true"
+  MCPGW_ALLOWED_HOSTS: gateway:8080,gateway-2:8080,localhost:${MCPGW_HTTP_PORT_2:-8082},127.0.0.1:${MCPGW_HTTP_PORT_2:-8082}
+  MCPGW_SAMPLES: >-
+    [{"name":"tickets","title":"Ticket server","owner":"support-platform",
+      "url":"http://tickets:9001/mcp","allow_http":true,
+      "sign_in":{"mode":"new","name":"company-token","type":"service_token",
+        "settings":{"token_url":"http://tokens:9000/oauth/token","client_id":"support-platform",
+          "send_credentials":"headers",
+          "credential_names":{"id":"X-Client-Id","secret":"X-Client-Secret"},
+          "response":{"token":"serviceAccessToken","expires_in":"expires_in"}},
+        "secrets":{"client_secret":"sample-secret-local-only"}}},
+     {"name":"docs","title":"Documentation","owner":"docs-team",
+      "url":"http://docs:9002/mcp","allow_http":true,
+      "sign_in":{"mode":"new","name":"docs-key","type":"fixed",
+        "settings":{"header":"X-Api-Key","prefix":""},
+        "secrets":{"value":"docs-key-local-only"}}}]
+
+x-gateway: &gateway
+  build: {context: ., dockerfile: Containerfile, target: runtime}
+  image: localhost/mcp-gateway:dev
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes: [keys:/var/lib/mcpgw/keys:ro]
+  extra_hosts: ["host.containers.internal:host-gateway"]
+  depends_on:
+    postgres: {condition: service_healthy}
+    keys: {condition: service_completed_successfully}
+    # Local setup only: start after the sample token service and stop before it,
+    # so no copy fetches a token while that service is being replaced.
+    tokens: {condition: service_healthy}
+  restart: unless-stopped
+  # Defined here rather than in the image: Podman builds OCI images, which
+  # have no HEALTHCHECK field. Kubernetes uses its own probes (release 2).
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2).status == 200 else 1)"]
+    interval: 3s
+    timeout: 3s
+    start_period: 20s
+    retries: 20
+
+# The samples write nothing; /tmp is there for libraries that expect it.
+x-sample: &sample
+  build: {context: ., dockerfile: Containerfile, target: samples}
+  image: localhost/mcp-gateway-samples:dev
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-sample-health: &sample-health
+  test: ["CMD", "python", "-c", "import os,socket; socket.create_connection(('127.0.0.1', int(os.environ['PORT'])), 2)"]
+  interval: 2s
+  timeout: 3s
+  retries: 30
+
+services:
+  postgres:
+    # postgres:18-alpine, pinned by digest (multi-arch index)
+    image: docker.io/library/postgres@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    environment:
+      POSTGRES_USER: mcpgw
+      POSTGRES_PASSWORD: mcpgw
+      POSTGRES_DB: mcpgw
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mcpgw"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  keys:
+    image: localhost/mcp-gateway:dev
+    build: {context: ., dockerfile: Containerfile, target: runtime}
+    command: ["keygen", "--output", "/var/lib/mcpgw/keys/encryption.key"]
+    volumes: [keys:/var/lib/mcpgw/keys]
+    restart: "no"
+
+  gateway:
+    <<: *gateway
+    environment:
+      <<: *gateway-env
+      MCPGW_ROLE: all
+      MCPGW_COPY_ID: gateway-1
+    ports: ["127.0.0.1:${MCPGW_HTTP_PORT:-8080}:8080"]
+
+  gateway-2:
+    <<: *gateway
+    profiles: [ha]
+    environment:
+      <<: *gateway-env
+      MCPGW_ROLE: gateway
+      MCPGW_COPY_ID: gateway-2
+    ports: ["127.0.0.1:${MCPGW_HTTP_PORT_2:-8082}:8080"]
+
+  tokens:
+    <<: *sample
+    healthcheck: *sample-health
+    command: ["/app/samples/tokens.py"]
+    environment:
+      PORT: "9000"
+      SAMPLE_CLIENT_ID: support-platform
+      SAMPLE_CLIENT_SECRET: sample-secret-local-only
+      SAMPLE_TOKEN_LIFETIME: "120"
+      SAMPLE_TEST_HOOKS: "${SAMPLE_TEST_HOOKS:-0}"
+    ports: ["127.0.0.1:${SAMPLE_TOKENS_PORT:-9000}:9000"]
+
+  tickets:
+    <<: *sample
+    healthcheck: *sample-health
+    command: ["/app/samples/tickets.py"]
+    environment:
+      PORT: "9001"
+      SAMPLE_TOKENS_URL: http://tokens:9000
+      SAMPLE_TEST_HOOKS: "${SAMPLE_TEST_HOOKS:-0}"
+    ports: ["127.0.0.1:${SAMPLE_TICKETS_PORT:-9001}:9001"]
+    depends_on: [tokens]
+
+  docs:
+    <<: *sample
+    healthcheck: *sample-health
+    command: ["/app/samples/docs.py"]
+    environment:
+      PORT: "9002"
+      SAMPLE_DOCS_KEY: docs-key-local-only
+    depends_on: [tokens]
+
+  # `make demo` only: the demo apps keep making real calls, so charts have a
+  # shape. Reads the keys scripts/seed_demo.py wrote to .local/.
+  demo-traffic:
+    <<: *sample
+    profiles: [demo]
+    command: ["/app/samples/traffic.py"]
+    volumes: ["./.local:/demo:ro,z"]
+    depends_on:
+      gateway: {condition: service_healthy}
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  keys:

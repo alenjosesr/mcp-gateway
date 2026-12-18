@@ -1,0 +1,67 @@
+# Everyday commands. Run `make help` for the list.
+SHELL := /bin/bash
+COMPOSE ?= podman compose
+DEMO_PORT ?= 8080
+E2E_ENV := MCPGW_HTTP_PORT=18080 MCPGW_HTTP_PORT_2=18082 SAMPLE_TOKENS_PORT=19000 \
+           SAMPLE_TICKETS_PORT=19001 SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-e2e
+UI_E2E_ENV := MCPGW_HTTP_PORT=28080 SAMPLE_TOKENS_PORT=29000 SAMPLE_TICKETS_PORT=29001 \
+              SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-ui-e2e
+
+.PHONY: help install lint test ui image up demo down logs admin-link e2e up-e2e down-e2e ui-e2e
+
+help:  ## List the commands
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+
+install:  ## Install Python and UI dependencies
+	uv sync
+	cd ui && npm ci
+
+lint:  ## Lint and check formatting
+	uv run ruff check src samples scripts tests
+	uv run ruff format --check src samples scripts tests
+
+test:  ## Unit and integration tests (real Postgres in Podman, real servers, two copies)
+	uv run pytest tests/unit tests/integration -q
+
+ui:  ## Build the UI into src/mcpgw/ui_dist
+	cd ui && npm run build
+
+image:  ## Build the gateway and samples images
+	podman build -t localhost/mcp-gateway:dev --target runtime .
+	podman build -t localhost/mcp-gateway-samples:dev --target samples .
+
+up:  ## Start the local setup (gateway, Postgres, two sample servers)
+	$(COMPOSE) up -d --build
+	@echo "Open the admin link:"; sleep 3; $(COMPOSE) exec -T gateway mcpgw admin-link
+
+demo: image  ## Start the local setup filled with sample servers, apps and calls (DEMO_PORT=8090 if 8080 is taken)
+	MCPGW_HTTP_PORT=$(DEMO_PORT) $(COMPOSE) up -d --wait
+	MCPGW_HTTP_PORT=$(DEMO_PORT) MCPGW_COMPOSE="$(COMPOSE)" \
+	  uv run python scripts/seed_demo.py --url http://localhost:$(DEMO_PORT)
+	MCPGW_HTTP_PORT=$(DEMO_PORT) $(COMPOSE) --profile demo up -d demo-traffic
+	@echo "Demo traffic is running (calls every second or so). Stop everything with: make down"
+
+down:  ## Stop the local setup and the demo traffic (keeps data; add -v to the command to wipe it)
+	$(COMPOSE) --profile demo down
+
+logs:  ## Follow the gateway logs
+	$(COMPOSE) logs -f gateway
+
+admin-link:  ## Print a new one-time admin link
+	$(COMPOSE) exec -T gateway mcpgw admin-link
+
+up-e2e: image  ## Start a separate stack for end-to-end tests (two gateway copies, test hooks)
+	$(E2E_ENV) $(COMPOSE) --profile ha up -d --wait
+
+down-e2e:  ## Remove the end-to-end stack and its data
+	$(E2E_ENV) $(COMPOSE) --profile ha down -v
+
+e2e: up-e2e  ## End-to-end tests against the compose stack, API and browser
+	$(E2E_ENV) MCPGW_COMPOSE="$(COMPOSE)" uv run pytest tests/e2e -m e2e -q
+
+ui-e2e: image  ## Browser tests (Playwright, installed Chrome) against a fresh compose stack, removed afterwards
+	$(UI_E2E_ENV) $(COMPOSE) up -d --wait
+	cd ui && E2E_BASE_URL=http://localhost:28080 \
+	  E2E_TICKETS_CONTROL=http://127.0.0.1:29001/control \
+	  E2E_ADMIN_LINK_CMD="env $(UI_E2E_ENV) $(COMPOSE) exec -T gateway mcpgw admin-link" \
+	  npx playwright test; status=$$?; cd .. && $(UI_E2E_ENV) $(COMPOSE) down -v; exit $$status
