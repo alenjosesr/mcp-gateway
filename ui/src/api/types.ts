@@ -149,7 +149,7 @@ export interface AppBudget {
   window: { days: number; wanted_days: number; since: ISODate; app_created_at: ISODate };
   /** False while the app is younger than the window: "not called yet", not "unused". */
   unused_known: boolean;
-  /** `covers`: every tool the rules give the app on that server, served right now or not. */
+  /** `covers`: every tool an "all-approved" rule on that server gives, served right now or not. Group rules count as if the person were in every group. */
   servers: { server: string; tools: number; tokens: number; covers: string[] }[];
   rules: Rule[];
   tools: BudgetTool[];

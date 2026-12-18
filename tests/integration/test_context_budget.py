@@ -39,7 +39,7 @@ def _without(b: dict, removed: set[str]) -> list[dict]:
         base = covers[r["server"]] if r["tools"] == "all-approved" else r["tools"]
         left = [t for t in base if (r["server"], t) not in gone]
         if left:
-            out.append({"server": r["server"], "tools": left})
+            out.append({**r, "tools": left})  # keeps the groups
     return out
 
 
@@ -229,4 +229,38 @@ async def test_removing_unused_tools_leaves_exactly_the_rest(stack):
     assert sorted(changes[0]["after"]["rules"], key=lambda r: r["server"]) == [
         {"server": "docs", "tools": ["search_docs"]},
         {"server": "tickets", "tools": ["get_ticket"]},
+    ]
+
+
+async def test_rules_for_some_groups_count_and_keep_their_groups(stack):
+    stack.add_app(
+        "cb-groups",
+        [
+            {"server": "tickets", "tools": ["get_ticket", "search_tickets"]},
+            {"server": "tickets", "tools": "all-approved", "groups": ["/support-leads"]},
+            {"server": "docs", "tools": ["get_page"], "groups": ["/staff"]},
+        ],
+    )
+    b = _budget(stack, "cb-groups")
+    names = {t["name"] for t in b["tools"]}
+    # Tools only a group gets are in the budget, so they can be found and taken out.
+    assert {"tickets_delete_ticket", "docs_get_page"} <= names
+    by_server = {s["server"]: s for s in b["servers"]}
+    approved = sorted(t["tool"] for t in b["tools"] if t["server"] == "tickets")
+    assert by_server["tickets"]["covers"] == approved  # what all-approved gives, not the list
+    assert {"server": "docs", "tools": ["get_page"], "groups": ["/staff"]} in b["rules"]
+
+    rules = _without(b, {"tickets_search_tickets", "docs_get_page"})
+    assert stack.api("PUT", "/api/apps/cb-groups/rules", json=rules).status_code == 200
+    back = sorted(
+        stack.api("GET", "/api/apps/cb-groups").json()["rules"],
+        key=lambda r: (r["server"], r.get("groups") or []),
+    )
+    assert back == [
+        {"server": "tickets", "tools": ["get_ticket"]},
+        {
+            "server": "tickets",
+            "tools": [t for t in approved if t != "search_tickets"],
+            "groups": ["/support-leads"],
+        },
     ]
