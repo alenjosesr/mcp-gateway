@@ -86,11 +86,14 @@ async def _get(session, name: str) -> NotifyChannel:
     return row
 
 
-async def _check_and_allow(session, state, url: str, kind: str, allow_http: bool) -> str:
+async def _check_and_allow(
+    session, state, url: str, kind: str, allow_http: bool, channel: str
+) -> str:
     """Refuse an address the gateway may not reach; otherwise allow its host. Returns the host.
 
     The check runs against the host rule as it will be after saving, so a
-    refusal leaves nothing behind (the caller doesn't commit).
+    refusal leaves nothing behind (the caller doesn't commit). A new host
+    records the channel that added it, so Settings can say where it came from.
     """
     host = host_of(url)
     local = state.settings.local_setup
@@ -99,7 +102,12 @@ async def _check_and_allow(session, state, url: str, kind: str, allow_http: bool
     if row is None:
         rule = HostRule(host, kind, allow_http or (local and host in LOCAL_HOST_NAMES))
         session.add(
-            AllowedHost(host=host, kind=rule.kind, allow_http=rule.allow_http, sources=["ui"])
+            AllowedHost(
+                host=host,
+                kind=rule.kind,
+                allow_http=rule.allow_http,
+                sources=[f"channel:{channel}"],
+            )
         )
     else:
         rule = HostRule(host, row.kind, row.allow_http or allow_http)
@@ -188,7 +196,9 @@ async def add_channel(body: ChannelIn, session: Session, state: State, user: Adm
     """Save a channel. Its host becomes an allowed host, after the egress check."""
     if await session.scalar(select(NotifyChannel).where(NotifyChannel.name == body.name)):
         raise HTTPException(409, f"A channel called {body.name} already exists.")
-    host = await _check_and_allow(session, state, body.url, body.host_kind, body.allow_http)
+    host = await _check_and_allow(
+        session, state, body.url, body.host_kind, body.allow_http, body.name
+    )
     session.add(
         NotifyChannel(
             name=body.name,
@@ -222,7 +232,7 @@ async def change_channel(
         row.events = after["events"] = list(dict.fromkeys(body.events))
     if body.url is not None:
         row.host = after["host"] = await _check_and_allow(
-            session, state, body.url, body.host_kind, body.allow_http
+            session, state, body.url, body.host_kind, body.allow_http, name
         )
         row.url = state.vault.encrypt(body.url.encode())
         row.last_attempt_at = row.last_ok = row.last_ok_at = row.last_error = None
