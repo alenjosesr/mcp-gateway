@@ -48,7 +48,8 @@ Claude Code to it.
   many tokens their definitions take in the model's context (an estimate: 4
   characters of JSON per token), which tools it never calls, and one click to
   take them out of its rules. Overview flags apps past 50 tools or about 30k
-  tokens, where models start picking the wrong tool.
+  tokens, where models start picking the wrong tool. Rules for some groups
+  count in full: the figures are for the longest list anyone using the app gets.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
 - **Notifications.** Slack or any webhook hears when tools wait for review
@@ -221,6 +222,10 @@ tokens with the client credentials grant. App keys keep working.
   Entra ID: the group's object ID). Such a rule never matches an app key or a
   token without a person. Entra ID leaves the groups out when a person is in
   more than 200; those people then match no group rule.
+- **Upgrading from 1.1:** finish the rollout before you set up company
+  tokens or groups, and never edit app rules on a 1.1 copy during a rollback.
+  1.1 doesn't know groups and saves a group rule as a rule for everyone
+  ([docs/upgrading.md](docs/upgrading.md)).
 - Tokens made for `/mcp` never work on the admin API.
 
 | Preset | Client ID | A person when |
