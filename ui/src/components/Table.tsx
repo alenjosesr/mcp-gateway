@@ -10,7 +10,8 @@ import { cx } from "./ui/primitives";
 export function Table({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   return (
     <div className="relative overflow-x-auto">
-      <table aria-label={label} className={cx("w-full border-collapse text-left text-[13.5px]", className)}>
+      {/* A minimum width: on a phone the table scrolls instead of squeezing words to a letter per line. */}
+      <table aria-label={label} className={cx("w-full min-w-[600px] border-collapse text-left text-[13.5px]", className)}>
         {children}
       </table>
     </div>
