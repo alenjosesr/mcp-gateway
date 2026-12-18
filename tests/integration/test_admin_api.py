@@ -174,7 +174,7 @@ async def test_a_rejected_tool_says_rejected_and_stays_hidden(stack, samples):
             with pytest.raises(ToolError, match="Unknown tool"):
                 await c.call_tool(hidden, {})
         async with Client(stack.mcp(copy), auth=named) as c:
-            with pytest.raises(ToolError, match="not available right now"):
+            with pytest.raises(ToolError, match=f"^{hidden} is not available right now"):
                 await c.call_tool(hidden, {})
 
     for app in ("rejected-all", "rejected-named"):
