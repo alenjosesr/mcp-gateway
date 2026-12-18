@@ -45,19 +45,27 @@ export function AppDetailPage() {
     !!loaded && limits !== null && (limits.title !== loaded.title || limits.owner !== loaded.owner || limits.calls_per_minute !== loaded.calls_per_minute);
   const guard = useUnsavedGuard(dirty || limitsDirty);
 
-  const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ["app", name] });
-    queryClient.invalidateQueries({ queryKey: ["budget", name] });
+  /** Everything else that shows this app's rules, keys or state. */
+  const refreshOthers = () => {
     queryClient.invalidateQueries({ queryKey: ["apps"] });
     queryClient.invalidateQueries({ queryKey: ["tools"] });
     queryClient.invalidateQueries({ queryKey: ["overview"] });
   };
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["app", name] });
+    queryClient.invalidateQueries({ queryKey: ["budget", name] });
+    refreshOthers();
+  };
   const saveRules = useMutation({
     mutationFn: () => put(`/api/apps/${enc(name)}/rules`, rules),
-    onSuccess: () => {
+    onSuccess: async () => {
+      // Wait for what the server stored (it sorts the tools) before the editor
+      // resets to it; resetting first would reload the old rules and leave the
+      // page "unsaved", so a second Save would undo this one.
+      await Promise.all([queryClient.invalidateQueries({ queryKey: ["app", name] }), queryClient.invalidateQueries({ queryKey: ["budget", name] })]);
+      setRules(null);
+      refreshOthers();
       toast(`The rules of ${name} are saved. The app sees the change within seconds.`);
-      setRules(null); // reload what the server stored (it sorts the tools)
-      refresh();
     },
   });
   const setState = useMutation({
@@ -247,7 +255,7 @@ export function AppDetailPage() {
                   <ErrorBox error={saveLimits.error} what="Saving" />
                   <div className="flex items-center justify-end gap-3">
                     <UnsavedHint show={limitsDirty} />
-                    <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending}>
+                    <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending} disabled={!limitsDirty}>
                       Save
                     </Button>
                   </div>

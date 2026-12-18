@@ -17,6 +17,7 @@ from mcpgw.db.models import (
     CallStats,
     ChangeLog,
     GatewayCopy,
+    NotifyChannel,
     Server,
     ServerCopy,
     SignIn,
@@ -229,6 +230,22 @@ async def overview(session: Session, state: State, _: Admin) -> dict:
                 "text": f"{name}: {error or 'failing'}",
                 "since": since,
                 "link": "/sign-ins",
+            }
+        )
+    broken = (
+        await session.execute(
+            select(NotifyChannel.name, NotifyChannel.last_error, NotifyChannel.last_attempt_at)
+            .where(NotifyChannel.enabled, NotifyChannel.last_ok.is_(False))
+            .order_by(NotifyChannel.name)
+        )
+    ).all()
+    for name, error, since in broken:
+        needs.append(
+            {
+                "kind": "notify",
+                "text": f"Notification channel {name} can't deliver: {error or 'failing'}",
+                "since": since,
+                "link": "/settings#notifications",
             }
         )
     copies = (

@@ -19,7 +19,8 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 }
 
 type Variant = "primary" | "quiet" | "danger" | "ghost";
-type Size = "sm" | "md";
+/** `icon`: a square icon-only button, 44 px on touch screens and 32 px with a mouse. */
+type Size = "sm" | "md" | "icon";
 
 const base =
   "inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap select-none " +
@@ -34,6 +35,7 @@ const variants: Record<Variant, string> = {
 const sizes: Record<Size, string> = {
   sm: "h-8 px-3 text-[13px]",
   md: "h-10 px-4 text-sm",
+  icon: "size-11 flex-none px-0 text-[13px] [@media(pointer:fine)]:size-8",
 };
 
 export function buttonClass(variant: Variant = "primary", size: Size = "md", extra?: string) {
@@ -151,8 +153,8 @@ export function Checkbox({
   const id = useId();
   return (
     <div className={cx("flex items-start gap-2.5", className)}>
-      <input id={id} type="checkbox" className="mt-0.5 size-4 accent-[var(--accent)]" {...rest} />
-      <label htmlFor={id} className="text-[13px] leading-snug">
+      <input id={id} type="checkbox" className="mt-0.5 size-4 flex-none accent-[var(--accent)]" {...rest} />
+      <label htmlFor={id} className="min-w-0 text-[13px] leading-snug">
         <span className="text-ink">{label}</span>
         {help && <span className="block text-muted text-[12.5px]">{help}</span>}
       </label>
