@@ -12,10 +12,14 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
-from mcpgw import secret_files
+from mcpgw import egress, secret_files
+from mcpgw.api.servers import ServerIn
 from mcpgw.cli_files import CliError, load, lockfile, plan_lines
+from mcpgw.egress import address_in_disguise, normalise_url
 from mcpgw.registry import files, managed, secret_refs
+from mcpgw.registry.apply import Applier
 from mcpgw.schema_compat import refused_inputs
 
 # -- reading files, with lines ----------------------------------------------------------
@@ -414,3 +418,115 @@ def test_the_plan_says_what_changes_and_a_second_run_says_nothing():
     assert text.endswith("Plan: 1 to create, 1 to change, 1 to switch off, 2 unchanged.")
     second = first | {"dry_run": False, "changes": [], "notes": [], "unchanged": 5}
     assert plan_lines(second)[-1] == "No changes: everything matches the files (5 entries)."
+
+
+# -- addresses: one spelling for comparing, and hosts files may not add ----------------
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "https://tickets.example.com/mcp",
+        "HTTPS://Tickets.Example.COM/mcp",
+        "https://tickets.example.com:443/mcp",
+        "https://tickets.example.com/mcp/",
+        "https://tickets.example.com//mcp",
+        "https://tickets.example.com/mcp#part",
+        "https://tickets.example.com./mcp",
+        " https://TICKETS.example.com:443//mcp//#x ",
+    ],
+)
+def test_every_spelling_of_one_address_compares_equal(spelling):
+    assert normalise_url(spelling) == "https://tickets.example.com/mcp"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "http://tickets.example.com/mcp",
+        "https://tickets.example.com:8443/mcp",
+        "https://tickets.example.com/MCP",
+        "https://tickets.example.com/mcp?team=b",
+        "https://tickets.example.org/mcp",
+    ],
+)
+def test_different_addresses_stay_different(other):
+    assert normalise_url(other) != normalise_url("https://tickets.example.com/mcp")
+
+
+def test_ports_and_ipv6_keep_their_meaning():
+    assert normalise_url("http://[::1]:80/mcp") == "http://[::1]/mcp"
+    assert normalise_url("http://example.com:443/") == "http://example.com:443"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://user:pw@tickets.example.com/mcp", "https://good.example.com@10.0.0.1/mcp"]
+)
+def test_a_user_name_or_password_in_an_address_is_refused(url):
+    with pytest.raises(ValueError, match="user name or password"):
+        normalise_url(url)
+    with pytest.raises(ValidationError, match="user name or password"):
+        ServerIn(name="tickets", url=url)
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["10.0.0.1", "[::1]", "::1", "2130706433", "0x7f.1", "0177.0.0.1", "127.1", "1.2.3.4."],
+)
+def test_addresses_in_any_form_are_recognised(host):
+    assert address_in_disguise(host)
+
+
+@pytest.mark.parametrize("host", ["tickets.example.com", "0x7f.example.com", "1password.com"])
+def test_dns_names_are_not_addresses(host):
+    assert not address_in_disguise(host)
+
+
+async def test_files_may_add_a_host_only_if_it_is_a_public_https_name(monkeypatch):
+    answers = {"tools.example.com": ["93.184.215.14"], "sneaky.example.com": ["10.1.2.3"]}
+
+    async def resolve(host, port):
+        return answers[host]
+
+    monkeypatch.setattr(egress, "_resolve", resolve)
+    monkeypatch.setattr(egress, "_PROXY", None)
+    monkeypatch.setattr(egress, "_DNS", {})
+    applier = Applier(None, None, SimpleNamespace(source="team-a"), local_setup=True)
+    applier.source = "team-a"
+
+    def public(**extra):
+        return {"kind": "public", "allow_http": False, **extra}
+
+    async def why(host, want, row=None):
+        return await applier._why_not_add(host, want, row)
+
+    assert await why("tools.example.com", public()) is None
+    admin = "An admin must allow {} for source team-a in Settings"
+    assert (await why("sneaky.example.com", public())).startswith(
+        admin.format("host sneaky.example.com") + ": sneaky.example.com is marked public but "
+        "resolves to the private address 10.1.2.3"
+    )
+    assert await why("tools.example.com", public(kind="internal")) == admin.format(
+        "internal host tools.example.com"
+    )
+    assert await why("host.containers.internal", public()) == admin.format(
+        "internal host host.containers.internal"
+    )
+    assert await why("tools.example.com", public(allow_http=True)) == admin.format(
+        "plain HTTP to host tools.example.com"
+    )
+    for address in ("93.184.215.14", "1572395790", "0x5d.0xb8.0xd7.0x0e"):
+        assert (await why(address, public())).startswith(admin.format(f"the address {address}"))
+    # An admin's host with other settings is theirs to share; a plain public one isn't.
+    theirs = SimpleNamespace(kind="internal", allow_http=False)
+    assert await why("tools.example.com", public(), theirs) == admin.format(
+        "host tools.example.com"
+    )
+    theirs = SimpleNamespace(kind="public", allow_http=True)
+    assert await why("tools.example.com", public(), theirs) == admin.format(
+        "host tools.example.com"
+    )
+    assert (
+        await why("tools.example.com", public(), SimpleNamespace(kind="public", allow_http=False))
+        is None
+    )

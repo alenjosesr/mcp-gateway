@@ -8,7 +8,14 @@ Why this exists: ADR section 7, "Files and the UI don't fight". The rules:
 * **A key changes only its own source's entries**, names only its own
   source's servers in rules (plus servers an admin added to the key), and
   uses only hosts its source may use. An address another source registered
-  can't be registered again.
+  can't be registered again, in any spelling (``egress.normalise_url``).
+* **Allowed hosts are the admin's boundary.** Files may add a host only if it
+  is a DNS name (not an address, in any form), marked public, HTTPS only, and
+  every address it resolves to right now is public. An internal host, an
+  address or plain HTTP needs an admin to allow that host for the source in
+  Settings first. Apply never changes a host's kind or plain-HTTP choice, and
+  ``prune`` takes the source off the hosts its files no longer use, never
+  deleting the host.
 * An app's rules are replaced as a whole.
 * ``prune`` switches entries of the source that are missing from the files to
   ``pruned`` (never deletes them), and ``apply`` switches a ``pruned`` entry
@@ -34,7 +41,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mcpgw.api.apps import _replace_rules, _rules_out
 from mcpgw.crypto import Vault
 from mcpgw.db.models import AllowedHost, ApiKey, App, Rule, Server, ServerCopy, SignIn
-from mcpgw.egress import LOCAL_HOST_NAMES, host_of
+from mcpgw.egress import (
+    LOCAL_HOST_NAMES,
+    EgressDenied,
+    HostRule,
+    address_in_disguise,
+    check_url,
+    host_of,
+    normalise_url,
+)
 from mcpgw.registry import files, secret_refs
 from mcpgw.registry.changes import record
 from mcpgw.sign_in import store
@@ -145,6 +160,7 @@ class Applier:
         self.copies = {c.server_id: c for c in (await s.scalars(select(ServerCopy))).all()}
         self.hosts = {h.host: h for h in (await s.scalars(select(AllowedHost))).all()}
         self._check_owners(doc)
+        await self._check_hosts(doc)
         self._check_addresses(doc)
         self._check_rules(doc)
         self._fail_if_problems()
@@ -154,6 +170,8 @@ class Applier:
         self._link_sign_ins(doc)
         await self._apply_apps(doc)
         missing = self._prune(doc, prune)
+        if prune:
+            self._prune_hosts()
         self._fail_if_problems()
         actor = f"admin key {self.key.name or self.key.prefix} ({src})"
         for c in self.changes.values():
@@ -193,7 +211,7 @@ class Applier:
                 host_of(s.url),
                 {"kind": s.host_kind, "allow_http": False, "loc": ["servers", i, "url"]},
             )
-            entry["allow_http"] = entry["allow_http"] or s.allow_http
+            entry["allow_http"] |= s.allow_http or s.url.lower().startswith("http:")
         users = files.used_by(doc)
         for i, si in enumerate(doc.sign_ins):
             if si.type != "service_token" or "token_url" not in si.settings:
@@ -207,41 +225,64 @@ class Applier:
                     "loc": ["sign_ins", i, "settings", "token_url"],
                 },
             )
-            entry["allow_http"] = entry["allow_http"] or bool(first and first.allow_http)
+            entry["allow_http"] |= str(si.settings["token_url"]).lower().startswith("http:")
         return wanted
 
-    def _check_addresses(self, doc: files.FileDoc) -> None:
+    async def _check_hosts(self, doc: files.FileDoc) -> None:
+        """Every host the files use must be allowed for this source, or be safe to add."""
         self.wanted_hosts = self._wanted_hosts(doc)
         for host, want in self.wanted_hosts.items():
             row = self.hosts.get(host)
-            if row is None:
-                continue
-            if self.source not in (row.sources or []):
-                self._problem(
-                    want["loc"],
-                    f"the host {host} is allowed for {', '.join(row.sources or []) or 'nobody'} "
-                    f"only; an admin can let {self.source} use it in Settings",
-                )
-            elif want["allow_http"] and not row.allow_http and row.sources != [self.source]:
-                self._problem(
-                    want["loc"],
-                    f"the host {host} doesn't accept plain HTTP, and other sources use it too; "
-                    "an admin can change that in Settings",
-                )
-        for i, s in enumerate(doc.servers):
-            for other in self.servers.values():
-                copy = self.copies.get(other.id)
-                if (
-                    other.name != s.name
-                    and other.source != self.source
-                    and copy is not None
-                    and copy.url == s.url
-                ):
+            if row is not None and self.source in row.sources:
+                if want["allow_http"] and not row.allow_http:
                     self._problem(
-                        ["servers", i, "url"],
-                        f"this address is already registered as the server {other.name}, "
-                        f"which {_owner(other)}",
+                        want["loc"],
+                        f"An admin must accept plain HTTP for host {host} for source "
+                        f"{self.source} in Settings",
                     )
+                continue
+            if why := await self._why_not_add(host, want, row):
+                self._problem(want["loc"], why)
+
+    async def _why_not_add(self, host: str, want: dict, row: AllowedHost | None) -> str | None:
+        """Why the files may not add ``host`` themselves, or None if they may."""
+        admin = f"An admin must allow {{}} {host} for source {self.source} in Settings"
+        if address_in_disguise(host):
+            return admin.format("the address") + "; files can add only public DNS names"
+        if want["kind"] != "public" or host in LOCAL_HOST_NAMES:
+            return admin.format("internal host")
+        if want["allow_http"]:
+            return admin.format("plain HTTP to host")
+        if row is not None and (row.kind != "public" or row.allow_http):
+            return admin.format("host")  # an admin's host with other settings: theirs to share
+        try:
+            await check_url(
+                f"https://{host}/",
+                {host: HostRule(host, "public", False)},
+                local_setup=self.local_setup,
+            )
+        except EgressDenied as error:
+            return f"{admin.format('host')}: {error}"
+        return None
+
+    def _check_addresses(self, doc: files.FileDoc) -> None:
+        """An address another source registered can't be registered again, in any spelling."""
+        theirs = {}
+        for other in self.servers.values():
+            copy = self.copies.get(other.id)
+            if other.source != self.source and copy is not None:
+                try:
+                    theirs.setdefault(normalise_url(copy.url), other)
+                except ValueError:
+                    continue  # an old address with a password in it: never ours to match
+        for i, s in enumerate(doc.servers):
+            other = theirs.get(normalise_url(s.url))
+            if other is not None and other.name != s.name:
+                self._problem(
+                    ["servers", i, "url"],
+                    f"this address is already registered as the server {other.name}, "
+                    f"which {_owner(other)}",
+                )
 
     def _check_rules(self, doc: files.FileDoc) -> None:
         own = {s.name for s in doc.servers}
@@ -264,21 +305,25 @@ class Applier:
     # -- changes -----------------------------------------------------------------------
 
     def _apply_hosts(self, doc: files.FileDoc) -> None:
-        for host, want in self.wanted_hosts.items():
-            allow_http = want["allow_http"] or (self.local_setup and host in LOCAL_HOST_NAMES)
+        """Add the public hosts the checks let through, or this source to them."""
+        for host in self.wanted_hosts:
             row = self.hosts.get(host)
             if row is None:
-                row = AllowedHost(
-                    host=host, kind=want["kind"], allow_http=allow_http, sources=[self.source]
-                )
+                row = AllowedHost(host=host, kind="public", allow_http=False, sources=[self.source])
                 self.session.add(row)
                 self.hosts[host] = row
                 self._change("host", host, "create").fields.update(
-                    {"kind": {"after": want["kind"]}, "allow_http": {"after": allow_http}}
+                    {"kind": {"after": "public"}, "sources": {"after": [self.source]}}
                 )
-            elif row.sources == [self.source]:  # this source's own host: the files decide
-                self._set(row, "host", host, "kind", want["kind"])
-                self._set(row, "host", host, "allow_http", allow_http)
+            elif self.source not in row.sources:
+                self._set(row, "host", host, "sources", sorted([*row.sources, self.source]))
+
+    def _prune_hosts(self) -> None:
+        """Take this source off the hosts its files no longer use. The host stays."""
+        for host, row in self.hosts.items():
+            if self.source in row.sources and host not in self.wanted_hosts:
+                kept = [x for x in row.sources if x != self.source]
+                self._set(row, "host", host, "sources", kept)
 
     def _kept_off(self, kind: str, row) -> None:
         if row.state == "pruned":

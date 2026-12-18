@@ -45,7 +45,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
 from fastmcp.server.auth.ssrf import is_ip_allowed
@@ -109,6 +109,39 @@ class HostRule:
 def host_of(url: str) -> str:
     """The lowercase host name of a URL, without port."""
     return (urlsplit(url).hostname or "").lower()
+
+
+_DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+def normalise_url(url: str) -> str:
+    """One spelling per address, to tell whether two addresses name the same server.
+
+    Lowercase scheme and host, no trailing dot on the host, no default port,
+    ``//`` collapsed, no trailing ``/``, no fragment. The query stays as it is.
+    Store the address as it was given; compare this. Raises ``ValueError`` for
+    an address with a user name or password in it (``https://user:pw@host``):
+    those belong in a sign-in, and ``@`` is a classic way to hide the real host.
+    """
+    parts = urlsplit(url.strip())
+    if "@" in parts.netloc:
+        raise ValueError("an address can't hold a user name or password; use a sign-in for that")
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").rstrip(".")
+    port = parts.port  # a port that isn't a number raises ValueError
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None and port != _DEFAULT_PORT.get(scheme):
+        netloc += f":{port}"
+    path = re.sub(r"/{2,}", "/", parts.path).rstrip("/")
+    return urlunsplit((scheme, netloc, path, parts.query, ""))
+
+
+def address_in_disguise(host: str) -> bool:
+    """True for an IP address, plain or disguised: ``2130706433``, ``0x7f.1``, ``0177.0.0.1``."""
+    host = host.strip("[]")
+    return _ip_literal(host) or all(
+        _NUMERIC_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")
+    )
 
 
 async def _resolve(host: str, port: int) -> list[str]:
@@ -182,7 +215,7 @@ async def _check_proxied(host: str, port: int, rule: HostRule, local_setup: bool
     if _ip_literal(host):
         _approve(host, rule, [host], local_setup)
         return
-    if all(_NUMERIC_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")):
+    if address_in_disguise(host):
         raise EgressDenied(f"{host} looks like an address in an unusual form; write it plainly")
     cached = _PROXIED_DNS.get((host, port))
     if cached is not None and cached[0] > time.monotonic():

@@ -58,6 +58,10 @@ def gstack(pg, samples, secrets_dir):
             TOKEN_VAR: SAMPLE_CLIENT_SECRET,
             "MCPGW_SECRET_TEAM_B__KEY": "team-b-secret",
             "MCPGW_SECRET_REFRESH": "1s",
+            # Public hosts go through a (closed) proxy, so a name our DNS can't
+            # resolve passes the public-address check, as behind a company proxy.
+            # No test calls a public host; internal ones never use the proxy.
+            "MCPGW_PROXY": f"http://127.0.0.1:{free_port()}",
         },
     ).start()
     yield s
@@ -75,6 +79,17 @@ def admin_key(stack, source=SOURCE, permissions=("apply",), **extra) -> str:
 @pytest.fixture(scope="module")
 def key(gstack) -> str:
     return admin_key(gstack)
+
+
+def allow_host(stack, host: str, sources: list[str], **extra) -> None:
+    """An admin allows a host for some sources in Settings."""
+    body = {"host": host, "kind": "internal", "allow_http": True, "sources": sources, **extra}
+    r = stack.api("POST", "/api/settings/hosts", json=body)
+    assert r.status_code == 201, r.text
+
+
+def hosts(stack) -> dict[str, dict]:
+    return {h["host"]: h for h in stack.api("GET", "/api/settings").json()["hosts"]}
 
 
 def mcpgw(stack, key: str, *args: str) -> subprocess.CompletedProcess:
@@ -170,11 +185,22 @@ async def test_done_when_files_and_one_approval_give_an_app_a_working_call(
     gstack, key, samples, tmp_path_factory
 ):
     folder = write_folder(tmp_path_factory.mktemp("gitops"), files_for(samples))
+    # Internal hosts are the admin's boundary: files can't open one themselves.
+    run = mcpgw(gstack, key, "apply", "-f", str(folder))
+    assert run.returncode == 1
+    assert (
+        "servers.yaml:5: An admin must allow the address 127.0.0.1 for source support-platform "
+        "in Settings" in run.stderr
+    )
+    assert "Nothing was changed" in run.stderr
+    assert hosts(gstack) == {} and gstack.api("GET", "/api/servers").json() == []
+
+    allow_host(gstack, "127.0.0.1", [SOURCE])
     run = mcpgw(gstack, key, "apply", "-f", str(folder))
     assert run.returncode == 0, run.stderr
     for line in ("+ sign-in  tickets-token", "+ server   tickets", "+ app      support-assistant"):
         assert line in run.stdout
-    assert "Applied: 6 to create" in run.stdout  # 2 sign-ins, 2 servers, 1 app, 1 host
+    assert "Applied: 5 to create" in run.stdout  # 2 sign-ins, 2 servers, 1 app
 
     servers = {s["name"]: s for s in gstack.api("GET", "/api/servers").json()}
     assert servers["tickets"]["source"] == SOURCE and servers["tickets"]["state"] == "on"
@@ -290,11 +316,19 @@ async def test_an_admin_can_switch_a_file_entry_off_but_not_edit_it_and_apply_ke
 async def test_prune_switches_missing_entries_off_and_a_returning_one_on(
     gstack, key, samples, tmp_path_factory
 ):
-    extra = {"name": "legacy", "url": "http://legacy.invalid/mcp", "allow_http": True}
+    extra = {"name": "legacy", "url": "https://legacy.invalid/mcp", "host_kind": "public"}
     with_legacy = files_for(samples, extra_servers=[extra])
     folder = write_folder(tmp_path_factory.mktemp("gitops"), with_legacy)
-    assert mcpgw(gstack, key, "apply", "-f", str(folder)).returncode == 0
+    run = mcpgw(gstack, key, "apply", "-f", str(folder))
+    assert run.returncode == 0, run.stderr
+    assert "+ host     legacy.invalid" in run.stdout  # public, HTTPS: files may add it
     assert gstack.api("GET", "/api/servers/legacy").json()["state"] == "on"
+    assert hosts(gstack)["legacy.invalid"] == {
+        "host": "legacy.invalid",
+        "kind": "public",
+        "allow_http": False,
+        "sources": [SOURCE],
+    }
 
     without = write_folder(
         tmp_path_factory.mktemp("gitops"), files_for(samples, docs_title="Docs again")
@@ -306,6 +340,9 @@ async def test_prune_switches_missing_entries_off_and_a_returning_one_on(
     assert run.returncode == 0, run.stderr
     assert "- server   legacy  switch off: not in the files" in run.stdout
     assert gstack.api("GET", "/api/servers/legacy").json()["state"] == "pruned"
+    # The source comes off the host; the host itself stays, and so does the admin's.
+    assert hosts(gstack)["legacy.invalid"]["sources"] == []
+    assert hosts(gstack)["127.0.0.1"]["sources"] == [SOURCE]
     # Pruned is not the admin's off: the admin can't switch it on, but may delete it.
     r = gstack.api("PATCH", "/api/servers/legacy", json={"state": "on"})
     assert r.status_code == 409 and "Add it back" in r.json()["detail"]
@@ -314,13 +351,14 @@ async def test_prune_switches_missing_entries_off_and_a_returning_one_on(
     assert run.returncode == 0, run.stderr
     assert "state: pruned -> on" in run.stdout
     assert gstack.api("GET", "/api/servers/legacy").json()["state"] == "on"
+    assert hosts(gstack)["legacy.invalid"]["sources"] == [SOURCE]
 
     assert mcpgw(gstack, key, "apply", "-f", str(without), "--prune").returncode == 0
     assert gstack.api("DELETE", "/api/servers/legacy").status_code == 200
 
 
 async def test_an_admins_off_sticks_across_prune_and_return(gstack, key, samples, tmp_path_factory):
-    extra = {"name": "held", "url": "http://held.invalid/mcp", "allow_http": True}
+    extra = {"name": "held", "url": "https://held.invalid/mcp", "host_kind": "public"}
     folder = write_folder(
         tmp_path_factory.mktemp("gitops"),
         files_for(samples, docs_title="Docs again", extra_servers=[extra]),
@@ -332,11 +370,81 @@ async def test_an_admins_off_sticks_across_prune_and_return(gstack, key, samples
     assert gstack.api("PATCH", "/api/servers/held", json={"state": "off"}).status_code == 200
     # Prune leaves the admin's off alone, and the entry's return doesn't switch it on.
     run = mcpgw(gstack, key, "apply", "-f", str(without), "--prune")
-    assert "held" not in run.stdout
+    assert "server   held" not in run.stdout  # only its host loses the source
     assert gstack.api("GET", "/api/servers/held").json()["state"] == "off"
     run = mcpgw(gstack, key, "apply", "-f", str(folder), "--prune")
     assert "switched off by an admin" in run.stdout
     assert gstack.api("GET", "/api/servers/held").json()["state"] == "off"
+
+
+async def test_files_add_only_public_https_hosts_and_never_change_an_admins_host(
+    gstack, pg, tmp_path_factory
+):
+    team_h = admin_key(gstack, "team-h")
+    path = tmp_path_factory.mktemp("team-h") / "team-h.yaml"
+    path.write_text(
+        textwrap.dedent(
+            """\
+            source: team-h
+            servers:
+              - name: wiki-h
+                url: https://wiki.corp.invalid/mcp
+              - name: plain-h
+                url: http://plain.invalid/mcp
+                host_kind: public
+                allow_http: true
+              - name: disguised-h
+                url: http://2130706433/mcp
+                allow_http: true
+              - name: loopback-h
+                url: https://localhost/mcp
+                host_kind: public
+              - name: fine-h
+                url: https://fine-h.invalid/mcp
+                host_kind: public
+            """
+        )
+    )
+    before = db(gstack, pg, "SELECT host, kind, allow_http, sources FROM allowed_host")
+    run = mcpgw(gstack, team_h, "apply", "-f", str(path))
+    assert run.returncode == 1
+    for line in (
+        "team-h.yaml:4: An admin must allow internal host wiki.corp.invalid for source team-h",
+        "team-h.yaml:6: An admin must allow plain HTTP to host plain.invalid for source team-h",
+        "team-h.yaml:10: An admin must allow the address 2130706433 for source team-h",
+        "team-h.yaml:13: An admin must allow host localhost for source team-h in Settings: "
+        "localhost is marked public but resolves to the private address",
+    ):
+        assert line in run.stderr
+    # One problem anywhere changes nothing, not even the host that was fine.
+    assert db(gstack, pg, "SELECT host, kind, allow_http, sources FROM allowed_host") == before
+    assert "fine-h.invalid" not in hosts(gstack)
+
+    # The admin allows the internal host for team-h. Its kind and plain-HTTP
+    # choice stay the admin's, whatever the files say.
+    allow_host(gstack, "wiki.corp.invalid", ["team-h", "ui"], allow_http=False)
+    path.write_text(
+        "source: team-h\nservers:\n  - name: wiki-h\n"
+        "    url: http://wiki.corp.invalid/mcp\n    allow_http: true\n"
+    )
+    run = mcpgw(gstack, team_h, "apply", "-f", str(path))
+    assert "team-h.yaml:4: An admin must accept plain HTTP for host wiki.corp.invalid" in run.stderr
+    path.write_text(
+        "source: team-h\nservers:\n  - name: wiki-h\n"
+        "    url: https://wiki.corp.invalid/mcp\n    host_kind: public\n"
+    )
+    run = mcpgw(gstack, team_h, "apply", "-f", str(path))
+    assert run.returncode == 0, run.stderr
+    assert "host" not in run.stdout
+    wiki = {"kind": "internal", "allow_http": False, "sources": ["team-h", "ui"]}
+    assert hosts(gstack)["wiki.corp.invalid"] == {"host": "wiki.corp.invalid", **wiki}
+
+    # Prune takes team-h off the admin's host, and leaves the host and "ui" on it.
+    path.write_text("source: team-h\n")
+    run = mcpgw(gstack, team_h, "apply", "-f", str(path), "--prune")
+    assert run.returncode == 0, run.stderr
+    assert hosts(gstack)["wiki.corp.invalid"]["sources"] == ["ui"]
+    assert gstack.api("GET", "/api/servers/wiki-h").json()["state"] == "pruned"
 
 
 async def test_a_key_cannot_touch_another_sources_entries_servers_or_hosts(
@@ -371,31 +479,42 @@ async def test_a_key_cannot_touch_another_sources_entries_servers_or_hosts(
             url: http://127.0.0.1:{samples.tickets_port}/other
         """
     )
-    assert "team-b.yaml:4: the host 127.0.0.1 is allowed for support-platform only" in run.stderr
+    assert (
+        "team-b.yaml:4: An admin must allow the address 127.0.0.1 for source team-b" in run.stderr
+    )
     run = apply("source: support-platform\n")
     assert (
         run.returncode == 1 and "belongs to team-b; it can't apply files of support" in run.stderr
     )
 
-    # Even on a shared host, an address another source registered stays theirs.
-    r = gstack.api(
-        "POST",
-        "/api/settings/hosts",
-        json={"host": "127.0.0.1", "allow_http": True, "sources": [SOURCE, "team-b"]},
-    )
-    assert r.status_code == 201, r.text
+    # Even on a shared host, an address another source registered stays theirs,
+    # in any spelling. A name or password in an address is refused outright.
+    allow_host(gstack, "127.0.0.1", [SOURCE, "team-b"])
+    port = samples.tickets_port
+    for spelling in (f"{port}/mcp", f"{port}//mcp/", f"{port}/mcp#top", f"{port}/mcp/"):
+        run = apply(
+            f"""\
+            source: team-b
+            servers:
+              - name: tickets-b
+                url: http://127.0.0.1:{spelling}
+                allow_http: true
+            """
+        )
+        assert run.returncode == 1, spelling
+        assert (
+            "already registered as the server tickets, which belongs to support-platform"
+            in run.stderr
+        ), spelling
     run = apply(
         f"""\
         source: team-b
         servers:
           - name: tickets-b
-            url: http://127.0.0.1:{samples.tickets_port}/mcp
-            allow_http: true
+            url: http://someone@127.0.0.1:{port}/other
         """
     )
-    assert (
-        "already registered as the server tickets, which belongs to support-platform" in run.stderr
-    )
+    assert "team-b.yaml:4: " in run.stderr and "user name or password" in run.stderr
 
     # Rules may name only the source's servers, unless an admin added one to the key.
     rule_on_docs = """\

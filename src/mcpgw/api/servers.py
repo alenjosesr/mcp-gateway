@@ -22,7 +22,7 @@ from mcpgw.db.models import (
     SignInToken,
     ToolDefinition,
 )
-from mcpgw.egress import LOCAL_HOST_NAMES, host_of
+from mcpgw.egress import LOCAL_HOST_NAMES, host_of, normalise_url
 from mcpgw.names import check_name
 from mcpgw.registry import managed
 from mcpgw.registry.changes import record
@@ -50,6 +50,7 @@ def _full_address(value: str | None) -> str | None:
     value = value.strip()
     if not value.startswith(("http://", "https://")) or not host_of(value):
         raise ValueError("enter a full address such as https://tickets.example.com/mcp")
+    normalise_url(value)  # refuses a user name or password in the address
     return value
 
 
