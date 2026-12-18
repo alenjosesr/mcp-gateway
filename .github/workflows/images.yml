@@ -1,0 +1,250 @@
+name: Images
+
+# Builds the gateway and samples images for linux/amd64 and linux/arm64.
+#
+# Pull requests and pushes to main: build both images on both architectures,
+# each on a native runner, and smoke-test them. Nothing logs in to a registry
+# and nothing is pushed.
+#
+# Publishing happens only for a version tag (v1.2.3, v1.2.3-rc.1) pushed to
+# this repository, or a manual run started from main with an existing version
+# tag typed into `release_tag`. The publish job then pushes to ghcr.io, signs
+# by digest with cosign (keyless, GitHub OIDC), attaches an SPDX SBOM for each
+# architecture as a cosign attestation, and records SLSA build provenance.
+# CONTRIBUTING.md ("Releasing") and README.md ("Verifying images") say more.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Publish this existing version tag (for example v0.2.0). Leave empty to build only.
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The tag being released, or empty when this run only builds.
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.image }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [gateway, samples]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          # Free for public repositories, and far faster than QEMU.
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - image: gateway
+            target: runtime
+          - image: samples
+            target: samples
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: localhost/mcp-gateway-${{ matrix.image }}:ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A release builds exactly the tag; refs/tags/ makes a branch of the same name fail.
+          ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
+          persist-credentials: false
+      - name: Version and revision
+        id: version
+        run: |
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          v="${RELEASE_TAG#v}"
+          echo "version=${v:-dev}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: ${{ matrix.target }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            REVISION=${{ steps.version.outputs.revision }}
+          tags: ${{ env.IMAGE }}
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          # The publish job builds from this cache, so it mostly reuses these layers.
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
+      - name: Check the architecture and labels
+        env:
+          REVISION: ${{ steps.version.outputs.revision }}
+        run: |
+          got=$(docker image inspect --format '{{.Architecture}}' "$IMAGE")
+          [ "$got" = "$ARCH" ] || { echo "::error::built $got, wanted $ARCH"; exit 1; }
+          got=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")
+          [ "$got" = "$REVISION" ] || { echo "::error::revision label is '$got'"; exit 1; }
+      # As OpenShift runs it: a random user in group 0, read-only file system.
+      - name: Smoke test the gateway
+        if: matrix.image == 'gateway'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          run() { docker run --rm --read-only --user 1000650000:0 "$@"; }
+          out=$(run "$IMAGE" --version)
+          echo "$out"
+          if [ -n "$RELEASE_TAG" ] && [ "$out" != "mcpgw $VERSION" ]; then
+            echo "::error::the image says '$out' but the tag is $RELEASE_TAG; update the version in pyproject.toml and src/mcpgw/__init__.py"
+            exit 1
+          fi
+          run --entrypoint python "$IMAGE" -c '
+          from pathlib import Path
+          import mcpgw.app
+          assert (Path(mcpgw.app.UI_DIR) / "index.html").is_file(), "the UI is missing"
+          print("UI found")'
+      - name: Smoke test the samples
+        if: matrix.image == 'samples'
+        # The samples refuse to start without their keys; these are throwaway.
+        run: |
+          docker run --rm --read-only --user 1000650000:0 -e SAMPLE_DOCS_KEY=smoke \
+            -e SAMPLE_CLIENT_ID=smoke -e SAMPLE_CLIENT_SECRET=smoke "$IMAGE" -c '
+          import sys
+          sys.path.insert(0, "/app/samples")
+          import docs, key_secret, tickets, tokens, traffic
+          print("samples import")'
+
+  publish:
+    name: Publish ${{ matrix.image }}
+    needs: [build]
+    # Only this repository, and only for a pushed version tag or a manual run
+    # from main that names one. Pull requests and branch pushes never get here.
+    if: >-
+      github.repository == 'alenjosesr/mcp-gateway' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag') ||
+       (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Add required reviewers to this environment (Settings, Environments) to
+    # make every publish wait for a click.
+    environment: release
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless signing: the GitHub OIDC token Fulcio certifies
+      attestations: write # store the build provenance with GitHub
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: gateway
+            name: ghcr.io/alenjosesr/mcp-gateway
+            target: runtime
+          - image: samples
+            name: ghcr.io/alenjosesr/mcp-gateway-samples
+            target: samples
+    env:
+      NAME: ${{ matrix.name }}
+    steps:
+      - name: Check the tag and work out the image tags
+        id: tags
+        run: |
+          re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'
+          if ! [[ "$RELEASE_TAG" =~ $re ]]; then
+            echo "::error::'$RELEASE_TAG' is not a version tag like v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          tags="$NAME:$RELEASE_TAG,$NAME:$version"
+          # X.Y and latest only for a full release, never for a pre-release.
+          if [ -z "${BASH_REMATCH[4]}" ]; then
+            tags="$tags,$NAME:${BASH_REMATCH[1]}.${BASH_REMATCH[2]},$NAME:latest"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - name: Revision
+        id: revision
+        run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # Only for layers the native build jobs didn't leave in the cache.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push both architectures
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            VERSION=${{ steps.tags.outputs.version }}
+            REVISION=${{ steps.revision.outputs.revision }}
+          tags: ${{ steps.tags.outputs.tags }}
+          push: true
+          # Provenance comes from actions/attest below and the SBOM from syft,
+          # both signed by this workflow's identity. BuildKit's own unsigned
+          # attestations would add "unknown/unknown" entries to the index.
+          provenance: false
+          sbom: false
+          cache-from: |
+            type=gha,scope=${{ matrix.image }}-amd64
+            type=gha,scope=${{ matrix.image }}-arm64
+      - name: Sign the index and each architecture by digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes --recursive "$NAME@$DIGEST"
+      - name: Attach an SPDX SBOM to each architecture
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          for arch in amd64 arm64; do
+            digest=$(docker buildx imagetools inspect --raw "$NAME@$DIGEST" |
+              jq -er --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest')
+            syft scan "registry:$NAME@$digest" -o "spdx-json=sbom-$arch.spdx.json"
+            cosign attest --yes --type spdxjson --predicate "sbom-$arch.spdx.json" "$NAME@$digest"
+            echo "- linux/$arch \`$digest\`: signed, SBOM attached" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Record SLSA build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          {
+            echo "### $NAME@$DIGEST"
+            echo "Tags: ${TAGS//,/, }"
+          } >> "$GITHUB_STEP_SUMMARY"
