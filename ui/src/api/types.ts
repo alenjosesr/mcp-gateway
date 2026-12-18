@@ -202,6 +202,8 @@ export interface CallRow {
   duration_ms: number | null;
   gateway_copy: string | null;
   trace_id: string | null;
+  /** The trace in the company's tracing tool, when MCPGW_TRACE_LINK is set. */
+  trace_url?: string | null;
 }
 
 export interface ChangeRow {

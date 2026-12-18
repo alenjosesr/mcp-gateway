@@ -52,6 +52,15 @@ describe("calls", () => {
     expect(toolCalls()[0].path).toContain("tool=get");
   });
 
+  it("links the trace ID to the tracing tool when a trace link is set", async () => {
+    open([{ ...call(1, "ok"), trace_id: "abc123", trace_url: "https://traces.example/trace/abc123" }, { ...call(2, "ok"), trace_id: "def456" }]);
+    const link = await screen.findByRole("link", { name: "abc123", hidden: true });
+    expect(link.getAttribute("href")).toBe("https://traces.example/trace/abc123");
+    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(screen.queryByRole("link", { name: "def456", hidden: true })).toBeNull();
+    expect(screen.getByText("def456").tagName).toBe("CODE");
+  });
+
   it("says when the list stops at its limit", async () => {
     open(Array.from({ length: CALL_LIMIT }, (_, i) => call(i, "ok")));
     expect(await screen.findByText(/Showing the latest 200 calls/)).toBeTruthy();

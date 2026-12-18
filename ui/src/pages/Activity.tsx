@@ -156,7 +156,13 @@ function Calls({ live }: { live: boolean }) {
                       <dd className="font-mono text-[12.5px] text-ink">{c.server ?? "–"}</dd>
                       <dt className="text-muted">Trace ID</dt>
                       <dd className="flex items-center gap-2">
-                        <code className="[overflow-wrap:anywhere] font-mono text-[12.5px] text-ink">{c.trace_id ?? "–"}</code>
+                        {c.trace_id && c.trace_url ? (
+                          <a href={c.trace_url} target="_blank" rel="noopener noreferrer" className="[overflow-wrap:anywhere] font-mono text-[12.5px] text-accent-ink underline underline-offset-2" title="Open the trace in your tracing tool">
+                            {c.trace_id}
+                          </a>
+                        ) : (
+                          <code className="[overflow-wrap:anywhere] font-mono text-[12.5px] text-ink">{c.trace_id ?? "–"}</code>
+                        )}
                         {c.trace_id && <CopyButton text={c.trace_id} label="Copy" />}
                       </dd>
                       <dt className="text-muted">Gateway copy</dt>
