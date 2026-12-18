@@ -148,6 +148,11 @@ async def test_unused_tools_come_from_real_calls(stack):
         await c.call_tool("tickets_get_ticket", {"number": 2})
     async with Client(stack.mcp(1), auth=key) as c:
         await c.call_tool("docs_search_docs", {"text": "gateway"})
+    # Another app's calls of the same tool don't count for this one.
+    other = stack.add_app("cb-other", [{"server": "tickets", "tools": ["create_ticket"]}])
+    async with Client(stack.mcp(0), auth=other) as c:
+        await c.call_tool("tickets_create_ticket", {"title": "not cb-usage"})
+    await _calls_counted(stack, "cb-other", 1)
     await _calls_counted(stack, "cb-usage", 3)
 
     b = _budget(stack, "cb-usage")

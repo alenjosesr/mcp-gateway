@@ -581,13 +581,15 @@ This route gives up real protection. The UI says so when you switch it on:
 | **Server detail** | Copies, tools, sign-in state with time to expiry, which apps use it |
 | **Approvals** | What changed, word by word, and who gets it if I approve? |
 | **Tools** | "Who can call `delete_ticket`?" |
-| **Apps** | What can this app use? Rules, keys, limits, and how to connect it |
+| **Apps** | What can this app use? Rules, keys, limits, how to connect it, and how much of the model's context its tools take |
 | **Sign-ins** | Which secrets do we hold, who uses them, which ones are failing? |
 | **Activity** | Every call and every settings change, live, with filters |
 | **Try it** | Why can or can't this app call this tool? |
 | **Settings** | Allowed hosts, company login state, versions, the health of our own copies |
 
 **Overview** answers "is anything wrong?" first. Numbers come second.
+
+**Context budget.** Many clients put every listed tool into the model's context before the first question; about 58 tools cost about 55k tokens, and tool choice gets worse past roughly 30 to 50 tools. The app page shows the tools `/mcp` serves the app, an estimate of their tokens (about 4 characters per token of the list as the gateway sends it, no tokenizer, because every model counts differently), and the tools the app hasn't called in the call-count window (30 days, or `MCPGW_LOG_DAYS` if shorter). Removing one goes through the normal rules update, so it is in the change log and apps are told their list changed. Removing from an `all-approved` rule turns it into a list, after a warning. Thresholds and sources are in `mcpgw/budget.py`.
 
 ```text
 ┌ Overview ────────────────────────────── last hour ▾ ──┐
