@@ -311,8 +311,15 @@ pushed next to the image:
 ```sh
 gh attestation verify oci://ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
   --repo alenjosesr/mcp-gateway \
-  --signer-workflow alenjosesr/mcp-gateway/.github/workflows/images.yml
+  --cert-identity https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v0.1.0 \
+  --source-ref refs/tags/v0.1.0 \
+  --deny-self-hosted-runners
 ```
+
+`--signer-workflow` would accept the workflow from any branch, so the command
+checks the full identity (workflow and tag) instead, and that the source was
+that tag. For `latest`, swap `--cert-identity` for `--cert-identity-regex`
+with the same pattern as above, and drop `--source-ref`.
 
 `gh` reads the attestation from GitHub's API, which needs `gh auth login`; add
 `--bundle-from-oci` to read it from the registry instead. The same commands
