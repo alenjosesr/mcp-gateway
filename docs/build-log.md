@@ -603,10 +603,46 @@ that: the full suite, `make e2e` and `make ui-e2e` on candidate images, a
 script against the compose stack (instructions on both eras, capabilities,
 `/mcp/tickets`, a 4 MB result refused, a list-change notice reaching the
 other copy in 0.06 s), a SIGTERM during a slow call, and real Claude Code with
-`--strict-mcp-config` through both addresses. A separate review of the
-combined change, with no view of ours, came last.
+`--strict-mcp-config` through both addresses. Claude Code's debug log showed
+it negotiates 2026-07-28 and opens a `subscriptions/listen` stream, so the
+list-change notices of entry 23 do reach it.
 
-**Rule.** Branches that pass alone can still fail together. Test the merge.
+A separate review of the combined change came last, by an agent that had seen
+none of our reasoning. It found no security hole and no 500, and five real
+problems, each fixed on its own branch with a test:
+
+- **The list-change check was slow at scale.** Every reload (every 10 s, even
+  with no change) compared what every app could see, twice. At the ADR's
+  target size (200 apps, 2,000 tools) that blocked the event loop for 290 ms.
+  Each snapshot is now worked out once, and each app is checked only against
+  its rules' servers: 10 ms.
+- **The encoding check was too eager.** It refused a call when any answer in
+  it carried `Content-Encoding`, even one whose body was never read, ran
+  before the 401 renewal, and refused encodings httpx doesn't unpack (a wrong
+  `utf-8`). Now only gzip, deflate, br and zstd count, a gzipped 401 still
+  renews, and only bytes that arrive are refused. A first version decided
+  "empty" from `Content-Length: 0`; the automated security review pointed out
+  that `Transfer-Encoding: chunked` overrides it, which would let a zip bomb
+  through again. It now goes by the bytes received.
+- **The p95 query exploded rows.** `unnest(buckets) … GROUP BY` made 29 rows
+  of each stats row: 3.4 s for 7 days at 1.5 M rows. One pass summing each
+  bucket takes 0.41 s.
+- **Compose could kill a copy before its last call log rows** (entry 26):
+  50 s now.
+- **The Tools page showed a rejected definition as pending.** Only pending
+  definitions are shown now.
+
+Merging those fixes back went wrong once. A conflict in `compose.yaml` was
+settled with `git checkout --theirs`, which takes the whole file, not the
+conflicting lines, and quietly dropped the `${MCPGW_IMAGE}` names. `make e2e`
+then built the candidate images and started the stack from older `:dev`
+images, and every test passed. The hands-on script caught it: no
+instructions, all capabilities, 404 on `/mcp/tickets`.
+
+**Rule.** Branches that pass alone can still fail together. Test the merge,
+and have someone who didn't write it read it. After settling a conflict,
+diff the file against both sides. And check that the tests ran against what
+you think they ran against.
 
 ## 32. Test right after Add could fail to get a token (found by CI)
 
@@ -627,7 +663,7 @@ refusal costs a query. New test:
 
 ## Where the test suite stands
 
-`uv run pytest tests/unit tests/integration`: 235 tests in about two minutes,
+`uv run pytest tests/unit tests/integration`: 242 tests in about two and a half minutes,
 against a real Postgres 18 container, the three sample servers and two gateway
 copies in separate processes. Each of the seven rules in ADR section 22 has its
 own test (`tests/integration/test_invariants.py`, rule 4 in
@@ -643,8 +679,8 @@ connection pools against real sockets and TLS, and p95 buckets.
 
 `make e2e`: builds both images, starts the compose stack (Postgres, two gateway
 copies, three samples) and runs `tests/e2e`: the section 5 path through both
-copies, token renewal across copies, the read-only non-root image and the
-`admin-link` command.
+copies, token renewal across copies, the read-only non-root image, the
+`admin-link` command, and that the stack runs the images just built (entry 31).
 
 The reviews in entries 18 to 20 added the call-path, admin API, renewal and
 security tests: asks from servers screened on both protocol eras, `_meta`
@@ -660,6 +696,6 @@ sample's fixed API key header, and every page at 390 and 768 px with the
 drawer). `cd ui && npx vitest run`: 42 component tests (jsdom and Testing
 Library).
 
-Last full run, on the release 1.1 candidate (18 December 2026): 235 passed,
-`make e2e` 4 passed, `make ui-e2e` 11 passed, vitest 42 passed, ruff and tsc
+Last full run, on the release 1.1 candidate (18 December 2026): 242 passed,
+`make e2e` 7 passed, `make ui-e2e` 11 passed, vitest 42 passed, ruff and tsc
 clean.
