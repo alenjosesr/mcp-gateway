@@ -133,6 +133,11 @@ class Snapshot:
     left_out: tuple[tuple[str, str, str], ...] = ()
 
 
+#: Types whose token comes from elsewhere (a token service, a file the platform
+#: replaces): a new address needs an admin's confirmation, not the secret again.
+TOKEN_TYPES = ("service_token", "token_file")
+
+
 def binding_problem(sign_in: SignInSnap, server: str, url: str) -> str | None:
     """Secrets are tied to where they may be sent (ADR section 9)."""
     bound = sign_in.bound
@@ -144,9 +149,9 @@ def binding_problem(sign_in: SignInSnap, server: str, url: str) -> str | None:
     if server not in sign_in.used_by:
         return f"The sign-in {sign_in.name} may not be used by this server."
     if bound.get("servers", {}).get(server) != url and (
-        has_sent_secret or sign_in.type == "service_token"
+        has_sent_secret or sign_in.type in TOKEN_TYPES
     ):
-        if sign_in.type == "service_token" and not sign_in.header_secrets:
+        if sign_in.type in TOKEN_TYPES and not sign_in.header_secrets:
             return "The server address changed. An admin must confirm the new address."
         return "The server address changed. Enter the secret again."
     return None

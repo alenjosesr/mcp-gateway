@@ -223,7 +223,7 @@ def test_secret_header_value_needed():
 
 def test_form_schemas_cover_every_type():
     schemas = form_schemas()
-    assert set(schemas) == {"none", "fixed", "basic", "service_token"}
+    assert set(schemas) == {"none", "fixed", "basic", "service_token", "token_file"}
     assert schemas["service_token"]["secrets"] == ["client_secret"]
 
 

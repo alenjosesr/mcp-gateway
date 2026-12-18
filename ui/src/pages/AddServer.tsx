@@ -150,7 +150,7 @@ export function AddServerPage() {
                 name: signInNameOf(form),
                 type: form.type,
                 settings: cleanSettings(fields, form.settings),
-                secrets: neededSecrets(secrets, secretKeys(types.data[form.type].secrets, form.settings.extra_headers as HeaderRow[] | undefined)),
+                secrets: neededSecrets(secrets, secretKeys(types.data[form.type].secrets, form.settings)),
               }
             : form.mode === "existing"
               ? { mode: "existing", name: form.existing, type: "none", settings: {}, secrets: Object.keys(secrets).length ? secrets : null }
@@ -422,6 +422,7 @@ function SignInStep({
   const chosen = existing.data?.find((s) => s.name === form.existing);
   const existingNeedsSecret =
     chosen && (chosen.type === "fixed" || chosen.type === "basic" || ((chosen.settings.extra_headers as HeaderRow[] | undefined) ?? []).some((h) => h.secret));
+  // Only the secrets that are sent as they are; a client certificate's key isn't asked again.
   const existingKeys = chosen
     ? [...types[chosen.type].secrets, ...((chosen.settings.extra_headers as HeaderRow[] | undefined) ?? []).filter((h) => h.secret).map((h) => `header:${h.name}`)]
     : [];
@@ -453,9 +454,9 @@ function SignInStep({
       if (!s.client_id) need.push("the client ID");
     }
     if (form.type === "basic" && !s.username) need.push("the username");
-    for (const k of types[form.type].secrets) if (!secrets[k]) need.push(`the ${k.replace("_", " ")}`);
-    for (const h of (s.extra_headers as HeaderRow[] | undefined) ?? [])
-      if (h.secret && h.name.trim() && !secrets[`header:${h.name.trim()}`]) need.push(`the value of ${h.name.trim()}`);
+    if (form.type === "token_file" && !s.path) need.push("the token file");
+    for (const k of secretKeys(types[form.type].secrets, s))
+      if (!secrets[k]) need.push(k.startsWith("header:") ? `the value of ${k.slice(7)}` : `the ${k.replaceAll("_", " ")}`);
     return need;
   }, [form, secrets, types, existingNeedsSecret, existingKeys, signInNameError]);
 
@@ -492,7 +493,7 @@ function SignInStep({
 
       {form.mode === "new" && (
         <>
-          <TypePicker value={form.type} onChange={changeType} types={["service_token", "fixed", "basic", "none"]} />
+          <TypePicker value={form.type} onChange={changeType} types={["service_token", "fixed", "basic", "token_file", "none"]} />
           <Field label="Name of the sign-in" optional help="Other servers can reuse it later. Defaults to the server name plus -sign-in." error={signInNameError}>
             {(p) => <Input {...p} mono value={form.signInName} placeholder={`${form.name}-sign-in`} onChange={(e) => update({ signInName: e.target.value })} />}
           </Field>

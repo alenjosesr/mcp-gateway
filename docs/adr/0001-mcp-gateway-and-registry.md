@@ -288,7 +288,7 @@ Each sign-in lists the servers that may use it. An admin can extend that list in
 | `fixed` | Header name, optional prefix, value | Sent as it is. Covers API keys and long-lived tokens | 1 |
 | `basic` | Username, password | HTTP Basic | 1 |
 | `service_token` | Token URL, client ID, client secret | Fetches a token and renews it before it expires. **Covers service access tokens (often called SAT) and standard OAuth client credentials** | 1 |
-| `token_file` | File name | Reads a token that the platform replaces regularly, such as a Kubernetes service account token | 2 |
+| `token_file` | File name | Reads a token that the platform replaces regularly, such as a Kubernetes service account token. Read again when the file changes; sent like `fixed` | 2 |
 | `gateway_signed` | Nothing | The gateway signs a 5-minute token for this one server, naming the app, the person and the tool. The best choice for servers you own | 3 |
 | `token_exchange` | Token URL, audience | Swaps the person's token for one made for this server (RFC 8693) | 4 |
 | `user_account` | Client details, or found automatically | Each person connects their own account once, in the browser | 4 |
@@ -785,8 +785,8 @@ There are two kinds, kept apart on purpose.
 | `MCPGW_LOG_PEOPLE` | `id` | How the call log names people: `id`, `hash` or `none` |
 | `MCPGW_TRACE_LINK` | empty | Address of a trace in your tool, with `{trace_id}` in it (release 2) |
 | `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names (release 2) |
-| `MCPGW_PROXY` | empty | Company proxy for public hosts (release 2) |
-| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The folder for `${file:…}` references (release 2) |
+| `MCPGW_PROXY` | empty | Company proxy for public hosts, token services included. Internal hosts never use it. The gateway can't pin a public host's address behind it, because the proxy resolves the name: the host rules still apply, the address rules are the proxy's (release 2) |
+| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The folder for `${file:…}` references, token files and client certificate files (release 2) |
 | `MCPGW_OIDC_…`, `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Company login (release 2) |
 
 **What it manages: servers, sign-ins, apps and rules.** These live in the database and come from the UI or a file.

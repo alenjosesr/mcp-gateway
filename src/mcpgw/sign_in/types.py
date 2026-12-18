@@ -3,8 +3,10 @@
 Why this exists: token services do the same job with different field names, so
 the differences are settings, not code. Each type is one Pydantic model. The
 model checks the settings when they are saved, and its JSON schema produces the
-form in the UI. Secret values (passwords, client secrets, secret header values)
-never live in these models; they are stored encrypted next to them.
+form in the UI. Secret values (passwords, client secrets, private keys, secret
+header values) never live in these models; they are stored encrypted next to
+them. File names (``token_file``, certificate files) do: they point into
+``MCPGW_SECRETS_DIR``, and the files are read when used (``mcpgw.secret_files``).
 """
 
 from __future__ import annotations
@@ -13,6 +15,9 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
+
+from mcpgw import secret_files
+from mcpgw.tls import check_client_certificate
 
 #: Headers that belong to the connection, the proxy or the MCP session, not to a sign-in.
 _FORBIDDEN_HEADERS = {
@@ -71,14 +76,50 @@ class ExtraHeader(BaseModel):
     _value = field_validator("value")(classmethod(lambda cls, v: no_control_characters(v)))
 
 
+def _file_name(value: str | None) -> str | None:
+    return secret_files.check_name(value) if value is not None else None
+
+
 class Common(BaseModel):
-    """Settings that work with every type."""
+    """Settings that work with every type.
+
+    A client certificate (mTLS) is either pasted, with its key stored as the
+    secret ``client_key``, or two files in the secrets folder that the
+    platform keeps up to date.
+    """
 
     model_config = ConfigDict(extra="forbid")
     extra_headers: list[ExtraHeader] = Field(default_factory=list)
     ca_pem: str | None = Field(
         default=None, description="Company certificate authority, PEM text, for internal HTTPS"
     )
+    client_cert_pem: str | None = Field(
+        default=None,
+        description="For servers that check who connects (mTLS). Its key is asked for as a secret.",
+    )
+    client_cert_file: str | None = Field(
+        default=None,
+        description="Or a certificate file in the secrets folder (MCPGW_SECRETS_DIR), "
+        "for example tickets/tls.crt",
+    )
+    client_key_file: str | None = Field(
+        default=None, description="The key file next to it, for example tickets/tls.key"
+    )
+
+    _files = field_validator("client_cert_file", "client_key_file")(
+        classmethod(lambda cls, v: _file_name(v))
+    )
+
+    @model_validator(mode="after")
+    def _client_certificate(self) -> Common:
+        """One way to give a client certificate, complete, and readable."""
+        if self.client_cert_pem and (self.client_cert_file or self.client_key_file):
+            raise ValueError("give a pasted client certificate or certificate files, not both")
+        if bool(self.client_cert_file) != bool(self.client_key_file):
+            raise ValueError("a client certificate file needs its key file, and the other way")
+        if self.client_cert_pem:
+            check_client_certificate(self.client_cert_pem)
+        return self
 
 
 class NoneSettings(Common):
@@ -103,6 +144,25 @@ class BasicSettings(Common):
 
     type: Literal["basic"] = "basic"
     username: Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class TokenFileSettings(Common):
+    """A token the platform keeps in a file and replaces regularly. No secret is stored.
+
+    For example a Kubernetes projected service account token. The file is read
+    again whenever it changes, and its contents are sent like a fixed token.
+    """
+
+    type: Literal["token_file"] = "token_file"
+    path: str = Field(
+        description="File in the secrets folder (MCPGW_SECRETS_DIR), for example tickets/token"
+    )
+    header: str = "Authorization"
+    prefix: str = Field(default="Bearer ", description="Text before the token, may be empty")
+
+    _path = field_validator("path")(classmethod(lambda cls, v: secret_files.check_name(v)))
+    _header = field_validator("header")(classmethod(lambda cls, v: check_header_name(v)))
+    _prefix = field_validator("prefix")(classmethod(lambda cls, v: no_control_characters(v)))
 
 
 class ResponseFields(BaseModel):
@@ -141,16 +201,29 @@ class AttachTo(BaseModel):
 class ServiceTokenSettings(Common):
     """Client ID + secret + token URL → a token that expires and is renewed.
 
-    Secret: ``client_secret``.
+    Secret: ``client_secret``, or ``private_key`` with ``private_key_jwt``.
 
     Covers standard OAuth client credentials and in-house token services, often
-    called service access tokens (SAT), that use their own field names.
+    called service access tokens (SAT), that use their own field names. With
+    ``private_key_jwt`` (RFC 7523) no shared secret travels: the gateway signs
+    a short assertion with its private key, and the token service checks it
+    with the public key.
     """
 
     type: Literal["service_token"] = "service_token"
     token_url: HttpUrl
     client_id: Annotated[str, Field(min_length=1, max_length=500)]
-    send_credentials: Literal["basic", "form", "json", "headers", "query"] = "basic"
+    send_credentials: Literal["basic", "form", "json", "headers", "query", "private_key_jwt"] = (
+        "basic"
+    )
+    signing_alg: Literal["RS256", "ES256"] = Field(
+        default="RS256", description="Only for a signed assertion: RS256 for RSA keys, ES256 for EC"
+    )
+    key_id: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Only for a signed assertion: the key ID (kid), if the token service wants one",
+    )
     credential_names: CredentialNames = Field(default_factory=CredentialNames)
     method: Literal["POST", "GET"] = "POST"
     grant_type: str | None = Field(
@@ -188,27 +261,72 @@ class ServiceTokenSettings(Common):
         return out
 
 
-SignInSettings = Annotated[
-    NoneSettings | FixedSettings | BasicSettings | ServiceTokenSettings,
-    Field(discriminator="type"),
-]
+AnySettings = (
+    NoneSettings | FixedSettings | BasicSettings | ServiceTokenSettings | TokenFileSettings
+)
+SignInSettings = Annotated[AnySettings, Field(discriminator="type")]
 
-#: Secret value names per type, besides secret extra headers.
+#: Secret value names per type, besides secret extra headers. Some settings
+#: change them: see ``secret_fields``.
 SECRET_FIELDS: dict[str, tuple[str, ...]] = {
     "none": (),
     "fixed": ("value",),
     "basic": ("password",),
     "service_token": ("client_secret",),
+    "token_file": (),
 }
 
-TYPES = ("none", "fixed", "basic", "service_token")
+TYPES = ("none", "fixed", "basic", "service_token", "token_file")
+
+
+def secret_fields(settings: AnySettings) -> tuple[str, ...]:
+    """The secrets these settings need, besides secret extra headers.
+
+    A signed assertion needs a private key instead of a client secret, and a
+    pasted client certificate needs its key.
+    """
+    fields = SECRET_FIELDS[settings.type]
+    signed = getattr(settings, "send_credentials", None) == "private_key_jwt"
+    if signed:
+        fields = ("private_key",)
+    if settings.client_cert_pem:
+        fields = (*fields, "client_key")
+    return fields
+
+
+#: Settings added in release 2. Stored only by sign-ins that use them, so a
+#: release 1 copy still reads every other sign-in during a rolling upgrade.
+_FORMAT_2_FIELDS = (
+    "client_cert_pem",
+    "client_cert_file",
+    "client_key_file",
+    "signing_alg",
+    "key_id",
+)
+
+
+def to_store(settings: AnySettings) -> tuple[dict, int]:
+    """The settings as stored, and the lowest code format that reads them (ADR section 17).
+
+    A release 1 copy refuses unknown fields, so a plain sign-in saved by
+    release 2 must not carry the new ones, even empty. A sign-in that uses
+    them is marked format 2, and older copies leave it out cleanly.
+    """
+    data = settings.model_dump(mode="json", exclude={"type"})
+    uses_format_2 = bool(
+        settings.type == "token_file"
+        or getattr(settings, "send_credentials", None) == "private_key_jwt"
+        or settings.client_cert_pem
+        or settings.client_cert_file
+    )
+    if not uses_format_2:
+        for name in _FORMAT_2_FIELDS:
+            data.pop(name, None)
+    return data, 2 if uses_format_2 else 1
 
 
 class _Parser(BaseModel):
     settings: SignInSettings
-
-
-AnySettings = NoneSettings | FixedSettings | BasicSettings | ServiceTokenSettings
 
 
 def parse_settings(raw: dict) -> AnySettings:
@@ -223,6 +341,7 @@ def form_schemas() -> dict[str, dict]:
         "fixed": FixedSettings,
         "basic": BasicSettings,
         "service_token": ServiceTokenSettings,
+        "token_file": TokenFileSettings,
     }
     return {
         name: {"settings": model.model_json_schema(), "secrets": list(SECRET_FIELDS[name])}

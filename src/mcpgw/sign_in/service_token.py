@@ -3,27 +3,42 @@
 Why this exists: this is the part where real token services differ most
 (ADR section 8). One function builds the request from the settings and reads
 the answer, so a new service needs settings, not code.
+
+``private_key_jwt`` (RFC 7523, release 2) sends no shared secret: each fetch
+carries a fresh assertion the gateway signs with its private key, valid for
+one minute and meant for this token URL only, so a copied assertion is of
+little use. Signing uses joserfc (ADR section 22).
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import secrets
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from joserfc import jwt
+from joserfc.jwk import ECKey, RSAKey
 
 from mcpgw.crypto import Secret
-from mcpgw.egress import http_client, ssl_context
+from mcpgw.egress import http_client
 from mcpgw.redact import Redactor
 from mcpgw.sign_in.types import ServiceTokenSettings
+from mcpgw.tls import ssl_context
 
 FETCH_TIMEOUT_S = 10.0
 #: A token answer is a small JSON object. Reading more lets a broken or hostile
 #: token service fill the gateway's memory.
 MAX_ANSWER_BYTES = 64 * 1024
+ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+#: Short on purpose: an assertion is made for one fetch (RFC 7523 section 3).
+ASSERTION_LIFETIME_S = 60
 
 
 class FetchError(Exception):
@@ -89,10 +104,61 @@ def read_answer(settings: ServiceTokenSettings, body: Any, now: datetime) -> Fet
     return Fetched(token=Secret(token), issued_at=now, expires_at=expires_at)
 
 
+def credential(settings: ServiceTokenSettings, values: dict[str, Secret]) -> Secret:
+    """The secret a fetch uses: the private key for a signed assertion, else the client secret."""
+    signed = settings.send_credentials == "private_key_jwt"
+    return values["private_key" if signed else "client_secret"]
+
+
+def signing_key(alg: str, private_key_pem: str) -> RSAKey | ECKey:
+    """The private key for ``alg``, or ``ValueError`` with a message an admin understands."""
+    try:
+        key = serialization.load_pem_private_key(private_key_pem.encode(), password=None)
+    except (ValueError, TypeError):
+        raise ValueError(
+            "the private key is not an unencrypted PEM private key (-----BEGIN PRIVATE KEY-----)"
+        ) from None
+    if alg == "RS256":
+        if not isinstance(key, rsa.RSAPrivateKey):
+            raise ValueError("RS256 needs an RSA private key. For an EC key, choose ES256.")
+        if key.key_size < 2048:
+            raise ValueError(f"the RSA key has {key.key_size} bits; at least 2048 are needed")
+        return RSAKey.import_key(private_key_pem)
+    if not isinstance(key, ec.EllipticCurvePrivateKey) or key.curve.name != "secp256r1":
+        raise ValueError("ES256 needs an EC private key on the P-256 curve")
+    return ECKey.import_key(private_key_pem)
+
+
+def client_assertion(
+    settings: ServiceTokenSettings, private_key_pem: str, now: float | None = None
+) -> str:
+    """A signed JWT that proves who we are to the token service (RFC 7523 section 2.2).
+
+    The client ID is both issuer and subject, the token URL is the audience,
+    and ``jti`` is new each time, so the service can refuse a replay.
+    """
+    issued = int(now if now is not None else time.time())
+    claims = {
+        "iss": settings.client_id,
+        "sub": settings.client_id,
+        "aud": str(settings.token_url),
+        "jti": secrets.token_urlsafe(24),
+        "iat": issued,
+        "exp": issued + ASSERTION_LIFETIME_S,
+    }
+    header = {"alg": settings.signing_alg}
+    if settings.key_id:
+        header["kid"] = settings.key_id
+    return jwt.encode(header, claims, signing_key(settings.signing_alg, private_key_pem))
+
+
 def build_request(
     settings: ServiceTokenSettings, client_secret: str, resource: str | None
 ) -> dict[str, Any]:
-    """The keyword arguments for ``httpx2.AsyncClient.request``."""
+    """The keyword arguments for ``httpx2.AsyncClient.request``.
+
+    ``client_secret`` is the private key with ``private_key_jwt``.
+    """
     names = settings.credential_names
     fields: dict[str, str] = {}
     if settings.grant_type:
@@ -112,6 +178,10 @@ def build_request(
         case "form" | "json" | "query":
             fields[names.id] = settings.client_id
             fields[names.secret] = client_secret
+        case "private_key_jwt":
+            fields[names.id] = settings.client_id
+            fields["client_assertion_type"] = ASSERTION_TYPE
+            fields["client_assertion"] = client_assertion(settings, client_secret)
     request: dict[str, Any] = {
         "method": settings.method,
         "url": str(settings.token_url),
@@ -144,9 +214,16 @@ async def _read_capped(answer: httpx2.Response) -> bytes | None:
 async def fetch_token(
     settings: ServiceTokenSettings, client_secret: Secret, resource: str | None
 ) -> Fetched:
-    """Ask the token service for a new token, within 10 seconds."""
-    redact = Redactor([client_secret.reveal(), settings.client_id])
-    request = build_request(settings, client_secret.reveal(), resource)
+    """Ask the token service for a new token, within 10 seconds.
+
+    ``client_secret`` is the private key with ``private_key_jwt``.
+    """
+    try:
+        request = build_request(settings, client_secret.reveal(), resource)
+    except ValueError as error:  # a stored key that can't sign
+        raise FetchError(f"can't sign the client assertion: {error}") from None
+    assertion = (request.get("data") or request.get("params") or {}).get("client_assertion")
+    redact = Redactor([client_secret.reveal(), settings.client_id, assertion or ""])
     try:
         async with (
             http_client(timeout=FETCH_TIMEOUT_S, verify=ssl_context(settings.ca_pem)) as c,

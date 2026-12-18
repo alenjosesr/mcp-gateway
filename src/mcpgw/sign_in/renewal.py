@@ -41,7 +41,7 @@ from mcpgw.db.models import AllowedHost, SignIn, SignInToken
 from mcpgw.egress import EgressDenied, HostRule, check_url
 from mcpgw.logs import alert
 from mcpgw.registry.snapshot import SignInSnap
-from mcpgw.sign_in.service_token import Fetched, FetchError, fetch_token
+from mcpgw.sign_in.service_token import Fetched, FetchError, credential, fetch_token
 
 _DB_DOWN = (DBAPIError, OSError, TimeoutError, PoolTimeout)
 log = logging.getLogger("mcpgw.renewal")
@@ -237,7 +237,7 @@ class TokenKeeper:
             except _DB_DOWN:
                 raise FetchError(f"the token URL is not allowed: {denied}") from None
         self.fetches += 1
-        return await fetch_token(settings, sign_in.values["client_secret"], self.resource)
+        return await fetch_token(settings, credential(settings, sign_in.values), self.resource)
 
     def _remember(self, sign_in_id: uuid.UUID, token: Cached) -> Cached:
         """Keep a token in memory. Postgres answered or a fetch worked: no more local backoff."""

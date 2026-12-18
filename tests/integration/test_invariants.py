@@ -15,6 +15,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
+from mcpgw.db.models import CODE_FORMAT
 from tests.helpers import SAMPLE_CLIENT_SECRET, SAMPLE_DOCS_KEY, eventually
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -162,8 +163,8 @@ async def test_5_app_key_never_works_on_admin_api(stack, key):
 async def test_6_entries_from_newer_release_are_left_out(stack, pg, key):
     db = stack.db_url.rsplit("/", 1)[1]
     pg.sql(
-        "UPDATE rule SET min_format = 2 WHERE server_id = (SELECT id FROM server "
-        "WHERE name = 'docs')",
+        f"UPDATE rule SET min_format = {CODE_FORMAT + 1} WHERE server_id = "  # noqa: S608 - a constant
+        "(SELECT id FROM server WHERE name = 'docs')",
         db,
     )
     pg.sql("SELECT pg_notify('mcpgw_changes', 'test')", db)

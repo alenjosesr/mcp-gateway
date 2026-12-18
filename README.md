@@ -161,6 +161,8 @@ checks without starting.
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB) | Largest tool result passed on, at least 1024. Larger results, and compressed ones, are refused with a clear message |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls. Then running calls get 35 s, so allow drain + 35 s and a margin to stop (compose sets `stop_grace_period: 50s`) |
 | `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`) |
+| `MCPGW_PROXY` | | Company HTTP(S) proxy, such as `http://proxy.example.com:3128`. Only hosts marked *public* go through it, token services included; internal hosts never do. The proxy resolves public names, so it also decides which addresses they may reach |
+| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files and client certificate files are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
 | `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
 
 To change the encryption key: add the new key at the top of the file and

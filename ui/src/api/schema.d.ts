@@ -882,7 +882,7 @@ export interface components {
              * @default none
              * @enum {string}
              */
-            type: "none" | "fixed" | "basic" | "service_token";
+            type: "none" | "fixed" | "basic" | "service_token" | "token_file";
             /** Settings */
             settings?: {
                 [key: string]: unknown;

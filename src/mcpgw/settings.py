@@ -78,6 +78,14 @@ class Settings(BaseSettings):
         default_factory=list,
         description="Local setup only: sample servers the add-server form offers, as JSON",
     )
+    proxy: str | None = Field(
+        default=None,
+        description="Company HTTP(S) proxy for hosts marked public; internal hosts never use it",
+    )
+    secrets_dir: Path = Field(
+        default=Path("/run/secrets/mcpgw"),
+        description="The only folder token files and certificate files may come from",
+    )
 
     @field_validator(
         "max_stale", "reload_interval", "health_interval", "tools_interval", "drain", mode="before"
@@ -92,6 +100,28 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [h.strip() for h in value.split(",") if h.strip()]
         return value
+
+    @field_validator("proxy")
+    @classmethod
+    def _proxy(cls, value: str | None) -> str | None:
+        """An http(s) address with nothing but a host and port (ADR section 18).
+
+        Why so strict: the proxy sees every request to public hosts, so a typo
+        must stop the program, not send traffic somewhere else. The message
+        never repeats the value, because a proxy address may carry a password.
+        """
+        if not value or not value.strip():
+            return None
+        parts = urlsplit(value.strip())
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("expected an address such as http://proxy.example.com:3128")
+        if parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise ValueError("expected only a scheme, host and port, without a path")
+        try:
+            parts.port  # noqa: B018 - raises on a port that isn't a number
+        except ValueError:
+            raise ValueError("the port is not a number") from None
+        return value.strip().rstrip("/")
 
     @field_validator("database_url")
     @classmethod
@@ -166,7 +196,9 @@ def explain(error: ValidationError) -> str:
     for item in error.errors():
         name = "MCPGW_" + "_".join(str(p) for p in item["loc"]).upper() if item["loc"] else ""
         found = item.get("input")
-        found_text = "" if found is None or isinstance(found, dict) else f" (found {found!r})"
+        # A proxy address may carry a password.
+        hidden = found is None or isinstance(found, dict) or name == "MCPGW_PROXY"
+        found_text = "" if hidden else f" (found {found!r})"
         lines.append(f"  {name}: {item['msg']}{found_text}".replace("Value error, ", ""))
     return "\n".join(lines)
 

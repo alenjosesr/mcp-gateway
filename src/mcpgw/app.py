@@ -30,7 +30,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from mcpgw import __version__
+from mcpgw import __version__, egress, secret_files
 from mcpgw.api import activity, approvals, apps, auth, servers, sign_ins, system
 from mcpgw.api.deps import ControlState
 from mcpgw.crypto import Vault
@@ -198,6 +198,9 @@ class Entry:
 def create_app(settings: Settings) -> FastAPI:
     """Build the application for the configured role."""
     setup_logging()
+    # Process-wide, like the environment they come from (ADR section 18).
+    egress.use_proxy(settings.proxy)
+    secret_files.use_folder(settings.secrets_dir)
     vault = Vault.from_file(settings.encryption_keys_file)
     db = Database.connect(settings)
     copy_id = settings.copy_id or socket.gethostname()

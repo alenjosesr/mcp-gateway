@@ -15,7 +15,7 @@ export type RuleIn = components["schemas"]["RuleIn"];
 export type AuthState = components["schemas"]["AuthState"];
 
 export type ISODate = string;
-export type SignInType = "none" | "fixed" | "basic" | "service_token";
+export type SignInType = "none" | "fixed" | "basic" | "service_token" | "token_file";
 
 export interface ServerSummary {
   name: string;
