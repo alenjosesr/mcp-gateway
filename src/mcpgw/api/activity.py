@@ -1,0 +1,295 @@
+"""Activity and Overview: every call and change, charts, and "is anything wrong?"."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from fastapi import APIRouter, Query
+from sqlalchemy import func, select, text
+
+from mcpgw.api.deps import Admin, Session, State
+from mcpgw.db.models import (
+    ApiKey,
+    App,
+    CallLog,
+    CallStats,
+    ChangeLog,
+    GatewayCopy,
+    Server,
+    ServerCopy,
+    SignIn,
+    SignInToken,
+    ToolDefinition,
+)
+
+router = APIRouter(prefix="/api", tags=["activity"])
+WINDOWS = {
+    "1h": (timedelta(hours=1), "minute"),
+    "24h": (timedelta(hours=24), "hour"),
+    "7d": (timedelta(days=7), "hour"),
+}
+_ERRORS = (
+    "tool_error",
+    "server_down",
+    "sign_in_failed",
+    "timeout",
+    "upstream_error",
+    "blocked",
+    "stale",
+)
+
+
+@router.get("/activity/calls")
+async def calls(
+    session: Session,
+    _: Admin,
+    app: str | None = None,
+    server: str | None = None,
+    tool: str | None = None,
+    result: str | None = None,
+    before: datetime | None = None,
+    limit: int = Query(default=100, le=500),
+) -> list[dict]:
+    """The newest calls, with filters. Arguments and results are never stored."""
+    query = select(CallLog).order_by(CallLog.ts.desc()).limit(limit)
+    for column, value in (
+        (CallLog.app, app),
+        (CallLog.server, server),
+        (CallLog.tool, tool),
+        (CallLog.result, result),
+    ):
+        if value:
+            query = query.where(column == value)
+    if before:
+        query = query.where(CallLog.ts < before)
+    rows = (await session.scalars(query)).all()
+    return [
+        {
+            "ts": r.ts,
+            "id": str(r.id),
+            "app": r.app,
+            "server": r.server,
+            "tool": r.tool,
+            "result": r.result,
+            "detail": r.detail,
+            "duration_ms": r.duration_ms,
+            "gateway_copy": r.gateway_copy,
+            "trace_id": r.trace_id,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/activity/changes")
+async def changes(session: Session, _: Admin, limit: int = Query(default=100, le=500)) -> list:
+    """Who changed which setting. Never secrets."""
+    rows = (
+        await session.scalars(select(ChangeLog).order_by(ChangeLog.id.desc()).limit(limit))
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "ts": r.ts,
+            "actor": r.actor,
+            "action": r.action,
+            "kind": r.kind,
+            "name": r.name,
+            "after": r.after,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/activity/stats")
+async def stats(session: Session, _: Admin, window: Literal["1h", "24h", "7d"] = "1h") -> dict:
+    """Totals and a time series for charts, from the per-minute counts."""
+    span, unit = WINDOWS[window]
+    since = datetime.now(UTC) - span
+    bucket = func.date_trunc(unit, CallStats.minute)
+    series = (
+        await session.execute(
+            select(
+                bucket.label("t"),
+                func.sum(CallStats.count),
+                func.sum(CallStats.count).filter(CallStats.result.in_(_ERRORS)),
+            )
+            .where(CallStats.minute >= since)
+            .group_by("t")
+            .order_by("t")
+        )
+    ).all()
+    by_server = (
+        await session.execute(
+            select(CallStats.server, func.sum(CallStats.count))
+            .where(CallStats.minute >= since)
+            .group_by(CallStats.server)
+            .order_by(func.sum(CallStats.count).desc())
+            .limit(10)
+        )
+    ).all()
+    by_app = (
+        await session.execute(
+            select(CallStats.app, func.sum(CallStats.count))
+            .where(CallStats.minute >= since)
+            .group_by(CallStats.app)
+            .order_by(func.sum(CallStats.count).desc())
+            .limit(10)
+        )
+    ).all()
+    p95 = await session.scalar(
+        select(func.percentile_cont(0.95).within_group(CallLog.duration_ms)).where(
+            CallLog.ts >= since
+        )
+    )
+    total = sum(int(c or 0) for _, c, _ in series)
+    errors = sum(int(e or 0) for _, _, e in series)
+    return {
+        "window": window,
+        "calls": total,
+        "errors": errors,
+        "error_rate": round(errors / total, 4) if total else 0.0,
+        "p95_ms": round(p95, 1) if p95 is not None else None,
+        "series": [{"t": t, "calls": int(c or 0), "errors": int(e or 0)} for t, c, e in series],
+        "by_server": [{"name": n or "-", "calls": int(c)} for n, c in by_server],
+        "by_app": [{"name": n or "-", "calls": int(c)} for n, c in by_app],
+    }
+
+
+@router.get("/overview")
+async def overview(session: Session, state: State, _: Admin) -> dict:
+    """What needs a person first, then the numbers."""
+    needs: list[dict] = []
+    pending = await session.scalar(
+        select(func.count()).select_from(ToolDefinition).where(ToolDefinition.state == "pending")
+    )
+    if pending:
+        needs.append(
+            {
+                "kind": "approvals",
+                "text": f"{pending} tool definition waits for review"
+                if pending == 1
+                else f"{pending} tool definitions wait for review",
+                "link": "/approvals",
+            }
+        )
+    failing = (
+        await session.execute(
+            select(SignIn.name, SignInToken.last_error, SignInToken.updated_at)
+            .join(SignInToken, SignInToken.sign_in_id == SignIn.id)
+            .where(SignInToken.failures > 0)
+        )
+    ).all()
+    for name, error, since in failing:
+        needs.append(
+            {
+                "kind": "sign_in",
+                "text": f"{name}: {error or 'failing'}",
+                "since": since,
+                "link": "/sign-ins",
+            }
+        )
+    copies = (
+        await session.execute(
+            select(Server.name, Server.state, ServerCopy.status, ServerCopy.last_error).join(
+                ServerCopy, ServerCopy.server_id == Server.id
+            )
+        )
+    ).all()
+    for name, server_state, status, error in copies:
+        if server_state == "on" and status in ("down", "sign_in_failed"):
+            what = "can't sign in" if status == "sign_in_failed" else "is down"
+            needs.append(
+                {
+                    "kind": "server",
+                    "text": f"{name} {what}: {error or ''}".strip(),
+                    "link": f"/servers/{name}",
+                }
+            )
+    snapshot = state.holder.current
+    if snapshot:
+        for server in snapshot.servers.values():
+            if server.problem:
+                needs.append(
+                    {
+                        "kind": "server",
+                        "text": f"{server.name}: {server.problem}",
+                        "link": f"/servers/{server.name}",
+                    }
+                )
+        for kind, name, why in snapshot.left_out:
+            needs.append(
+                {
+                    "kind": "left_out",
+                    "text": f"{kind} {name} is left out: {why}",
+                    "link": "/settings",
+                }
+            )
+    soon = datetime.now(UTC) + timedelta(days=14)
+    expiring = (
+        await session.execute(
+            select(App.name, ApiKey.expires_at)
+            .join(ApiKey, ApiKey.app_id == App.id)
+            .where(ApiKey.expires_at < soon)
+        )
+    ).all()
+    for name, when in expiring:
+        needs.append(
+            {
+                "kind": "key",
+                "text": f"A key of {name} expires on {when:%Y-%m-%d}",
+                "link": f"/apps/{name}",
+            }
+        )
+    counts = {"working": 0, "down": 0, "sign_in_failed": 0, "new": 0}
+    for _, server_state, status, _ in copies:
+        if server_state == "on":
+            key = "working" if status == "up" else status
+            counts[key] = counts.get(key, 0) + 1
+    gateways = (
+        await session.scalars(
+            select(GatewayCopy).where(
+                GatewayCopy.last_seen_at > datetime.now(UTC) - timedelta(minutes=2)
+            )
+        )
+    ).all()
+    first_call = await session.scalar(select(func.min(CallLog.ts)))
+    checklist = {
+        "server": bool(copies),
+        "approved": bool(
+            await session.scalar(
+                select(func.count())
+                .select_from(ToolDefinition)
+                .where(ToolDefinition.state == "approved")
+            )
+        ),
+        "app": bool(await session.scalar(select(func.count()).select_from(App))),
+        "connected": first_call is not None,
+    }
+    return {
+        "needs_you": needs,
+        "servers": counts,
+        "checklist": checklist,
+        "gateways": [
+            {
+                "id": g.id,
+                "role": g.role,
+                "version": g.version,
+                "last_seen_at": g.last_seen_at,
+                "snapshot_loaded_at": g.snapshot_loaded_at,
+            }
+            for g in gateways
+        ],
+        "local_setup": state.settings.local_setup,
+        # The add-server form offers these, with their credentials filled in (ADR section 5).
+        "samples": state.settings.samples if state.settings.local_setup else [],
+    }
+
+
+async def database_ok(session) -> bool:
+    """Whether Postgres answers, for the Settings page."""
+    try:
+        await session.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False
