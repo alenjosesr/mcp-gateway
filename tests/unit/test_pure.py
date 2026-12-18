@@ -343,32 +343,45 @@ def test_host_names_include_local_variants():
     assert "localhost:8080" in hosts and "127.0.0.1:8080" in hosts
 
 
+_PASSWORDS = ["pa/ss", "p#w", "p?w", "p@w", "p'w", 'p"w', "p w", "p:w"]
+
+
+@pytest.mark.parametrize("password", _PASSWORDS)
 @pytest.mark.parametrize(
-    "env",
+    "template",
     [
-        {"database_url": "mysql://app:hunter2secret@db/x"},
-        {"database_url": "app:hunter2secret@db/x"},
-        {"public_url": "ftp://app:hunter2secret@gw.example.com"},
+        {"database_url": "mysql://app:{pw}hunter2@db/x"},
+        {"database_url": "app:{pw}hunter2@db/x"},
+        {"database_url": "{pw}hunter2"},
+        {"public_url": "ftp://app:{pw}hunter2@gw.example.com"},
+        {"ui_url": "app:{pw}hunter2@gw.example.com"},
     ],
 )
-def test_settings_errors_hide_passwords(env):
+def test_settings_errors_hide_passwords(template, password):
     """A wrong address must not print its password at start (it ends up in pod logs)."""
     from pydantic import ValidationError
 
     from mcpgw.settings import explain
 
+    env = {k: v.format(pw=password) for k, v in template.items()}
     with pytest.raises(ValidationError) as caught:
         _settings(**env)
     message = explain(caught.value)
-    assert "hunter2secret" not in message
-    assert "MCPGW_" in message
+    assert "hunter2" not in message
+    assert "MCPGW_" in message and "value hidden" in message
 
 
-def test_redact_urls():
-    from mcpgw.settings import redact_urls
+def test_settings_errors_show_the_scheme_only():
+    from pydantic import ValidationError
 
-    assert redact_urls("found 'https://u:p@ss@h/x?q=1'") == "found 'https://***@h/x?q=1'"
-    assert redact_urls("https://h/x") == "https://h/x"
+    from mcpgw.settings import explain
+
+    with pytest.raises(ValidationError) as caught:
+        _settings(database_url="mysql://app:pw@db/x")
+    assert "found mysql://… (value hidden)" in explain(caught.value)
+    with pytest.raises(ValidationError) as caught:
+        _settings(database_url="app:pw://db/x")
+    assert "found no scheme" in explain(caught.value)
 
 
 # -- egress: hidden IPv4 and pinned addresses ---------------------------------------------

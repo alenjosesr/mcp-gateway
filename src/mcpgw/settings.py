@@ -20,18 +20,16 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _DURATION = re.compile(r"^\s*(\d+)\s*(ms|s|m|h)?\s*$")
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-# "scheme://user:password@" in any text: the part before "@" is dropped before printing.
-_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s'\"]*@")
+# Settings whose value is never printed in an error: addresses can carry a
+# password (postgresql://user:password@host), and secrets are secrets.
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}")
+_HIDDEN = re.compile(r"(url|proxy|endpoint|secret|token|password|key)s?$", re.IGNORECASE)
 
 
-def redact_urls(text: str) -> str:
-    """Hide user names and passwords in any address inside ``text``.
-
-    Settings errors echo what was found. A database address carries its
-    password, and the message ends up in container logs, so
-    ``postgresql://app:secret@db/x`` is printed as ``postgresql://***@db/x``.
-    """
-    return _USERINFO.sub(r"\g<scheme>***@", text)
+def _scheme(url: str) -> str:
+    """Only the scheme of ``url``, safe to print, or "no scheme"."""
+    scheme = url.partition("://")[0] if "://" in url else ""
+    return f"{scheme}://…" if _SCHEME.fullmatch(scheme) else "no scheme"
 
 
 def parse_duration(value: str | int | float | timedelta) -> timedelta:
@@ -109,10 +107,9 @@ class Settings(BaseSettings):
     @classmethod
     def _asyncpg_url(cls, value: str) -> str:
         if not value.startswith(("postgresql://", "postgresql+asyncpg://", "postgres://")):
-            scheme = value.partition("://")[0] if "://" in value else ""
-            ok = re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*", scheme)
-            found = f"{scheme}://…" if ok else "no scheme"
-            raise ValueError(f"expected a postgresql:// address, found {found}")
+            raise ValueError(
+                f"expected a postgresql:// address, found {_scheme(value)} (value hidden)"
+            )
         return value
 
     @model_validator(mode="after")
@@ -127,7 +124,9 @@ class Settings(BaseSettings):
         for name, url in (("MCPGW_PUBLIC_URL", self.public_url), ("MCPGW_UI_URL", self.ui_url)):
             parts = urlsplit(url)
             if parts.scheme not in ("http", "https") or not parts.hostname:
-                raise ValueError(f"{name} must be an http(s) address, found {url!r}")
+                raise ValueError(
+                    f"{name} must be an http(s) address, found {_scheme(url)} (value hidden)"
+                )
             if parts.scheme == "http" and parts.hostname not in _LOCAL_HOSTS:
                 raise ValueError(
                     f"{name} uses plain HTTP for {parts.hostname!r}. App keys and passwords "
@@ -181,12 +180,17 @@ def explain(error: ValidationError) -> str:
     for item in error.errors():
         name = "MCPGW_" + "_".join(str(p) for p in item["loc"]).upper() if item["loc"] else ""
         found = item.get("input")
-        # Never echo the database address, even redacted: without a scheme a
-        # password would not look like one to redact_urls.
-        hide = found is None or isinstance(found, dict) or item["loc"] == ("database_url",)
+        # Never echo an address or a secret, not even redacted: a password
+        # may hold any character, so no pattern finds it reliably.
+        hide = (
+            found is None
+            or isinstance(found, dict)
+            or _HIDDEN.search(name)
+            or "://" in str(found)
+            or "@" in str(found)
+        )
         found_text = "" if hide else f" (found {found!r})"
-        line = f"  {name}: {item['msg']}{found_text}".replace("Value error, ", "")
-        lines.append(redact_urls(line))
+        lines.append(f"  {name}: {item['msg']}{found_text}".replace("Value error, ", ""))
     return "\n".join(lines)
 
 
