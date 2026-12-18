@@ -111,7 +111,8 @@ async def test_a_compressed_answer_is_refused_without_being_unpacked():
         with pytest.raises(TooLarge):
             await client.get("http://server.example/mcp")
     assert limit.bad_encoding == "gzip"
-    assert limit.read == 0 and sent == 0  # not one byte read, let alone unpacked
+    # One packed chunk arrives (that's how an empty body is told apart); none is unpacked.
+    assert limit.read == 0 and sent == 16384
 
 
 def test_bad_encoding_tells_the_model_an_admin_must_look():
@@ -187,6 +188,20 @@ async def test_an_empty_compressed_answer_is_not_refused():
         )
         assert await _read(limit, response, "DELETE") == b""
     assert limit.bad_encoding is None
+
+
+async def test_a_compressed_body_that_claims_to_be_empty_is_still_refused():
+    """``Content-Length: 0`` proves nothing: with ``Transfer-Encoding: chunked`` the
+    body is read chunked and the length ignored. Only the bytes that arrive count."""
+    limit = SizeLimit(1024)
+    response = httpx2.Response(
+        200,
+        headers={"Content-Encoding": "gzip", "Content-Length": "0"},
+        content=_streamed(gzip.compress(b"x" * 64_000_000)),
+    )
+    with pytest.raises(TooLarge):
+        await _read(limit, response)
+    assert limit.bad_encoding == "gzip" and limit.read == 0
 
 
 def _gateway_call(monkeypatch, run):

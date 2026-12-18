@@ -84,8 +84,8 @@ class SizeLimit:
     be the packed ones, and 1 MB of gzip can unpack to 1 GB inside httpx, after
     our count. Only encodings httpx could unpack are refused; httpx passes any
     other ``Content-Encoding`` (say a wrong ``utf-8``) through as it is, so
-    those bodies are counted like plain ones. A body that is never read, or is
-    empty, is fine: nothing gets unpacked.
+    those bodies are counted like plain ones. A body that is never read, or
+    brings no bytes, is fine: nothing gets unpacked.
 
     The SDK hides the reason behind a generic error, so ``exceeded`` and
     ``bad_encoding`` tell the gateway what happened (like ``StatusLog`` does
@@ -103,8 +103,7 @@ class SizeLimit:
         """Wrap one response's body so every byte read is counted, or refuse it if compressed."""
         values = response.headers.get_list("content-encoding", split_commas=True)
         encodings = [v.strip().lower() for v in values if v.strip().lower() not in ("", "identity")]
-        empty = response.status_code in (204, 304) or response.headers.get("content-length") == "0"
-        if not empty and _UNPACKED.intersection(encodings):
+        if _UNPACKED.intersection(encodings):
             response.stream = _RefusedStream(response.stream, self, ", ".join(encodings))
         else:
             response.stream = _CountedStream(response.stream, self)
@@ -134,10 +133,13 @@ class _CountedStream(httpx2.AsyncByteStream):
 
 
 class _RefusedStream(httpx2.AsyncByteStream):
-    """The body of a compressed answer: reading it fails at once, before any byte is read.
+    """The body of a compressed answer: the first byte that arrives is refused.
 
-    Only reading it counts as a refusal. A compressed answer whose body nobody
-    reads (say a 202 to a notification) unpacks nothing and harms no one.
+    Only bytes that arrive count as a refusal. A compressed answer whose body
+    nobody reads (say a 202 to a notification), or that turns out empty (a
+    session DELETE), unpacks nothing and harms no one. Headers can't decide
+    that: ``Content-Length: 0`` next to ``Transfer-Encoding: chunked`` still
+    brings a body.
     """
 
     def __init__(self, inner, limit: SizeLimit, encoding: str) -> None:
@@ -146,8 +148,13 @@ class _RefusedStream(httpx2.AsyncByteStream):
         self.encoding = encoding
 
     async def __aiter__(self):
-        self.limit.bad_encoding = self.encoding
-        raise TooLarge(f"the answer is compressed ({self.encoding}); the gateway refuses that")
+        async for chunk in self.inner:
+            if chunk:
+                self.limit.bad_encoding = self.encoding
+                raise TooLarge(
+                    f"the answer is compressed ({self.encoding}); the gateway refuses that"
+                )
+        return
         yield b""  # pragma: no cover - makes this an async generator
 
     async def aclose(self) -> None:
