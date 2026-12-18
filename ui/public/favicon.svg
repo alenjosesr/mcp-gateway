@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t">
+  <title id="t">mcp-gateway logo: many servers through one gate to one app</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#18211b"/>
+      <stop offset="1" stop-color="#0a0c0b"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".22"/>
+      <stop offset=".5" stop-color="#ffffff" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#b6ff4a" stop-opacity=".18"/>
+    </linearGradient>
+    <linearGradient id="flow" gradientUnits="userSpaceOnUse" x1="286" y1="0" x2="390" y2="0">
+      <stop offset="0" stop-color="#5fe0d2"/>
+      <stop offset="1" stop-color="#b6ff4a"/>
+    </linearGradient>
+    <radialGradient id="halo" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#b6ff4a" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#b6ff4a" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- glass tile -->
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#tile)"/>
+  <rect x="8.5" y="8.5" width="495" height="495" rx="111.5" fill="none" stroke="url(#edge)" stroke-width="3"/>
+  <path d="M96 64 Q256 30 416 64" fill="none" stroke="#ffffff" stroke-opacity=".06" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- servers flowing in -->
+  <g fill="none" stroke-width="14" stroke-linecap="round">
+    <path d="M118 160 C 180 160, 190 236, 236 248" stroke="#5fe0d2" stroke-opacity=".9"/>
+    <path d="M118 256 L 236 256" stroke="#5fe0d2"/>
+    <path d="M118 352 C 180 352, 190 276, 236 264" stroke="#5fe0d2" stroke-opacity=".9"/>
+  </g>
+  <g fill="#0a0c0b" stroke="#5fe0d2" stroke-width="10">
+    <circle cx="104" cy="160" r="20"/>
+    <circle cx="104" cy="256" r="20"/>
+    <circle cx="104" cy="352" r="20"/>
+  </g>
+
+  <!-- the gate -->
+  <circle cx="256" cy="256" r="110" fill="url(#halo)"/>
+  <rect x="226" y="166" width="60" height="180" rx="30" fill="#0d110f" stroke="#b6ff4a" stroke-width="12" filter="url(#glow)"/>
+  <rect x="246" y="208" width="20" height="96" rx="10" fill="#b6ff4a"/>
+
+  <!-- one connection out to the app -->
+  <path d="M286 256 L 380 256" stroke="url(#flow)" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="404" cy="256" r="28" fill="#b6ff4a" filter="url(#glow)"/>
+  <circle cx="404" cy="256" r="11" fill="#0a0c0b"/>
+</svg>

@@ -1,0 +1,205 @@
+/** Activity: every call and every settings change, live, with filters. */
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
+import { get } from "../api/client";
+import type { AppSummary, CallRow, ChangeRow, ServerSummary } from "../api/types";
+import { CopyButton, Empty, ErrorBox, PageHeader, RESULTS, ResultBadge } from "../components/ui/feedback";
+import { Accordion, Tabs } from "../components/ui/overlay";
+import { Button, Dot, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
+import { dateTime, time } from "../lib/format";
+import { LIVE } from "../lib/live";
+
+export function ActivityPage() {
+  const [live, setLive] = useState(true);
+  return (
+    <>
+      <PageHeader
+        title="Activity"
+        question="Every call and every settings change. Arguments and results are never stored."
+        actions={
+          <Button variant="quiet" size="sm" onClick={() => setLive(!live)} aria-pressed={live}>
+            <Dot tone={live ? "ok" : "neutral"} pulse={live} />
+            {live ? "Live, every 5 s" : "Paused"}
+          </Button>
+        }
+      />
+      <Tabs
+        label="Activity"
+        tabs={[
+          { id: "calls", label: "Calls", content: <Calls live={live} /> },
+          { id: "changes", label: "Changes", content: <Changes live={live} /> },
+        ]}
+      />
+    </>
+  );
+}
+
+function Calls({ live }: { live: boolean }) {
+  const [params, setParams] = useSearchParams();
+  const filters = { app: params.get("app") ?? "", server: params.get("server") ?? "", tool: params.get("tool") ?? "", result: params.get("result") ?? "" };
+  const qs = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
+  const calls = useQuery({
+    queryKey: ["calls", qs],
+    queryFn: () => get<CallRow[]>(`/api/activity/calls?limit=200${qs ? `&${qs}` : ""}`),
+    refetchInterval: live ? LIVE : false,
+  });
+  const apps = useQuery({ queryKey: ["apps"], queryFn: () => get<AppSummary[]>("/api/apps") });
+  const servers = useQuery({ queryKey: ["servers"], queryFn: () => get<ServerSummary[]>("/api/servers") });
+  const setFilter = (key: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+  };
+  const anyFilter = Object.values(filters).some(Boolean);
+
+  return (
+    <>
+      <div className="mb-4 grid grid-cols-[repeat(4,minmax(0,1fr))_auto] items-end gap-3">
+        <FilterSelect label="App" value={filters.app} onChange={(v) => setFilter("app", v)} options={(apps.data ?? []).map((a) => a.name)} />
+        <FilterSelect label="Server" value={filters.server} onChange={(v) => setFilter("server", v)} options={(servers.data ?? []).map((s) => s.name)} />
+        <div className="grid gap-1">
+          <label htmlFor="f-tool" className="text-[12.5px] text-muted">
+            Tool (server's own name)
+          </label>
+          <Input id="f-tool" mono placeholder="get_ticket" value={filters.tool} onChange={(e) => setFilter("tool", e.target.value.trim())} />
+        </div>
+        <FilterSelect label="Result" value={filters.result} onChange={(v) => setFilter("result", v)} options={Object.keys(RESULTS)} labels={Object.fromEntries(Object.entries(RESULTS).map(([k, v]) => [k, v.label]))} />
+        <Button variant="ghost" onClick={() => setParams(new URLSearchParams(), { replace: true })} disabled={!anyFilter}>
+          Clear
+        </Button>
+      </div>
+      <ErrorBox error={calls.error} what="Loading the calls" onRetry={() => calls.refetch()} className="mb-4" />
+      <Panel className="overflow-hidden">
+        {calls.isPending ? (
+          <LoadingRows />
+        ) : calls.data?.length === 0 ? (
+          anyFilter ? (
+            <Empty title="No calls match" text="Nothing matches these filters in the stored calls." action={{ label: "Clear the filters", onClick: () => setParams(new URLSearchParams(), { replace: true }) }} />
+          ) : (
+            <Empty title="No calls yet" text="Calls appear here a few seconds after an app makes them. Create an app and connect it." action={{ label: "Create an app", to: "/apps/new" }} />
+          )
+        ) : (
+          <div aria-label="Calls" className="text-[13.5px]">
+            <div aria-hidden="true" className="grid grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] gap-3 border-b border-rule px-4 py-2.5 pl-11 text-[12.5px] font-medium text-muted">
+              <span>Time</span>
+              <span>App</span>
+              <span>Tool</span>
+              <span>Result</span>
+              <span className="text-right">
+                Took
+              </span>
+            </div>
+            <ul className="stagger divide-y divide-rule">
+              {calls.data?.map((c, i) => (
+                <li key={c.id} style={{ ["--i" as string]: i }} className="px-4 py-1.5 hover:bg-[var(--row-hover)]">
+                  <Accordion
+                    summary={
+                      <span className="grid grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] items-center gap-3">
+                        <span className="tabular-nums text-muted" title={dateTime(c.ts)}>
+                          <span className="visually-hidden">Time: </span>
+                          {time(c.ts)}
+                        </span>
+                        <span className="truncate font-mono text-[12.5px] text-ink">
+                          <span className="visually-hidden">App: </span>
+                          {c.app ?? "–"}
+                        </span>
+                        <span className="truncate font-mono text-[12.5px]">
+                          <span className="visually-hidden">Tool: </span>
+                          {c.server && <span className="text-muted">{c.server} · </span>}
+                          <span className="text-ink">{c.tool ?? "–"}</span>
+                        </span>
+                        <span>
+                          <span className="visually-hidden">Result: </span>
+                          <ResultBadge result={c.result} />
+                        </span>
+                        <span className="text-right tabular-nums text-muted">
+                          {c.duration_ms != null ? `${Math.round(c.duration_ms)} ms` : "–"}
+                        </span>
+                      </span>
+                    }
+                    bodyClassName="pl-7 pb-2 pt-2"
+                  >
+                    <dl className="grid grid-cols-[120px_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg bg-[var(--row-hover)] p-3 text-[13px]">
+                      <dt className="text-muted">Detail</dt>
+                      <dd className="whitespace-pre-line text-ink">{c.detail || "–"}</dd>
+                      <dt className="text-muted">Server</dt>
+                      <dd className="font-mono text-[12.5px] text-ink">{c.server ?? "–"}</dd>
+                      <dt className="text-muted">Trace ID</dt>
+                      <dd className="flex items-center gap-2">
+                        <code className="[overflow-wrap:anywhere] font-mono text-[12.5px] text-ink">{c.trace_id ?? "–"}</code>
+                        {c.trace_id && <CopyButton text={c.trace_id} label="Copy" />}
+                      </dd>
+                      <dt className="text-muted">Gateway copy</dt>
+                      <dd className="font-mono text-[12.5px] text-ink">{c.gateway_copy ?? "–"}</dd>
+                      <dt className="text-muted">When</dt>
+                      <dd className="text-ink">{dateTime(c.ts)}</dd>
+                    </dl>
+                  </Accordion>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </Panel>
+    </>
+  );
+}
+
+function FilterSelect({ label, value, onChange, options, labels }: { label: string; value: string; onChange: (v: string) => void; options: string[]; labels?: Record<string, string> }) {
+  const id = `f-${label.toLowerCase()}`;
+  return (
+    <div className="grid gap-1">
+      <label htmlFor={id} className="text-[12.5px] text-muted">
+        {label}
+      </label>
+      <Select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">All</option>
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {labels?.[o] ?? o}
+          </option>
+        ))}
+      </Select>
+    </div>
+  );
+}
+
+function Changes({ live }: { live: boolean }) {
+  const changes = useQuery({ queryKey: ["changes"], queryFn: () => get<ChangeRow[]>("/api/activity/changes?limit=200"), refetchInterval: live ? LIVE : false });
+  return (
+    <>
+      <ErrorBox error={changes.error} what="Loading the changes" onRetry={() => changes.refetch()} className="mb-4" />
+      <Panel className="overflow-hidden">
+        {changes.isPending ? (
+          <LoadingRows />
+        ) : changes.data?.length === 0 ? (
+          <Empty title="No changes yet" text="Every change to servers, apps, sign-ins and approvals is recorded here, with who made it." action={{ label: "Add a server", to: "/servers/new" }} />
+        ) : (
+          <ul className="stagger divide-y divide-rule">
+            {changes.data?.map((c, i) => (
+              <li key={`${c.ts}|${c.action}|${c.kind}|${c.name}`} style={{ ["--i" as string]: i }} className="px-4 py-1.5 hover:bg-[var(--row-hover)]">
+                <Accordion
+                  summary={
+                    <span className="grid grid-cols-[170px_100px_minmax(0,1fr)] items-center gap-3 text-[13.5px]">
+                      <span className="tabular-nums text-muted">{dateTime(c.ts)}</span>
+                      <span className="text-ink">{c.actor}</span>
+                      <span className="truncate">
+                        <span className="text-muted">{c.action}</span> <span className="text-muted">{c.kind.replace("_", "-")}</span>{" "}
+                        <code className="font-mono text-[12.5px] text-ink">{c.name}</code>
+                      </span>
+                    </span>
+                  }
+                  bodyClassName="pl-7 pb-2 pt-2"
+                >
+                  <pre className="overflow-x-auto rounded-lg bg-[var(--row-hover)] p-3 font-mono text-[12px] text-text">{c.after ? JSON.stringify(c.after, null, 2) : "No details."}</pre>
+                </Accordion>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </>
+  );
+}

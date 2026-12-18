@@ -1,0 +1,247 @@
+/**
+ * Builds sign-in forms from the JSON schema of each type's settings model
+ * (GET /api/sign-ins/types, ADR section 15: "Sign-in forms are generated from
+ * each type's settings model"). The schema gives the fields, types and defaults;
+ * this file adds readable labels and decides which fields are shown up front.
+ */
+import type { JsonSchema, SignInType } from "../api/types";
+import { humanize } from "./format";
+
+export type FieldKind = "string" | "text" | "integer" | "boolean" | "enum" | "object" | "map" | "headers";
+
+export interface FieldSpec {
+  key: string;
+  path: string;
+  kind: FieldKind;
+  label: string;
+  help?: string;
+  required: boolean;
+  nullable: boolean;
+  options?: { value: string; label: string }[];
+  children?: FieldSpec[];
+  defaultValue: unknown;
+  min?: number;
+  max?: number;
+}
+
+/** Labels people understand, by dotted path. Anything missing falls back to the schema title. */
+export const LABELS: Record<string, string> = {
+  token_url: "Token URL",
+  client_id: "Client ID",
+  send_credentials: "Send the client ID and secret as",
+  credential_names: "Names of the ID and secret fields",
+  "credential_names.id": "Client ID field or header",
+  "credential_names.secret": "Secret field or header",
+  method: "HTTP method",
+  grant_type: "Grant type",
+  extra_fields: "Extra fields sent to the token service",
+  send_resource: "Send the MCP resource field (RFC 8707)",
+  response: "Where things are in the token service's answer",
+  "response.token": "Token",
+  "response.expires_in": "Lifetime in seconds",
+  "response.expires_in_ms": "Lifetime in milliseconds",
+  "response.expires_at": "Expiry time",
+  default_lifetime_s: "Lifetime when the answer has none (seconds)",
+  attach: "How the token is sent to the server",
+  "attach.header": "Header",
+  "attach.prefix": "Text before the token",
+  new_token_cancels_old: "Each new token cancels the previous one",
+  header: "Header",
+  prefix: "Text before the value",
+  username: "Username",
+  extra_headers: "Extra headers",
+  ca_pem: "Company CA certificate (PEM)",
+};
+
+export const HELP: Record<string, string> = {
+  token_url: "Where the gateway gets a token, for example https://tokens.example.com/oauth/token",
+  send_credentials: "Most OAuth services use HTTP Basic. In-house token services often use custom headers.",
+  "response.token": "Dotted path, for example access_token or data.token",
+  prefix: "Leave empty for API keys sent as the bare value.",
+  "attach.prefix": "Usually \"Bearer \" with a trailing space.",
+  grant_type: "Leave empty for services that don't use OAuth grant types.",
+  send_resource: "Tells the token service which server the token is for. Switch it off if the service rejects unknown fields.",
+  new_token_cancels_old: "Switch on if fetching a token makes the previous one stop working.",
+  extra_fields: "Sent with the token request, such as scope.",
+};
+
+/** Order of the fields in "More settings": the ones people change most come first. */
+export const ORDER = [
+  "send_credentials", "credential_names", "response", "attach", "grant_type", "extra_fields",
+  "method", "send_resource", "default_lifetime_s", "new_token_cancels_old", "extra_headers", "ca_pem",
+];
+
+export function byOrder(a: FieldSpec, b: FieldSpec): number {
+  const ia = ORDER.indexOf(a.key);
+  const ib = ORDER.indexOf(b.key);
+  return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+}
+
+const OPTION_LABELS: Record<string, Record<string, string>> = {
+  send_credentials: {
+    basic: "HTTP Basic header",
+    form: "Form fields",
+    json: "JSON body",
+    headers: "Custom headers",
+    query: "URL query (ends up in logs)",
+  },
+};
+
+/** Fields shown before "More settings"; everything else goes in the accordion. */
+export const PRIMARY: Record<SignInType, string[]> = {
+  none: [],
+  fixed: ["header", "prefix"],
+  basic: ["username"],
+  service_token: ["token_url", "client_id"],
+};
+
+export const SECRET_LABELS: Record<string, { label: string; help?: string }> = {
+  client_secret: { label: "Client secret" },
+  value: { label: "Value", help: "The API key or token itself." },
+  password: { label: "Password" },
+};
+
+export const TYPE_LABELS: Record<SignInType, { label: string; help: string }> = {
+  service_token: {
+    label: "Client ID and secret",
+    help: "The gateway gets a token from a token service and renews it before it expires.",
+  },
+  fixed: { label: "API key or fixed token", help: "The same header goes with every request." },
+  basic: { label: "Username and password", help: "HTTP Basic." },
+  none: { label: "No sign-in", help: "Only for servers on a private network." },
+};
+
+function resolveRef(schema: JsonSchema, root: JsonSchema): JsonSchema {
+  if (schema.$ref) {
+    const name = schema.$ref.split("/").pop() ?? "";
+    return { ...(root.$defs?.[name] ?? {}), ...schema, $ref: undefined };
+  }
+  return schema;
+}
+
+/** Unwrap `anyOf: [X, null]` into X with a nullable flag. */
+export function unwrap(schema: JsonSchema, root: JsonSchema): { schema: JsonSchema; nullable: boolean } {
+  let s = resolveRef(schema, root);
+  let nullable = false;
+  if (s.anyOf) {
+    const notNull = s.anyOf.filter((x) => x.type !== "null");
+    nullable = notNull.length < s.anyOf.length;
+    if (notNull.length === 1) {
+      s = { ...resolveRef(notNull[0], root), title: s.title, description: s.description, default: s.default };
+    }
+  }
+  return { schema: s, nullable };
+}
+
+function kindOf(key: string, s: JsonSchema, root: JsonSchema): FieldKind {
+  if (s.enum) return "enum";
+  if (s.type === "boolean") return "boolean";
+  if (s.type === "integer" || s.type === "number") return "integer";
+  if (s.type === "array") return "headers";
+  if (s.type === "object" && s.properties) return "object";
+  if (s.type === "object") return "map";
+  if (key === "ca_pem") return "text";
+  void root;
+  return "string";
+}
+
+export function fieldsOf(schema: JsonSchema, root: JsonSchema = schema, prefix = ""): FieldSpec[] {
+  const required = new Set(schema.required ?? []);
+  const out: FieldSpec[] = [];
+  for (const [key, raw] of Object.entries(schema.properties ?? {})) {
+    if (key === "type") continue; // the type itself is chosen separately
+    const path = prefix ? `${prefix}.${key}` : key;
+    const { schema: s, nullable } = unwrap(raw, root);
+    const kind = kindOf(key, s, root);
+    const spec: FieldSpec = {
+      key,
+      path,
+      kind,
+      label: LABELS[path] ?? (s.title ? humanize(s.title) : humanize(key)),
+      help: HELP[path] ?? s.description,
+      required: required.has(key),
+      nullable,
+      defaultValue: s.default,
+      min: s.minimum,
+      max: s.maximum,
+    };
+    if (kind === "enum") {
+      spec.options = (s.enum ?? []).map((v) => ({
+        value: String(v),
+        label: OPTION_LABELS[path]?.[String(v)] ?? String(v),
+      }));
+    }
+    if (kind === "object") spec.children = fieldsOf(s, root, path);
+    out.push(spec);
+  }
+  return out;
+}
+
+/** Default settings for a type, as the backend would fill them in. */
+export function defaultsFor(fields: FieldSpec[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    if (f.kind === "object") out[f.key] = defaultsFor(f.children ?? []);
+    else if (f.kind === "headers") out[f.key] = [];
+    else if (f.kind === "map") out[f.key] = {};
+    else if (f.defaultValue !== undefined) out[f.key] = f.defaultValue;
+    else out[f.key] = f.kind === "boolean" ? false : "";
+  }
+  return out;
+}
+
+/** Turn form values into what the backend expects: empty nullable fields become null. */
+export function cleanSettings(fields: FieldSpec[], value: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    const v = value?.[f.key];
+    if (f.kind === "object") {
+      out[f.key] = cleanSettings(f.children ?? [], (v as Record<string, unknown>) ?? {});
+    } else if (f.kind === "integer") {
+      if (v === "" || v === null || v === undefined) {
+        if (f.defaultValue !== undefined) out[f.key] = f.defaultValue;
+      } else out[f.key] = Number(v);
+    } else if (f.kind === "string" || f.kind === "text") {
+      const s = typeof v === "string" ? v : v == null ? "" : String(v);
+      if (s === "" && f.nullable) out[f.key] = null;
+      else if (s === "" && !f.required && f.defaultValue === undefined) continue;
+      else out[f.key] = s;
+    } else if (f.kind === "headers") {
+      out[f.key] = ((v as HeaderRow[]) ?? [])
+        .filter((h) => h.name.trim())
+        .map((h) => ({ name: h.name.trim(), secret: h.secret, value: h.secret ? null : h.value ?? "" }));
+    } else if (v !== undefined) {
+      out[f.key] = v;
+    }
+  }
+  return out;
+}
+
+export interface HeaderRow {
+  name: string;
+  secret: boolean;
+  value: string | null;
+}
+
+/** Secret inputs a type needs: its own secret fields plus one per secret extra header. */
+export function secretKeys(typeSecrets: string[], headers: HeaderRow[] | undefined): string[] {
+  return [
+    ...typeSecrets,
+    ...(headers ?? []).filter((h) => h.secret && h.name.trim()).map((h) => `header:${h.name.trim()}`),
+  ];
+}
+
+/** Merge stored settings over the defaults, so the form shows what is saved. */
+export function mergeDeep(base: Record<string, unknown>, over: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(over ?? {})) {
+    if (v && typeof v === "object" && !Array.isArray(v) && base[k] && typeof base[k] === "object" && !Array.isArray(base[k])) {
+      out[k] = mergeDeep(base[k] as Record<string, unknown>, v as Record<string, unknown>);
+    } else if (v === null && (typeof base[k] === "string" || base[k] === null)) {
+      out[k] = "";
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}

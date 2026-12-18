@@ -1,0 +1,90 @@
+/** Tools: "Who can call delete_ticket?" */
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { get } from "../api/client";
+import type { ToolRow } from "../api/types";
+import { Table, Td, Th } from "../components/Table";
+import { ChangesData, Empty, ErrorBox, PageHeader, ToolState } from "../components/ui/feedback";
+import { Input, LoadingRows, Panel } from "../components/ui/primitives";
+import { LIVE } from "../lib/live";
+
+export function ToolsPage() {
+  const tools = useQuery({ queryKey: ["tools"], queryFn: () => get<ToolRow[]>("/api/tools"), refetchInterval: LIVE });
+  const [q, setQ] = useState("");
+  const needle = q.trim().toLowerCase();
+  const rows = (tools.data ?? []).filter(
+    (t) => !needle || [t.name, t.server, t.tool, t.description, ...t.apps].some((x) => x.toLowerCase().includes(needle)),
+  );
+  return (
+    <>
+      <PageHeader title="Tools" question={<>Who can call <code className="text-ink">delete_ticket</code>? Search by tool, server or app.</>} />
+      <div className="mb-4 max-w-[420px]">
+        <label htmlFor="tool-search" className="visually-hidden">
+          Search tools
+        </label>
+        <Input id="tool-search" type="search" placeholder="Search tools, servers, apps" value={q} onChange={(e) => setQ(e.target.value)} />
+      </div>
+      <ErrorBox error={tools.error} what="Loading the tools" onRetry={() => tools.refetch()} className="mb-4" />
+      <Panel className="overflow-hidden">
+        {tools.isPending ? (
+          <LoadingRows />
+        ) : tools.data?.length === 0 ? (
+          <Empty title="No tools yet" text="Tools appear when a server is switched on and its tools are approved." action={{ label: "Add a server", to: "/servers/new" }} />
+        ) : rows.length === 0 ? (
+          <Empty title="Nothing matches" text={`No tool, server or app contains “${q}”.`} action={{ label: "Clear the search", onClick: () => setQ("") }} />
+        ) : (
+          <Table label="Tools">
+            <thead>
+              <tr>
+                <Th>Tool as apps see it</Th>
+                <Th>Server</Th>
+                <Th>State</Th>
+                <Th>Apps that can call it</Th>
+                <Th>Description</Th>
+              </tr>
+            </thead>
+            <tbody className="stagger">
+              {rows.map((t, i) => (
+                <tr key={t.name} style={{ ["--i" as string]: i }} className="hover:bg-[var(--row-hover)]">
+                  <Td>
+                    <code className="font-mono text-[12.5px] font-medium text-ink">{t.name}</code>
+                    {t.may_change_data && (
+                      <div className="mt-1">
+                        <ChangesData />
+                      </div>
+                    )}
+                  </Td>
+                  <Td>
+                    <Link to={`/servers/${t.server}`} className="font-mono text-[12.5px] text-muted hover:text-ink hover:underline">
+                      {t.server}
+                    </Link>
+                  </Td>
+                  <Td>
+                    <ToolState state={t.state} />
+                  </Td>
+                  <Td>
+                    {t.apps.length ? (
+                      <span className="flex flex-wrap gap-x-2 gap-y-0.5">
+                        {t.apps.map((a) => (
+                          <Link key={a} to={`/apps/${a}`} className="font-mono text-[12.5px] text-ink hover:text-accent-ink hover:underline">
+                            {a}
+                          </Link>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="text-faint">no app</span>
+                    )}
+                  </Td>
+                  <Td className="max-w-[380px] text-[13px] text-muted">
+                    <span className="line-clamp-2">{t.description}</span>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        )}
+      </Panel>
+    </>
+  );
+}

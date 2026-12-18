@@ -1,0 +1,80 @@
+/** Apps: what can each app use, and has it connected? */
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { get } from "../api/client";
+import type { AppSummary } from "../api/types";
+import { Table, Td, Th } from "../components/Table";
+import { Empty, ErrorBox, PageHeader } from "../components/ui/feedback";
+import { Badge, ButtonLink, Dot, LoadingRows, Panel } from "../components/ui/primitives";
+import { ago } from "../lib/format";
+import { LIVE } from "../lib/live";
+
+export function AppsPage() {
+  const apps = useQuery({ queryKey: ["apps"], queryFn: () => get<AppSummary[]>("/api/apps"), refetchInterval: LIVE });
+  return (
+    <>
+      <PageHeader title="Apps" question="What can each app use? Rules, keys, limits, and how to connect it." actions={<ButtonLink to="/apps/new">Create an app</ButtonLink>} />
+      <ErrorBox error={apps.error} what="Loading the apps" onRetry={() => apps.refetch()} className="mb-4" />
+      <Panel className="overflow-hidden">
+        {apps.isPending ? (
+          <LoadingRows />
+        ) : apps.data?.length === 0 ? (
+          <Empty
+            title="No apps yet"
+            text="An app is anything that calls the gateway: Claude Code, Cursor, a script. Create one, choose its tools, and you get its key."
+            action={{ label: "Create an app", to: "/apps/new" }}
+          />
+        ) : (
+          <Table label="Apps">
+            <thead>
+              <tr>
+                <Th>Name</Th>
+                <Th>State</Th>
+                <Th>May use</Th>
+                <Th>Limit</Th>
+                <Th>Last call</Th>
+              </tr>
+            </thead>
+            <tbody className="stagger">
+              {apps.data?.map((a, i) => (
+                <tr key={a.name} style={{ ["--i" as string]: i }} className="hover:bg-[var(--row-hover)]">
+                  <Td>
+                    <Link to={`/apps/${a.name}`} className="font-mono font-medium text-ink hover:text-accent-ink hover:underline">
+                      {a.name}
+                    </Link>
+                    {a.owner && <div className="text-[12.5px] text-muted">{a.owner}</div>}
+                  </Td>
+                  <Td>{a.state === "on" ? <Badge tone="ok">on</Badge> : <Badge tone="neutral">off</Badge>}</Td>
+                  <Td>
+                    {a.rules.length === 0 ? (
+                      <span className="text-faint">nothing yet</span>
+                    ) : (
+                      <ul className="grid gap-0.5 text-[13px]">
+                        {a.rules.map((r, j) => (
+                          <li key={j}>
+                            <code className="font-mono text-ink">{r.server}</code>
+                            <span className="text-muted">: {r.tools === "all-approved" ? "all approved tools" : `${r.tools.length} tool${r.tools.length === 1 ? "" : "s"}`}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Td>
+                  <Td className="tabular-nums text-muted">{a.calls_per_minute} / min</Td>
+                  <Td>
+                    {a.last_used_at ? (
+                      <span className="flex items-center gap-2 text-ink">
+                        <Dot tone="ok" /> {ago(a.last_used_at)}
+                      </span>
+                    ) : (
+                      <span className="text-faint">never connected</span>
+                    )}
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        )}
+      </Panel>
+    </>
+  );
+}
