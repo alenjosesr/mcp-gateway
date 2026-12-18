@@ -1,11 +1,23 @@
-"""Pure checks on the call path (build log 18)."""
+"""Pure checks on the call path (build log 18) and the result size limit."""
 
 from __future__ import annotations
 
-from mcp.shared.exceptions import MCPError
+import gzip
+import uuid
+from types import SimpleNamespace
 
-from mcpgw.gateway.tool import _error_kind, classify
-from mcpgw.upstream import StatusLog
+import httpx2
+import pytest
+from fastmcp.tools.base import ToolResult
+from mcp.shared.exceptions import MCPError
+from mcp.types import TextContent
+
+from mcpgw.gateway import errors
+from mcpgw.gateway import tool as tool_module
+from mcpgw.gateway.limits import Limits
+from mcpgw.gateway.tool import GatewayTool, _error_kind, classify, result_size
+from mcpgw.sign_in.headers import SignedRequest
+from mcpgw.upstream import SizeLimit, StatusLog, TooLarge
 
 
 def test_a_server_message_about_401_is_not_our_token_refused():
@@ -34,3 +46,241 @@ def test_listen_streams_can_be_closed():
     closer = listen_stream_closer(FastMCP("contract"))
     assert isinstance(getattr(closer, "__self__", None), ListenHandler)
     closer()
+
+
+async def test_a_large_answer_is_cut_off_while_it_is_read():
+    """The size limit stops reading early, so a huge answer is never held in memory."""
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        for _ in range(1000):  # 64 MB if read to the end
+            sent += 65536
+            yield b"x" * 65536
+
+    def handler(request):
+        return httpx2.Response(200, content=body())
+
+    limit = SizeLimit(256 * 1024)
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(handler), event_hooks={"response": [limit.hook]}
+    ) as client:
+        with pytest.raises(TooLarge):
+            await client.get("http://server.example/mcp")
+    assert limit.exceeded
+    assert sent <= 256 * 1024 + 65536
+
+
+async def test_an_answer_within_the_limit_is_read_whole():
+    limit = SizeLimit(1024)
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(200, content=b"y" * 1024))
+    async with httpx2.AsyncClient(
+        transport=transport, event_hooks={"response": [limit.hook]}
+    ) as client:
+        response = await client.get("http://server.example/mcp")
+    assert response.content == b"y" * 1024
+    assert not limit.exceeded
+
+
+def test_result_size_counts_content_and_structured_content():
+    small = ToolResult(content=[TextContent(type="text", text="hi")])
+    big = ToolResult(
+        content=[TextContent(type="text", text="hi")], structured_content={"x": "z" * 5000}
+    )
+    assert result_size(small) < 100
+    assert result_size(big) > 5000
+
+
+def test_too_large_tells_the_model_to_ask_for_less():
+    refused = errors.too_large("tickets", 1024 * 1024)
+    assert refused.code == "too_large"
+    assert refused.text == (
+        "The result from tickets was larger than the gateway allows (1 MB). "
+        "Ask for less, e.g. a narrower search."
+    )
+    assert errors.too_large("docs", 64 * 1024).text.startswith(
+        "The result from docs was larger than the gateway allows (64 KB)."
+    )
+
+
+async def test_a_compressed_answer_is_refused_without_being_unpacked():
+    """1 MB of gzip can unpack to 1 GB after our count, so compressed answers are refused."""
+    bomb = gzip.compress(b"\0" * (64 * 1024 * 1024))  # 64 MB of zeros, about 64 KB packed
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        for i in range(0, len(bomb), 16384):
+            sent += 16384
+            yield bomb[i : i + 16384]
+
+    def handler(request):
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx2.Response(200, headers={"Content-Encoding": "gzip"}, content=body())
+
+    limit = SizeLimit(256 * 1024)
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(handler),
+        headers={"Accept-Encoding": "identity"},
+        event_hooks={"response": [limit.hook]},
+    ) as client:
+        with pytest.raises(TooLarge):
+            await client.get("http://server.example/mcp")
+    assert limit.bad_encoding == "gzip"
+    # One packed chunk arrives (that's how an empty body is told apart); none is unpacked.
+    assert limit.read == 0 and sent == 16384
+
+
+def test_bad_encoding_tells_the_model_an_admin_must_look():
+    refused = errors.bad_encoding("tickets", "gzip")
+    assert refused.code == "bad_encoding"
+    assert refused.text == (
+        "tickets answered in a form the gateway doesn't accept (compressed). "
+        "An admin must check the server."
+    )
+    assert refused.detail == "Content-Encoding: gzip"
+
+
+def _streamed(data: bytes):
+    """A body httpx reads chunk by chunk, as from a network (plain bytes are read up front)."""
+
+    async def body():
+        if data:
+            yield data
+
+    return body()
+
+
+async def _read(limit: SizeLimit, response: httpx2.Response, method: str = "GET") -> bytes:
+    """Send one request whose answer is ``response``, through ``limit``'s hook; return the body."""
+    transport = httpx2.MockTransport(lambda request: response)
+    async with httpx2.AsyncClient(
+        transport=transport, event_hooks={"response": [limit.hook]}
+    ) as client:
+        return (await client.request(method, "http://server.example/mcp")).content
+
+
+async def test_an_encoding_httpx_cannot_unpack_is_counted_like_a_plain_answer():
+    """httpx passes a wrong ``Content-Encoding: utf-8`` through as it is, so the count is right."""
+    limit = SizeLimit(1024)
+    body = await _read(
+        limit,
+        httpx2.Response(200, headers={"Content-Encoding": "utf-8"}, content=_streamed(b"z" * 100)),
+    )
+    assert body == b"z" * 100
+    assert limit.read == 100 and limit.bad_encoding is None
+
+    with pytest.raises(TooLarge):
+        await _read(
+            limit,
+            httpx2.Response(
+                200, headers={"Content-Encoding": "utf-8"}, content=_streamed(b"z" * 2000)
+            ),
+        )
+    assert limit.exceeded and limit.bad_encoding is None
+
+
+async def test_a_compressed_answer_nobody_reads_is_not_refused():
+    """A 202 to a notification is never read, so nothing is unpacked and the call stands."""
+    limit = SizeLimit(1024)
+    response = httpx2.Response(
+        202, headers={"Content-Encoding": "gzip"}, content=_streamed(gzip.compress(b"{}"))
+    )
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(lambda request: response),
+        event_hooks={"response": [limit.hook]},
+    ) as client:
+        async with client.stream("POST", "http://server.example/mcp") as answer:
+            assert answer.status_code == 202
+    assert limit.bad_encoding is None
+
+
+async def test_an_empty_compressed_answer_is_not_refused():
+    """A session DELETE's empty answer is read, but there is nothing in it to unpack."""
+    limit = SizeLimit(1024)
+    for status, headers in ((200, {"Content-Length": "0"}), (204, {})):
+        response = httpx2.Response(
+            status, headers={"Content-Encoding": "gzip", **headers}, content=_streamed(b"")
+        )
+        assert await _read(limit, response, "DELETE") == b""
+    assert limit.bad_encoding is None
+
+
+async def test_a_compressed_body_that_claims_to_be_empty_is_still_refused():
+    """``Content-Length: 0`` proves nothing: with ``Transfer-Encoding: chunked`` the
+    body is read chunked and the length ignored. Only the bytes that arrive count."""
+    limit = SizeLimit(1024)
+    response = httpx2.Response(
+        200,
+        headers={"Content-Encoding": "gzip", "Content-Length": "0"},
+        content=_streamed(gzip.compress(b"x" * 64_000_000)),
+    )
+    with pytest.raises(TooLarge):
+        await _read(limit, response)
+    assert limit.bad_encoding == "gzip" and limit.read == 0
+
+
+def _gateway_call(monkeypatch, run):
+    """``GatewayTool._call`` with one copy, a token sign-in, and ``run`` as the server."""
+    renewed = []
+
+    async def sign(sign_in, keeper, token=None):
+        return SignedRequest(headers={}, token=token or "old token", secrets=[])
+
+    async def renew_after_refusal(sign_in, token):
+        renewed.append(token)
+        return "new token"
+
+    async def check_url(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(tool_module, "sign", sign)
+    monkeypatch.setattr(tool_module, "check_url", check_url)
+    monkeypatch.setattr(tool_module.ProxyTool, "run", run)
+    copy = SimpleNamespace(id=uuid.uuid4(), url="https://server.example/mcp")
+    server = SimpleNamespace(
+        name="tickets",
+        sign_in=SimpleNamespace(id=uuid.uuid4()),
+        copies=[copy],
+        timeout_s=5,
+        max_in_flight=4,
+        hide_errors=False,
+    )
+    state = SimpleNamespace(
+        keeper=SimpleNamespace(worked=lambda *a: None, renew_after_refusal=renew_after_refusal),
+        limits=Limits(),
+        holder=SimpleNamespace(current=SimpleNamespace(hosts=[])),
+        settings=SimpleNamespace(local_setup=True, max_result_bytes=1024),
+    )
+    me = SimpleNamespace(_check_answer=GatewayTool._check_answer)
+    tool = SimpleNamespace(copies=[copy.id])
+    return GatewayTool._call(me, state, server, tool, {}, None), renewed
+
+
+async def test_a_401_with_a_compressed_error_page_still_renews_the_token(monkeypatch):
+    """A proxy may gzip its 401 page; that is a refused token, not a refused answer."""
+    tries = []
+
+    async def run(self, arguments, context):
+        *_, status, limit = tool_module._UPSTREAM.get()
+        tries.append(1)
+        if len(tries) > 1:
+            return "the ticket"
+        page = httpx2.Response(
+            401,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            content=_streamed(gzip.compress(b'{"error": "expired"}')),
+        )
+        async with httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda request: page),
+            event_hooks={"response": [status.hook, limit.hook]},
+        ) as client:
+            with pytest.raises(TooLarge):
+                await client.post("http://server.example/mcp")  # the SDK reads a JSON error page
+        assert limit.bad_encoding == "gzip"
+        raise MCPError(-32603, "Server returned an error response")
+
+    call, renewed = _gateway_call(monkeypatch, run)
+    result, _ = await call
+    assert result == "the ticket"
+    assert renewed == ["old token"] and len(tries) == 2

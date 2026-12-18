@@ -7,6 +7,8 @@ and the sample servers inside their own containers.
 
 from __future__ import annotations
 
+import os
+import subprocess
 import time
 
 import httpx2
@@ -125,3 +127,28 @@ def test_image_runs_read_only_as_non_root():
 
 def test_admin_link_command_works():
     assert "/setup#token=" in compose("exec", "-T", "gateway", "mcpgw", "admin-link")
+
+
+@pytest.mark.parametrize(
+    ("service", "variable"),
+    [("gateway", "MCPGW_IMAGE"), ("gateway-2", "MCPGW_IMAGE"), ("tickets", "MCPGW_SAMPLES_IMAGE")],
+)
+def test_the_stack_runs_the_images_just_built(service, variable):
+    """A stack started from older images passes every other test here, and proves nothing."""
+    image = os.environ.get(variable)
+    if not image:
+        pytest.skip(f"{variable} is set by `make e2e`")
+    engine = os.environ.get("MCPGW_COMPOSE", "podman compose").split()[0]
+
+    def inspect(*args: str) -> str:
+        return subprocess.run(
+            [engine, *args], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    container = compose("ps", "-q", service).strip()
+    assert container, f"{service} isn't running"
+    running = inspect("inspect", "--format", "{{.Image}}", container)
+    built = inspect("image", "inspect", "--format", "{{.Id}}", image)
+    assert running.removeprefix("sha256:") == built.removeprefix("sha256:"), (
+        f"{service} runs {running[:19]}, not {image} ({built[:19]})"
+    )

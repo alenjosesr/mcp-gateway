@@ -37,12 +37,13 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from mcpgw.crypto import Secret, Vault
 from mcpgw.db.engine import Database
-from mcpgw.db.models import SignIn, SignInToken
+from mcpgw.db.models import AllowedHost, SignIn, SignInToken
 from mcpgw.egress import EgressDenied, HostRule, check_url
 from mcpgw.logs import alert
 from mcpgw.registry.snapshot import SignInSnap
 from mcpgw.sign_in.service_token import Fetched, FetchError, fetch_token
 
+_DB_DOWN = (DBAPIError, OSError, TimeoutError, PoolTimeout)
 log = logging.getLogger("mcpgw.renewal")
 REFUSED_LIMIT = 3
 REFUSED_RETRY = timedelta(minutes=15)
@@ -216,12 +217,25 @@ class TokenKeeper:
 
         self._background[sign_in.id] = asyncio.create_task(run(), name=f"renew-{sign_in.name}")
 
+    async def _allowed_hosts(self) -> dict[str, HostRule]:
+        async with self.db.session() as session:
+            rows = (await session.scalars(select(AllowedHost))).all()
+        return {h.host: HostRule(h.host, h.kind, h.allow_http) for h in rows}
+
     async def _fetch(self, sign_in: SignInSnap) -> Fetched:
         settings = sign_in.settings
+        url = str(settings.token_url)
         try:
-            await check_url(str(settings.token_url), self.hosts, local_setup=self.local_setup)
-        except EgressDenied as error:
-            raise FetchError(f"the token URL is not allowed: {error}") from None
+            await check_url(url, self.hosts, local_setup=self.local_setup)
+        except EgressDenied as denied:
+            # ``hosts`` comes from the snapshot, which can lag a host an admin just
+            # allowed (Test right after Add). The database decides before we refuse.
+            try:
+                await check_url(url, await self._allowed_hosts(), local_setup=self.local_setup)
+            except EgressDenied as error:
+                raise FetchError(f"the token URL is not allowed: {error}") from None
+            except _DB_DOWN:
+                raise FetchError(f"the token URL is not allowed: {denied}") from None
         self.fetches += 1
         return await fetch_token(settings, sign_in.values["client_secret"], self.resource)
 

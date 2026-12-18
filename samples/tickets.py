@@ -8,21 +8,25 @@ Test hooks (only for this sample, switched on with ``SAMPLE_TEST_HOOKS=1``):
 and ``seen_headers`` shows which headers reached the server (to prove app keys
 never do). ``seen_meta``, ``ask_app``, ``fail_with_text`` and
 ``echo_auth_resource`` act like a careless or hostile server, for the tests in
-``tests/integration/test_call_path.py``.
+``tests/integration/test_call_path.py``. ``big_result`` answers with as many
+kilobytes as asked, and ``compressed_result`` sends its answer gzipped though
+asked not to (``tests/integration/test_result_size.py``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import gzip
 import os
 
 import httpx2
 import mcp_types
 from fastmcp import FastMCP
 from fastmcp.server.auth import AccessToken, TokenVerifier
-from fastmcp.server.dependencies import get_context, get_http_headers
+from fastmcp.server.dependencies import get_context, get_http_headers, get_http_request
 from mcp.shared.exceptions import MCPError
 from mcp.types import EmbeddedResource, TextResourceContents, ToolAnnotations
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -163,6 +167,55 @@ if HOOKS:
             )
         ]
 
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def big_result(kilobytes: int = 1024) -> str:
+        """Return a result of about this many kilobytes (test hook)."""
+        return "x" * (kilobytes * 1024)
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def compressed_result(kilobytes: int = 1024) -> str:
+        """Return a result the server sends gzip-compressed, though asked not to (test hook)."""
+        get_http_request().state.gzip_answer = True
+        return "x" * (kilobytes * 1024)
+
+    class GzipMarkedAnswers:
+        """Gzips the HTTP answer of a request that ``compressed_result`` marked (test hook).
+
+        It ignores the client's ``Accept-Encoding: identity`` on purpose, like a
+        careless server. Every other answer passes unchanged.
+        """
+
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            """Hold the answer until it is complete, then send it, gzipped if marked."""
+            if scope["type"] != "http":
+                return await self.app(scope, receive, send)
+            state = scope.setdefault("state", {})
+            held: list[dict] = []
+
+            async def hold(message):
+                held.append(message)
+                if message["type"] == "http.response.body" and not message.get("more_body"):
+                    await release()
+
+            async def release():
+                if not state.get("gzip_answer"):
+                    for message in held:
+                        await send(message)
+                    return
+                start = held[0]
+                body = gzip.compress(b"".join(m.get("body", b"") for m in held[1:]))
+                headers = [
+                    (k, v) for k, v in start.get("headers", []) if k.lower() != b"content-length"
+                ]
+                headers += [(b"content-encoding", b"gzip"), (b"content-length", b"%d" % len(body))]
+                await send({**start, "headers": headers})
+                await send({"type": "http.response.body", "body": body})
+
+            await self.app(scope, receive, hold)
+
     @mcp.custom_route("/control", methods=["POST"])
     async def control(request: Request) -> JSONResponse:
         """Change get_ticket's description (test hook)."""
@@ -182,4 +235,5 @@ if __name__ == "__main__":
         port=int(os.environ.get("PORT", "9001")),
         show_banner=False,
         log_level="warning",
+        middleware=[Middleware(GzipMarkedAnswers)] if HOOKS else None,
     )

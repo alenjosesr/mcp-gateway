@@ -37,7 +37,7 @@ x-gateway-env: &gateway-env
 
 x-gateway: &gateway
   build: {context: ., dockerfile: Containerfile, target: runtime}
-  image: localhost/mcp-gateway:dev
+  image: ${MCPGW_IMAGE:-localhost/mcp-gateway:dev}
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
@@ -66,7 +66,7 @@ x-gateway: &gateway
 # The samples write nothing; /tmp is there for libraries that expect it.
 x-sample: &sample
   build: {context: ., dockerfile: Containerfile, target: samples}
-  image: localhost/mcp-gateway-samples:dev
+  image: ${MCPGW_SAMPLES_IMAGE:-localhost/mcp-gateway-samples:dev}
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
@@ -94,7 +94,7 @@ services:
       retries: 30
 
   keys:
-    image: localhost/mcp-gateway:dev
+    image: ${MCPGW_IMAGE:-localhost/mcp-gateway:dev}
     build: {context: ., dockerfile: Containerfile, target: runtime}
     command: ["keygen", "--output", "/var/lib/mcpgw/keys/encryption.key"]
     volumes: [keys:/var/lib/mcpgw/keys]
