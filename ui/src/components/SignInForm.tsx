@@ -76,6 +76,8 @@ export function SignInFields({
   const visible = (f: FieldSpec): FieldSpec | null => {
     if (place.hidden.has(f.path)) return null;
     if (f.key === "send_credentials") return { ...f, help: sendHelp(settings.send_credentials) };
+    if (f.key === "credential_names" && settings.send_credentials === "private_key_jwt")
+      return { ...f, label: "Name of the client ID field", children: f.children?.filter((c) => !place.hidden.has(c.path)) };
     return f.children ? { ...f, children: f.children.filter((c) => !place.hidden.has(c.path)) } : f;
   };
   const fields = fieldsOf(schema)

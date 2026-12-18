@@ -84,6 +84,7 @@ it("leaves out the secret's field name when no secret is sent, and all field nam
   const { unmount } = render(<SignInFields types={types} type="service_token" settings={{ send_credentials: "private_key_jwt" }} onSettings={noop} secrets={{}} onSecrets={noop} />);
   expect(screen.getByLabelText("Client ID field or header", { selector: "input" })).toBeTruthy();
   expect(screen.queryByLabelText("Secret field or header")).toBeNull();
+  expect(screen.getByText("Name of the client ID field")).toBeTruthy();
   expect(screen.queryByText(/client ID and secret as/)).toBeNull();
   unmount();
 
