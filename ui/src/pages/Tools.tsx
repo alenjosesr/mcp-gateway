@@ -6,7 +6,7 @@ import { get } from "../api/client";
 import type { ToolRow } from "../api/types";
 import { Table, Td, Th } from "../components/Table";
 import { ChangesData, Empty, ErrorBox, PageHeader, ToolState } from "../components/ui/feedback";
-import { Input, LoadingRows, Panel } from "../components/ui/primitives";
+import { Badge, Input, LoadingRows, Panel } from "../components/ui/primitives";
 import { LIVE } from "../lib/live";
 
 export function ToolsPage() {
@@ -49,9 +49,14 @@ export function ToolsPage() {
                 <tr key={t.name} style={{ ["--i" as string]: i }} className="hover:bg-[var(--row-hover)]">
                   <Td>
                     <code className="font-mono text-[12.5px] font-medium text-ink">{t.name}</code>
-                    {t.may_change_data && (
-                      <div className="mt-1">
-                        <ChangesData />
+                    {(t.may_change_data || t.destructive) && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {t.may_change_data && <ChangesData />}
+                        {t.destructive && (
+                          <Badge tone="bad" title="The server doesn't say otherwise, so treat it as able to delete or overwrite data">
+                            may delete data
+                          </Badge>
+                        )}
                       </div>
                     )}
                   </Td>
@@ -78,6 +83,7 @@ export function ToolsPage() {
                   </Td>
                   <Td className="max-w-[380px] text-[13px] text-muted">
                     <span className="line-clamp-2">{t.description}</span>
+                    {t.definition_pending && <span className="mt-1 block text-[12px] text-faint">From the definition waiting for review</span>}
                   </Td>
                 </tr>
               ))}
