@@ -93,6 +93,7 @@ async def apply_files(
             document,
             prune=prune,
             local_setup=state.settings.local_setup,
+            dry_run=dry_run,
         )
         if dry_run:
             await session.rollback()
@@ -101,6 +102,9 @@ async def apply_files(
     except files.Problems as problems:
         await session.rollback()
         return JSONResponse({"detail": problems.items}, status_code=422)
+    except applying.Busy as busy:
+        await session.rollback()
+        raise HTTPException(409, str(busy)) from None
     except IntegrityError:
         # Applies wait for each other, but the UI can take a name or host meanwhile.
         await session.rollback()

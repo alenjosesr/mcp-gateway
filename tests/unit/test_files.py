@@ -612,3 +612,55 @@ async def test_a_collision_while_applying_is_a_409_and_nothing_changes(monkeypat
     assert error.value.status_code == 409
     assert "run apply again" in error.value.detail
     session.rollback.assert_awaited()
+
+
+async def test_one_source_may_use_at_most_200_hosts_and_none_is_looked_up_then(monkeypatch):
+    from mcpgw.registry import apply as applying
+
+    async def resolve(host, port):
+        raise AssertionError("no DNS for a document that is refused anyway")
+
+    monkeypatch.setattr(egress, "_resolve", resolve)
+    servers = [
+        {"name": f"s{i}", "url": f"https://h{i}.example.com/mcp", "host_kind": "public"}
+        for i in range(applying.MAX_HOSTS + 1)
+    ]
+    applier = Applier(None, None, SimpleNamespace(source="team-a"), local_setup=False)
+    with pytest.raises(files.Problems, match="use 201 hosts; one source may use at most 200"):
+        await applier.run({"source": "team-a", "servers": servers}, prune=False)
+
+
+async def test_an_apply_waits_for_another_only_so_long_and_a_dry_run_never_waits(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from mcpgw.registry import apply as applying
+
+    monkeypatch.setattr(applying, "LOCK_WAIT_S", 0.3)
+    monkeypatch.setattr(egress, "_PROXY", None)
+    monkeypatch.setattr(egress, "_DNS", {})
+    events = []
+
+    async def resolve(host, port):
+        events.append("dns")
+        return ["93.184.215.14"]
+
+    async def locked(*args, **kwargs):
+        events.append("lock")
+        return False  # another apply holds the lock all the time
+
+    monkeypatch.setattr(egress, "_resolve", resolve)
+    empty = SimpleNamespace(all=list)
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=locked), scalars=AsyncMock(return_value=empty)
+    )
+    key = SimpleNamespace(source="team-a", servers=[], name="admin key ci (team-a)")
+    server = {"name": "s", "url": "https://tools.example.com/mcp", "host_kind": "public"}
+    doc = {"source": "team-a", "servers": [server]}
+    with pytest.raises(applying.Busy, match="Another apply is running"):
+        await Applier(session, None, key, local_setup=False).run(doc, prune=False)
+    # The slow DNS check ran before the lock, and the lock was tried again before giving up.
+    assert events[0] == "dns" and events.count("lock") > 1
+    session.scalar.reset_mock()
+    applier = Applier(session, None, key, local_setup=False)
+    await applier.run({"source": "team-a"}, prune=False, dry_run=True)
+    assert session.scalar.await_count == 0
