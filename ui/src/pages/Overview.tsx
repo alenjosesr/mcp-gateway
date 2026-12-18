@@ -19,6 +19,10 @@ const NEED_ACTION: Record<string, { label: string; why: string }> = {
   server: { label: "Open the server", why: "Apps can't use this server's tools right now." },
   left_out: { label: "Open settings", why: "This entry from a file source has a mistake, so the gateway runs without it." },
   key: { label: "Add a new key", why: "When the key expires, the app gets 401. Add a second key, switch the app over, then delete the old one." },
+  budget: {
+    label: "Trim its tools",
+    why: "Many clients put every tool into the model's context before the first question, and models choose tools less reliably past about 50. The app's page shows the tools it never calls, ready to remove.",
+  },
 };
 
 export function OverviewPage() {
@@ -140,7 +144,7 @@ export function OverviewPage() {
 
 function NeedItem({ item }: { item: NeedsYou }) {
   const action = NEED_ACTION[item.kind] ?? { label: "Open", why: "" };
-  const tone = item.kind === "approvals" ? "info" : item.kind === "key" || item.kind === "left_out" ? "warn" : "bad";
+  const tone = item.kind === "approvals" ? "info" : item.kind === "key" || item.kind === "left_out" || item.kind === "budget" ? "warn" : "bad";
   return (
     <Accordion
       summary={
