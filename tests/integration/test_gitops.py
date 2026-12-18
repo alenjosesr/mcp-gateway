@@ -1019,3 +1019,32 @@ async def test_applies_of_two_sources_at_once_wait_for_each_other(gstack):
     allowed = hosts(gstack)
     for n in range(rounds):
         assert sorted(allowed[f"shared-{n}.invalid"]["sources"]) == list(teams)
+
+
+async def test_propose_cannot_flood_the_approval_queue(gstack, pg):
+    proposer = admin_key(gstack, permissions=["propose"])
+
+    def propose(prefix: str, n: int) -> httpx2.Response:
+        tools = [{"name": f"{prefix}_{i}", "inputSchema": {}} for i in range(n)]
+        return httpx2.post(
+            gstack.url() + "/api/propose",
+            json={"server": "docs", "url": "https://staging.invalid/mcp", "tools": tools},
+            headers={"Authorization": f"Bearer {proposer}"},
+            timeout=60,
+        )
+
+    pending = (
+        "SELECT count(*) FROM tool_definition "
+        "WHERE state = 'pending' AND original_name LIKE 'flood%'"
+    )
+    try:
+        assert propose("flood_a", 300).status_code == 200
+        r = propose("flood_b", 300)
+        assert r.status_code == 409, r.text[:300]
+        assert "would have 600 definitions waiting for review; at most 500" in r.json()["detail"]
+        assert db(gstack, pg, pending) == "300"  # nothing of the second one was kept
+        # Proposing the same names again replaces them; the queue doesn't grow.
+        assert propose("flood_a", 300).status_code == 200
+        assert db(gstack, pg, pending) == "300"
+    finally:
+        db(gstack, pg, "DELETE FROM tool_definition WHERE original_name LIKE 'flood%'")

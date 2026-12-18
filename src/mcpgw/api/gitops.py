@@ -25,7 +25,7 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import JSONResponse
 from mcp.types import Tool
 from pydantic import BaseModel, Field, ValidationError, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from mcpgw import approvals, identity
@@ -41,6 +41,8 @@ from mcpgw.schema_compat import refused_inputs
 
 router = APIRouter(prefix="/api", tags=["files"])
 MAX_PROPOSED_TOOLS = 500
+#: Definitions one server may have waiting for review, so propose can't flood the queue.
+MAX_PENDING_PER_SERVER = 500
 
 
 def _need(key: Principal, permission: str) -> None:
@@ -183,6 +185,19 @@ async def propose(body: ProposeIn, key: AdminKey, session: Session, state: State
         )
         if created and row.state == "pending":
             waiting.append(messages.Reviewable(tool.name, replaces, row.hidden_chars))
+    pending = await session.scalar(
+        select(func.count())
+        .select_from(ToolDefinition)
+        .where(ToolDefinition.server_id == server.id, ToolDefinition.state == "pending")
+    )
+    if pending > MAX_PENDING_PER_SERVER:
+        await session.rollback()  # expires ``server``: use the name from the request
+        raise HTTPException(
+            409,
+            f"{body.server} would have {pending} definitions waiting for review; at most "
+            f"{MAX_PENDING_PER_SERVER} may wait. Nothing was proposed: review or reject the "
+            "waiting ones on Approvals first.",
+        )
     if waiting:
         names = ",".join(sorted(t.name for t in waiting))
         await enqueue(
