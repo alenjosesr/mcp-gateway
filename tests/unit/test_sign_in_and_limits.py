@@ -1,0 +1,305 @@
+"""Unit tests for sign-in settings, token answers, egress checks and limits."""
+
+from __future__ import annotations
+
+import base64
+import json
+import uuid
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from mcpgw.crypto import Secret
+from mcpgw.egress import EgressDenied, HostRule, check_url
+from mcpgw.gateway.limits import LimitReached, Limits
+from mcpgw.registry.snapshot import SignInSnap
+from mcpgw.sign_in import renewal
+from mcpgw.sign_in.renewal import REVOKED_PER_MINUTE, Cached, SignInFailed, TokenKeeper
+from mcpgw.sign_in.service_token import Fetched, FetchError, build_request, read_answer
+from mcpgw.sign_in.store import SignInProblem, clean_secrets
+from mcpgw.sign_in.types import form_schemas, parse_settings
+
+NOW = datetime(2026, 12, 18, tzinfo=UTC)
+
+
+def _st(**kw):
+    return parse_settings(
+        {"type": "service_token", "token_url": "https://t.example/token", "client_id": "cid", **kw}
+    )
+
+
+def test_forbidden_header_names():
+    for bad in ("Host", "cookie", "Content-Type", "Mcp-Session-Id", "Bad Header"):
+        with pytest.raises(ValueError):
+            parse_settings({"type": "fixed", "header": bad})
+    assert parse_settings({"type": "fixed", "header": "X-Api-Key"}).header == "X-Api-Key"
+
+
+def test_unknown_settings_rejected():
+    with pytest.raises(ValueError):
+        parse_settings({"type": "basic", "username": "u", "surprise": 1})
+
+
+def test_request_shapes():
+    basic = build_request(_st(), "sec", "https://gw/mcp")
+    assert basic["auth"] is not None and basic["data"]["resource"] == "https://gw/mcp"
+    headers = build_request(
+        _st(
+            send_credentials="headers", credential_names={"id": "X-Client-Id", "secret": "X-Secret"}
+        ),
+        "sec",
+        None,
+    )
+    assert headers["headers"]["X-Secret"] == "sec" and "resource" not in headers["data"]
+    as_json = build_request(
+        _st(send_credentials="json", grant_type=None, extra_fields={"scope": "a b"}), "sec", None
+    )
+    assert as_json["json"] == {"scope": "a b", "client_id": "cid", "client_secret": "sec"}
+    no_resource = build_request(_st(send_resource=False), "sec", "https://gw/mcp")
+    assert "resource" not in no_resource["data"]
+
+
+def test_read_answer_custom_fields():
+    s = _st(response={"token": "data.token", "expires_in_ms": "data.ttl", "expires_in": None})
+    got = read_answer(s, {"data": {"token": "abc", "ttl": 60000}}, NOW)
+    assert got.token.reveal() == "abc" and got.expires_at == NOW + timedelta(seconds=60)
+
+
+def test_read_answer_jwt_exp_and_default():
+    exp = int((NOW + timedelta(minutes=7)).timestamp())
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    jwt = f"e30.{payload}.sig"
+    s = _st(response={"token": "access_token", "expires_in": None})
+    assert read_answer(s, {"access_token": jwt}, NOW).expires_at == datetime.fromtimestamp(exp, UTC)
+    assert read_answer(s, {"access_token": "opaque"}, NOW).expires_at == NOW + timedelta(
+        seconds=300
+    )
+
+
+def test_error_with_status_200_is_an_error():
+    with pytest.raises(FetchError, match="invalid_client"):
+        read_answer(_st(), {"error": "invalid_client"}, NOW)
+
+
+def test_renewal_timing():
+    short = Cached(None, NOW, NOW + timedelta(minutes=2), 1, "v")
+    assert short.usable_until() == NOW + timedelta(seconds=108)  # 10% early under 5 minutes
+    long = Cached(None, NOW, NOW + timedelta(hours=1), 1, "v")
+    assert long.usable_until() == NOW + timedelta(minutes=59, seconds=30)
+    assert long.renew_from() == NOW + timedelta(minutes=48)
+
+
+def _snap() -> SignInSnap:
+    return SignInSnap(
+        id=uuid.uuid4(),
+        name="t",
+        type="service_token",
+        settings=_st(),
+        values={"client_secret": Secret("s")},
+        header_secrets={},
+        bound={},
+        used_by=frozenset(),
+        version="v1",
+    )
+
+
+def _token(generation: int, left: timedelta = timedelta(minutes=9)) -> Cached:
+    """A 10-minute token with ``left`` to live."""
+    now = datetime.now(UTC)
+    return Cached(
+        Secret(f"t{generation}"), now + left - timedelta(minutes=10), now + left, generation, "v1"
+    )
+
+
+class _DatabaseAway:
+    """Postgres can't be reached: every renewal session fails to connect."""
+
+    def renewal_session(self):
+        raise ConnectionRefusedError("the database is away")
+
+
+def _keeper_without_database(error: FetchError | None = None) -> TokenKeeper:
+    keeper = TokenKeeper(_DatabaseAway(), vault=None, resource=None)
+
+    async def fetch(_: SignInSnap) -> Fetched:
+        keeper.fetches += 1
+        if error is not None:
+            raise error
+        now = datetime.now(UTC)
+        return Fetched(Secret("fresh"), now, now + timedelta(minutes=10))
+
+    keeper._fetch = fetch
+    return keeper
+
+
+async def test_database_and_token_service_down_back_off():
+    """Callers don't each wait for both time limits; an old token stands in to its expiry."""
+    keeper = _keeper_without_database(FetchError("the token service is down"))
+    snap = _snap()
+    for _ in range(3):
+        with pytest.raises(SignInFailed, match="the token service is down"):
+            await keeper.get(snap)
+    assert keeper.fetches == 1
+
+    # In its last 30 s a token isn't handed out normally, but it beats nothing...
+    old = keeper._cache[snap.id] = _token(0, left=timedelta(seconds=10))
+    assert await keeper.get(snap) is old
+    # ...unless the server has just refused it.
+    with pytest.raises(SignInFailed):
+        await keeper.renew_after_refusal(snap, old)
+    assert keeper.fetches == 1
+
+
+async def test_token_fetched_just_before_the_database_failed_is_kept():
+    """The fetch worked but saving it didn't: the in-memory renewal doesn't fetch again."""
+    keeper = _keeper_without_database()
+    snap = _snap()
+
+    async def fetch_then_lose_database(sign_in: SignInSnap, refused_generation: int | None):
+        fetched = await keeper._fetch(sign_in)
+        keeper._remember(
+            sign_in.id,
+            Cached(fetched.token, fetched.issued_at, fetched.expires_at, 1, sign_in.version),
+        )
+        raise ConnectionResetError("lost the database during the commit")
+
+    keeper._renew_locked = fetch_then_lose_database
+    assert (await keeper.get(snap)).token == "fresh"
+    assert keeper.fetches == 1
+
+
+async def test_renewals_after_a_refusal_are_capped(monkeypatch):
+    """Revoked: at once, up to 5 a minute (one bad replica can't cause endless fetches).
+
+    Refused on first use: once a minute.
+    """
+    clock = [1000.0]
+    monkeypatch.setattr(renewal, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    keeper = TokenKeeper(None, None, resource=None)
+
+    async def renew(sign_in: SignInSnap, refused_generation: int | None) -> Cached:
+        return keeper._remember(sign_in.id, _token(refused_generation + 1))
+
+    keeper._renew = renew
+    snap = _snap()
+    token = keeper._remember(snap.id, _token(0))
+    for _ in range(REVOKED_PER_MINUTE):
+        keeper.worked(snap.id, token)
+        token = await keeper.renew_after_refusal(snap, token)
+        assert token is not None
+        clock[0] += 1
+    keeper.worked(snap.id, token)
+    assert await keeper.renew_after_refusal(snap, token) is None
+    clock[0] += 60
+    token = await keeper.renew_after_refusal(snap, token)
+    assert token is not None
+
+    # This token never worked: the next refusal waits a minute.
+    clock[0] += 30
+    assert await keeper.renew_after_refusal(snap, token) is None
+    clock[0] += 30
+    assert await keeper.renew_after_refusal(snap, token) is not None
+
+
+def test_clean_secrets_catches_pasted_line_break():
+    s = parse_settings({"type": "fixed"})
+    assert clean_secrets("fixed", s, {"value": "  abc  "}) == {
+        "values": {"value": "abc"},
+        "headers": {},
+    }
+    with pytest.raises(SignInProblem, match="required"):
+        clean_secrets("fixed", s, {})
+    with pytest.raises(SignInProblem, match="Unknown"):
+        clean_secrets("fixed", s, {"value": "a", "other": "b"})
+
+
+def test_secret_header_value_needed():
+    s = parse_settings({"type": "none", "extra_headers": [{"name": "X-Key", "secret": True}]})
+    with pytest.raises(SignInProblem):
+        clean_secrets("none", s, {})
+    assert clean_secrets("none", s, {"header:X-Key": "v"})["headers"] == {"X-Key": "v"}
+
+
+def test_form_schemas_cover_every_type():
+    schemas = form_schemas()
+    assert set(schemas) == {"none", "fixed", "basic", "service_token"}
+    assert schemas["service_token"]["secrets"] == ["client_secret"]
+
+
+# -- egress -------------------------------------------------------------------------------
+
+HOSTS = {
+    "localhost": HostRule("localhost", "internal", True),
+    "public.example": HostRule("public.example", "public", False),
+}
+
+
+async def test_host_must_be_allowed():
+    with pytest.raises(EgressDenied, match="not an allowed host"):
+        await check_url("https://elsewhere.example/mcp", HOSTS, local_setup=False)
+
+
+async def test_https_required_unless_accepted():
+    with pytest.raises(EgressDenied, match="HTTPS"):
+        await check_url("http://public.example/mcp", HOSTS, local_setup=False)
+    await check_url("http://localhost:9/mcp", HOSTS, local_setup=False)
+
+
+async def test_public_host_must_resolve_public(monkeypatch):
+    async def fake(host, port):
+        return ["10.0.0.5"]
+
+    monkeypatch.setattr("mcpgw.egress._resolve", fake)
+    with pytest.raises(EgressDenied, match="private address"):
+        await check_url("https://public.example/mcp", HOSTS, local_setup=False)
+
+
+async def test_metadata_always_blocked(monkeypatch):
+    async def fake(host, port):
+        return ["169.254.169.254"]
+
+    monkeypatch.setattr("mcpgw.egress._resolve", fake)
+    hosts = {
+        "meta": HostRule("meta", "internal", True),
+        "host.containers.internal": HostRule("host.containers.internal", "internal", True),
+    }
+    with pytest.raises(EgressDenied, match="metadata"):
+        await check_url("http://meta/", hosts, local_setup=True)
+    with pytest.raises(EgressDenied):
+        await check_url("http://host.containers.internal/", hosts, local_setup=False)
+    await check_url("http://host.containers.internal/", hosts, local_setup=True)
+
+
+# -- limits -------------------------------------------------------------------------------
+
+
+def test_rate_limit():
+    limits = Limits()
+    app = uuid.uuid4()
+    limits.take(app, 2)
+    limits.take(app, 2)
+    with pytest.raises(LimitReached):
+        limits.take(app, 2)
+
+
+async def test_in_flight_cap():
+    limits = Limits()
+    copy = uuid.uuid4()
+    async with limits.slot(copy, 1):
+        with pytest.raises(LimitReached):
+            async with limits.slot(copy, 1):
+                pass
+    async with limits.slot(copy, 1):
+        assert limits.in_flight() == 1
+
+
+def test_skip_never_drops_last_copy():
+    limits = Limits()
+    a, b = uuid.uuid4(), uuid.uuid4()
+    limits.connection_failed(a)
+    assert limits.order([a, b]) == [b, a]
+    assert limits.order([a]) == [a]
+    for _ in range(3):
+        limits.timed_out(b)
+    assert limits.order([a, b])[-1] in (a, b)

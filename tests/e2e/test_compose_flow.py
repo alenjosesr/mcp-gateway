@@ -1,0 +1,127 @@
+"""The ADR's section 5 path through the API, against the compose stack and both copies.
+
+This proves the parts unit and integration tests can't: the built image, the
+read-only file system, the key volume, container networking with service names,
+and the sample servers inside their own containers.
+"""
+
+from __future__ import annotations
+
+import time
+
+import httpx2
+import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+
+from tests.e2e.conftest import BASE, BASE_2, TOKENS, compose
+from tests.helpers import eventually
+
+pytestmark = pytest.mark.e2e
+
+
+def _samples(admin) -> dict:
+    return {s["name"]: s for s in admin.get("/api/overview").json()["samples"]}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_section_5_path(e2e_admin):
+    admin = e2e_admin
+    samples = _samples(admin)
+    assert set(samples) == {"tickets", "docs"}, "the form must offer both samples"
+    for name in ("tickets", "docs"):
+        if admin.get(f"/api/servers/{name}").status_code == 404:
+            r = admin.post("/api/servers", json=samples[name])
+            assert r.status_code == 201, r.text
+        test = admin.post(f"/api/servers/{name}/test").json()
+        assert test["ok"], test
+        texts = " / ".join(s["text"] for s in test["steps"])
+        if name == "tickets":
+            assert "Got a token from tokens" in texts
+    for item in admin.get("/api/approvals").json():
+        admin.post(f"/api/approvals/{item['id']}/approve", json={})
+    for name in ("tickets", "docs"):
+        assert admin.patch(f"/api/servers/{name}", json={"state": "on"}).status_code == 200
+    app_name = f"e2e-{int(time.time())}"
+    r = admin.post(
+        "/api/apps",
+        json={
+            "name": app_name,
+            "rules": [
+                {"server": "tickets", "tools": ["search_tickets", "get_ticket"]},
+                {"server": "docs", "tools": "all-approved"},
+            ],
+        },
+    )
+    assert r.status_code == 201, r.text
+    created = r.json()
+    key = created["key"]
+    assert "claude mcp add --transport http gateway" in created["connect"]["claude_code"]
+
+    async def call(base):
+        async with Client(f"{base}/mcp", auth=key) as c:
+            names = {t.name for t in await c.list_tools()}
+            assert "tickets_delete_ticket" not in names
+            got = await c.call_tool("tickets_get_ticket", {"number": 1})
+            page = await c.call_tool("docs_get_page", {"name": "vpn"})
+            return got.data["number"] == 1 and "VPN" in page.data
+
+    await eventually(lambda: call(BASE), timeout=15)
+    await eventually(lambda: call(BASE_2), timeout=15)
+
+    async def connected():
+        return admin.get(f"/api/apps/{app_name}").json()["connected"]
+
+    await eventually(connected, timeout=10)
+
+    async def in_activity():
+        rows = admin.get("/api/activity/calls", params={"app": app_name}).json()
+        return {r["gateway_copy"] for r in rows} >= {"gateway-1", "gateway-2"}
+
+    await eventually(in_activity, timeout=10)
+    async with Client(f"{BASE_2}/mcp", auth=key) as c:
+        with pytest.raises(ToolError, match="Unknown tool"):
+            await c.call_tool("tickets_delete_ticket", {"number": 1})
+    overview = admin.get("/api/overview").json()
+    assert {g["id"] for g in overview["gateways"]} >= {"gateway-1", "gateway-2"}
+    assert all(overview["checklist"].values())
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_token_renewal_in_containers(e2e_admin):
+    """Revoke every token: the next calls on both copies work, with one new fetch in all.
+
+    Copy 2 gets the refusal first and renews. Copy 1 still holds the revoked
+    token in memory; on its own refusal it must find copy 2's new token in the
+    database instead of fetching another one.
+    """
+    key = e2e_admin.post(
+        "/api/apps",
+        json={
+            "name": f"renew-{int(time.time())}",
+            "rules": [{"server": "tickets", "tools": "all-approved"}],
+        },
+    ).json()["key"]
+
+    async def works(base):
+        async with Client(f"{base}/mcp", auth=key) as c:
+            return (await c.call_tool("tickets_get_ticket", {"number": 2})).data["number"] == 2
+
+    await eventually(lambda: works(BASE_2), timeout=15)
+    await eventually(lambda: works(BASE), timeout=15)
+    before = httpx2.get(f"{TOKENS}/stats").json()["fetches"]
+    httpx2.post(f"{TOKENS}/control", json={"revoke_all": True})
+    assert await works(BASE_2)
+    assert await works(BASE)
+    assert httpx2.get(f"{TOKENS}/stats").json()["fetches"] == before + 1
+
+
+def test_image_runs_read_only_as_non_root():
+    out = compose("exec", "-T", "gateway", "sh", "-c", "id -u; touch /app/x 2>&1 || echo read-only")
+    lines = out.split()
+    assert lines[0] != "0"
+    assert "read-only" in out or "Read-only" in out
+
+
+def test_admin_link_command_works():
+    assert "/setup#token=" in compose("exec", "-T", "gateway", "mcpgw", "admin-link")

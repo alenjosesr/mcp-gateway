@@ -1,0 +1,93 @@
+"""Admin API behaviour the UI depends on. Found while building the UI (build log 17)."""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.helpers import SAMPLE_DOCS_KEY, docs_body
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+def _sign_in(stack, name: str) -> dict:
+    return next(s for s in stack.api("GET", "/api/sign-ins").json() if s["name"] == name)
+
+
+async def test_bad_sign_in_name_is_a_400_not_a_500(stack, samples):
+    body = docs_body(samples, name="bad-sign-in-name")
+    body["sign_in"]["name"] = "Bad_Name"
+    r = stack.api("POST", "/api/servers", json=body)
+    assert r.status_code == 400, r.text
+    assert "lowercase" in r.json()["detail"]
+    # The failed request left nothing behind.
+    assert stack.api("GET", "/api/servers/bad-sign-in-name").status_code == 404
+
+
+async def test_long_server_name_gets_a_valid_default_sign_in_name(stack, samples):
+    name = "a-server-with-a-really-long-name-x"  # 34 characters
+    body = docs_body(samples, name=name)
+    del body["sign_in"]["name"]
+    r = stack.api("POST", "/api/servers", json=body)
+    assert r.status_code == 201, r.text
+    assert stack.api("GET", f"/api/servers/{name}").json()["sign_in"]["name"] == name
+    stack.api("DELETE", f"/api/servers/{name}")
+
+
+async def test_changing_the_address_checks_it_is_an_address(stack):
+    r = stack.api("PATCH", "/api/servers/docs", json={"url": "foo"})
+    assert r.status_code == 422
+    assert "full address" in r.text
+
+
+async def test_rename_must_keep_the_server_prefix(stack, samples):
+    """Otherwise tickets could publish a tool that looks like docs's."""
+    stack.add_server(docs_body(samples, name="docs-two"), approve=False, on=False)
+    item = next(a for a in stack.api("GET", "/api/approvals").json() if a["server"] == "docs-two")
+    r = stack.api(
+        "POST", f"/api/approvals/{item['id']}/approve", json={"exposed_name": "docs_get_page"}
+    )
+    assert r.status_code == 409
+    assert "docs-two_" in r.json()["detail"]
+    stack.api("DELETE", "/api/servers/docs-two")
+
+
+async def test_server_can_move_to_another_sign_in_and_delete_cleans_up(stack, samples):
+    stack.add_server(docs_body(samples, name="docs-moving"), approve=False, on=False)
+    assert "docs-moving" in _sign_in(stack, "docs-moving-key")["used_by"]
+
+    # A fixed key is sent as it is, so moving to it needs the secret again.
+    r = stack.api("PATCH", "/api/servers/docs-moving", json={"sign_in": "docs-key"})
+    assert r.status_code == 400
+    assert "secret again" in r.json()["detail"]
+
+    r = stack.api(
+        "PATCH",
+        "/api/servers/docs-moving",
+        json={"sign_in": "docs-key", "secrets": {"value": SAMPLE_DOCS_KEY}},
+    )
+    assert r.status_code == 200, r.text
+    detail = stack.api("GET", "/api/servers/docs-moving").json()
+    assert detail["sign_in"]["name"] == "docs-key"
+    assert "docs-moving" not in _sign_in(stack, "docs-moving-key")["used_by"]
+    assert "docs-moving" in _sign_in(stack, "docs-key")["used_by"]
+    assert stack.api("POST", "/api/servers/docs-moving/test").json()["ok"]
+
+    assert stack.api("PATCH", "/api/servers/docs-moving", json={"sign_in": None}).status_code == 200
+    assert stack.api("GET", "/api/servers/docs-moving").json()["sign_in"] is None
+    assert "docs-moving" not in _sign_in(stack, "docs-key")["used_by"]
+
+    stack.api(
+        "PATCH",
+        "/api/servers/docs-moving",
+        json={"sign_in": "docs-key", "secrets": {"value": SAMPLE_DOCS_KEY}},
+    )
+    assert stack.api("DELETE", "/api/servers/docs-moving").status_code == 200
+    assert "docs-moving" not in _sign_in(stack, "docs-key")["used_by"]
+
+
+async def test_changes_have_ids_and_bare_api_path_is_json(stack):
+    rows = stack.api("GET", "/api/activity/changes").json()
+    assert rows and all(isinstance(r["id"], int) for r in rows)
+    r = stack.api("GET", "/api")
+    assert r.status_code == 404
+    assert r.headers["content-type"].startswith("application/json")

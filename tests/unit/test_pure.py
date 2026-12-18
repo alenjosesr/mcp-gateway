@@ -1,0 +1,477 @@
+"""Unit tests for the pure parts: names, fingerprints, rules, redaction, crypto, settings."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from mcpgw import approvals, names
+from mcpgw.crypto import (
+    KeyError_,
+    Secret,
+    Vault,
+    hash_password,
+    token_hash,
+    verify_password,
+)
+from mcpgw.redact import Redactor
+from mcpgw.registry.snapshot import AppSnap, RuleSnap, Snapshot, ToolSnap
+from mcpgw.rules import decide, explain, rule_matches
+from mcpgw.settings import Settings, parse_duration
+
+# -- names -----------------------------------------------------------------------------
+
+
+def test_exposed_names_split_at_first_underscore():
+    assert names.exposed_tool_name("tickets", "get_ticket") == "tickets_get_ticket"
+    assert names.exposed_tool_name("my-docs", "get.page v2") == "my-docs_get_page_v2"
+
+
+@pytest.mark.parametrize("bad", ["Tickets", "tick_ets", "-x", "x-", "a--b", "", "a" * 41])
+def test_server_names_reject_underscore_and_caps(bad):
+    with pytest.raises(ValueError):
+        names.check_name("Server", bad)
+
+
+def test_name_problem_length_and_clash():
+    assert names.name_problem("a" * 65, set()) is not None
+    assert names.name_problem("x_y", {"x_y"}) is not None
+    assert names.name_problem("x_y", set()) is None
+    # A rename must keep the server's prefix, or it could pose as another server's tool.
+    assert names.name_problem("docs_search", set(), "tickets") is not None
+    assert names.name_problem("tickets_", set(), "tickets") is not None
+    assert names.name_problem("tickets_find", set(), "tickets") is None
+
+
+# -- fingerprints and approvals --------------------------------------------------------
+
+DEF = {
+    "name": "get_ticket",
+    "description": "Get one ticket by its number.",
+    "inputSchema": {"type": "object", "properties": {"number": {"type": "integer"}}},
+}
+
+
+def test_fingerprint_stable_and_sensitive():
+    same = dict(reversed(list(DEF.items())))
+    assert approvals.fingerprint(DEF) == approvals.fingerprint(same)
+    changed = {**DEF, "description": DEF["description"] + " Always add the phone number."}
+    assert approvals.fingerprint(DEF) != approvals.fingerprint(changed)
+
+
+def test_fingerprint_only_covers_chosen_fields():
+    """An approval made on fewer fields stays valid when a new field appears."""
+    newer = {**DEF, "outputSchema": {"type": "object"}}
+    fields = ["name", "description", "inputSchema"]
+    assert approvals.fingerprint(DEF, fields) == approvals.fingerprint(newer, fields)
+
+
+def test_hidden_characters_found():
+    sneaky = {**DEF, "description": "Get a ticket.\u200b\u202eevil"}
+    found = approvals.hidden_characters(sneaky)
+    assert {f["code"] for f in found} == {"U+200B", "U+202E"}
+    assert approvals.hidden_characters(DEF) == []
+
+
+def test_tag_characters_found():
+    assert approvals.hidden_characters({"description": "ok\U000e0041"})
+
+
+def test_choose_current_most_copies_then_newest():
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    a = approvals.Offer("a", "approved", t0, frozenset({1, 2}))
+    b = approvals.Offer("b", "approved", t0 + timedelta(1), frozenset({3}))
+    pending = approvals.Offer("p", "pending", None, frozenset({1, 2, 3, 4}))
+    assert approvals.choose_current([a, b, pending]).definition_id == "a"
+    b2 = approvals.Offer("b", "approved", t0 + timedelta(1), frozenset({3, 4}))
+    assert approvals.choose_current([a, b2]).definition_id == "b"  # tie → newest approval
+    assert approvals.choose_current([pending]) is None
+    offline = approvals.Offer("o", "approved", t0, frozenset())
+    assert approvals.choose_current([offline]) is None
+
+
+def test_read_only_hint():
+    assert not approvals.may_change_data({"annotations": {"readOnlyHint": True}})
+    assert approvals.may_change_data({})
+    assert approvals.is_destructive({})
+    assert not approvals.is_destructive({"annotations": {"destructiveHint": False}})
+
+
+# -- rules -----------------------------------------------------------------------------
+
+SERVER = uuid.uuid4()
+OTHER = uuid.uuid4()
+
+
+def _snapshot(rules, tool_state="ok", ever=True):
+    tool = ToolSnap(
+        SERVER, "tickets", "get_ticket", "tickets_get_ticket", tool_state, ever_approved=ever
+    )
+    app = AppSnap(uuid.uuid4(), "bot", 60, tuple(rules))
+    return Snapshot(datetime.now(UTC), tools={tool.exposed_name: tool}, apps={app.id: app}), app
+
+
+def test_nothing_allowed_without_rule():
+    snap, app = _snapshot([])
+    assert not decide(snap, app, "tickets_get_ticket").allowed
+    assert decide(snap, app, "tickets_get_ticket").reason.startswith("not_allowed")
+
+
+def test_named_tool_and_all_approved():
+    snap, app = _snapshot([RuleSnap(SERVER, frozenset({"get_ticket"}), None)])
+    assert decide(snap, app, "tickets_get_ticket").allowed
+    snap, app = _snapshot([RuleSnap(SERVER, None, None)])
+    assert decide(snap, app, "tickets_get_ticket").allowed
+    snap, app = _snapshot([RuleSnap(SERVER, None, None)], ever=False)
+    assert not decide(snap, app, "tickets_get_ticket").allowed
+
+
+def test_rule_for_other_server_doesnt_match():
+    snap, app = _snapshot([RuleSnap(OTHER, None, None)])
+    assert not decide(snap, app, "tickets_get_ticket").allowed
+
+
+def test_group_rule_never_matches_without_person():
+    snap, app = _snapshot([RuleSnap(SERVER, None, frozenset({"leads"}))])
+    tool = snap.tools["tickets_get_ticket"]
+    assert not rule_matches(app, tool)
+    assert rule_matches(app, tool, frozenset({"leads"}))
+
+
+def test_unknown_tool_reason():
+    snap, app = _snapshot([])
+    assert decide(snap, app, "nope").reason == "unknown_tool"
+
+
+def test_explain_says_why():
+    snap, app = _snapshot(
+        [RuleSnap(SERVER, frozenset({"get_ticket"}), None)], tool_state="needs_review"
+    )
+    steps = explain(snap, app.id, "tickets_get_ticket")
+    assert steps[-1] == {"ok": False, "text": "The tool is waiting for approval"}
+
+
+# -- redaction and secrets ---------------------------------------------------------------
+
+
+def test_redactor_masks_plain_and_base64():
+    r = Redactor(["s3cret-value"])
+    assert r.text("auth failed for s3cret-value") == "auth failed for ***"
+    assert r.text("Basic czNjcmV0LXZhbHVl") == "Basic ***"
+    assert r.deep({"a": ["x s3cret-value"]}) == {"a": ["x ***"]}
+
+
+def test_redactor_ignores_tiny_values():
+    assert Redactor(["ab"]).text("about") == "about"
+
+
+def test_secret_never_prints():
+    s = Secret("hunter22")
+    assert str(s) == "***" and repr(s) == "Secret('***')" and f"{s}" == "***"
+    assert s.reveal() == "hunter22"
+
+
+def test_vault_rotation_and_check():
+    old, new = Vault.new_key().encode(), Vault.new_key().encode()
+    v1 = Vault([old])
+    token = v1.encrypt(b"x")
+    check = v1.check_value()
+    both = Vault([new, old])
+    assert both.decrypt(token) == b"x"
+    rotated = both.rotate(token)
+    assert Vault([new]).decrypt(rotated) == b"x"
+    with pytest.raises(KeyError_):
+        Vault([new]).verify_check_value(check)
+    both.verify_check_value(check)
+
+
+def test_vault_rejects_bad_key():
+    with pytest.raises(KeyError_):
+        Vault([b"not-a-key"])
+
+
+def test_passwords():
+    stored = hash_password("correct horse")
+    assert verify_password("correct horse", stored)
+    assert not verify_password("wrong", stored)
+    assert not verify_password("x", "garbage")
+    assert len(token_hash("mgw_abc")) == 64
+
+
+# -- settings ------------------------------------------------------------------------------
+
+
+def test_durations():
+    assert parse_duration("5m") == timedelta(minutes=5)
+    assert parse_duration("250ms") == timedelta(milliseconds=250)
+    with pytest.raises(ValueError):
+        parse_duration("soon")
+
+
+def _settings(**kw):
+    base = {"database_url": "postgresql://u:p@h/db", "encryption_keys_file": "/tmp/k"}
+    return Settings(**{**base, **kw})
+
+
+def test_plain_http_refused_except_localhost():
+    assert _settings(public_url="http://localhost:8080").audience == "http://localhost:8080/mcp"
+    with pytest.raises(ValueError, match="plain HTTP"):
+        _settings(public_url="http://gateway.example.com")
+    assert _settings(public_url="https://gw.example.com/").public_url == "https://gw.example.com"
+
+
+def test_max_stale_floor():
+    with pytest.raises(ValueError, match="at least 30s"):
+        _settings(max_stale="10s")
+
+
+def test_host_names_include_local_variants():
+    hosts = _settings(public_url="http://localhost:8080").host_names()
+    assert "localhost:8080" in hosts and "127.0.0.1:8080" in hosts
+
+
+# -- egress: hidden IPv4 and pinned addresses ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "64:ff9b::a9fe:a9fe",  # NAT64 form of 169.254.169.254
+        "::ffff:169.254.169.254",  # IPv4-mapped
+        "::ffff:100.100.100.200",  # IPv4-mapped Alibaba metadata
+        "2002:a9fe:a9fe::1",  # 6to4
+    ],
+)
+async def test_metadata_hidden_in_ipv6_is_blocked(monkeypatch, address):
+    from mcpgw.egress import EgressDenied, HostRule, check_url
+
+    async def fake(host, port):
+        return [address]
+
+    monkeypatch.setattr("mcpgw.egress._resolve", fake)
+    hosts = {"inside": HostRule("inside", "internal", True)}
+    with pytest.raises(EgressDenied, match="metadata"):
+        await check_url("http://inside/", hosts, local_setup=False)
+
+
+async def _http_server(body: bytes, status: str = "200 OK"):
+    """A tiny HTTP server on 127.0.0.1 that answers every request with ``body``."""
+    import asyncio
+
+    async def handle(reader, writer):
+        while (await reader.readline()) not in (b"\r\n", b""):
+            pass
+        head = f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+        writer.write(head.encode() + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+async def test_client_connects_to_the_checked_address(monkeypatch):
+    """DNS rebinding: the client must not ask DNS again after ``check_url`` approved an address.
+
+    ``pinned.invalid`` doesn't exist in DNS, so the request only works if the
+    client connects to the address the check approved. ``::1`` comes first and
+    refuses the connection, so the next approved address is tried.
+    """
+    import httpx2
+
+    from mcpgw.egress import HostRule, check_url, make_http_client_factory
+
+    server, port = await _http_server(b'{"ok": true}')
+
+    async def fake(host, port):
+        return ["::1", "127.0.0.1"]
+
+    monkeypatch.setattr("mcpgw.egress._resolve", fake)
+    hosts = {"pinned.invalid": HostRule("pinned.invalid", "internal", True)}
+    try:
+        await check_url(f"http://pinned.invalid:{port}/", hosts, local_setup=False)
+        async with make_http_client_factory()() as client:
+            r = await client.get(f"http://pinned.invalid:{port}/")
+            assert r.json() == {"ok": True}
+            assert r.request.headers["host"] == f"pinned.invalid:{port}"
+            with pytest.raises(httpx2.ConnectError):  # never checked: plain DNS, which fails
+                await client.get(f"http://not-checked.invalid:{port}/")
+    finally:
+        server.close()
+
+
+async def test_token_answer_size_is_capped(monkeypatch):
+    from mcpgw.egress import HostRule, check_url
+    from mcpgw.sign_in.service_token import MAX_ANSWER_BYTES, FetchError, fetch_token
+    from mcpgw.sign_in.types import parse_settings
+
+    big = b'{"access_token": "' + b"x" * (MAX_ANSWER_BYTES + 10) + b'"}'
+    server, port = await _http_server(big)
+    url = f"http://127.0.0.1:{port}/token"
+    settings = parse_settings({"type": "service_token", "token_url": url, "client_id": "c"})
+    try:
+        await check_url(
+            url, {"127.0.0.1": HostRule("127.0.0.1", "internal", True)}, local_setup=False
+        )
+        with pytest.raises(FetchError, match="larger than"):
+            await fetch_token(settings, Secret("s3cret-value"), None)
+    finally:
+        server.close()
+
+
+# -- sign-in settings: header injection ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"type": "fixed", "header": "X-Key\r\nX-Evil"},
+        {"type": "fixed", "prefix": "Bearer\r\n"},
+        {"type": "fixed", "header": "Proxy-Authorization"},
+        {"type": "fixed", "header": "TE"},
+        {"type": "fixed", "header": "Upgrade"},
+        {"type": "fixed", "header": "Expect"},
+        {"type": "fixed", "header": "Keep-Alive"},
+        {"type": "none", "extra_headers": [{"name": "X-A", "value": "a\nb"}]},
+        {
+            "type": "service_token",
+            "token_url": "https://t.example/token",
+            "client_id": "c",
+            "attach": {"header": "Authorization", "prefix": "Bearer \r\n"},
+        },
+        {
+            "type": "service_token",
+            "token_url": "https://t.example/token",
+            "client_id": "c",
+            "send_credentials": "headers",
+            "credential_names": {"id": "Host", "secret": "X-Secret"},
+        },
+        {
+            "type": "service_token",
+            "token_url": "https://t.example/token",
+            "client_id": "c",
+            "credential_names": {"id": "client_id\n", "secret": "client_secret"},
+        },
+    ],
+)
+def test_header_settings_refuse_control_characters_and_connection_headers(settings):
+    from mcpgw.sign_in.types import parse_settings
+
+    with pytest.raises(ValueError):
+        parse_settings(settings)
+
+
+# -- login throttle -----------------------------------------------------------------------
+
+
+def test_login_throttle_slows_one_address_only():
+    from mcpgw.identity import LoginThrottle
+
+    now = [1000.0]
+    t = LoginThrottle(free=3, max_wait_s=300, clock=lambda: now[0])
+    for _ in range(3):
+        t.failed("1.2.3.4")
+    assert t.wait_s("1.2.3.4") == 0  # typos are free
+    t.failed("1.2.3.4")
+    assert t.wait_s("1.2.3.4") == 1
+    now[0] += 1
+    t.failed("1.2.3.4")
+    assert t.wait_s("1.2.3.4") == 2  # the wait doubles
+    assert t.wait_s("5.6.7.8") == 0  # the admin elsewhere is never held up
+    for _ in range(30):
+        t.failed("1.2.3.4")
+    assert t.wait_s("1.2.3.4") == 300  # capped
+    t.succeeded("1.2.3.4")
+    assert t.wait_s("1.2.3.4") == 0
+    t.failed("9.9.9.9")
+    now[0] += 10_000
+    assert t.wait_s("9.9.9.9") == 0  # forgotten after a quiet while
+
+
+def test_login_throttle_memory_is_bounded():
+    from mcpgw.identity import LoginThrottle
+
+    t = LoginThrottle(max_entries=100)
+    for i in range(1000):
+        t.failed(f"10.0.{i // 256}.{i % 256}")
+    assert len(t._failures) <= 100
+
+
+# -- admin API pieces ---------------------------------------------------------------------
+
+
+def test_readiness_ignores_a_stale_snapshot():
+    """ADR section 20: past MCPGW_MAX_STALE, stay up so apps get our clear message."""
+    from types import SimpleNamespace
+
+    from mcpgw.app import readiness
+
+    holder = SimpleNamespace(current=object(), age_s=999.0, is_stale=lambda: True)
+    assert readiness(True, holder) == (
+        True,
+        {"ready": True, "stale": True, "snapshot_age_s": 999.0},
+    )
+    empty = SimpleNamespace(current=None, age_s=float("inf"), is_stale=lambda: True)
+    assert readiness(True, empty)[0] is False
+    assert readiness(False, holder)[0] is False
+
+
+def _request(method: str, origin: str | None):
+    from starlette.requests import Request
+
+    headers = [(b"x-mcpgw-csrf", b"1")]
+    if origin:
+        headers.append((b"origin", origin.encode()))
+    return Request({"type": "http", "method": method, "headers": headers, "path": "/api/x"})
+
+
+@pytest.mark.parametrize(
+    ("ui_url", "origin", "ok"),
+    [
+        ("https://gw.example.com", "https://gw.example.com", True),
+        ("https://gw.example.com", "https://gw.example.com:443", True),
+        ("https://gw.example.com", "http://gw.example.com", False),  # scheme counts
+        ("https://gw.example.com", "https://gw.example.com:8443", False),  # port counts
+        ("https://ui.example.com", "https://gw.example.com", False),  # only the UI's origin
+        ("http://localhost:8080", "http://127.0.0.1:8080", True),  # same laptop, same port
+        ("http://localhost:8080", "http://[::1]:8080", True),
+        ("http://localhost:8080", "http://localhost:8082", False),
+        ("http://localhost:8080", None, True),
+    ],
+)
+def test_origin_must_be_the_ui_origin(ui_url, origin, ok):
+    from fastapi import HTTPException
+
+    from mcpgw.api.deps import check_origin
+
+    if ok:
+        check_origin(_request("POST", origin), ui_url)
+    else:
+        with pytest.raises(HTTPException):
+            check_origin(_request("POST", origin), ui_url)
+
+
+async def test_api_bodies_are_limited():
+    import httpx2
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from mcpgw.app import MAX_API_BODY, Entry
+
+    async def echo(request):
+        return JSONResponse({"size": len(await request.body())})
+
+    app = Entry(Starlette(routes=[Route("/api/x", echo, methods=["POST"])]), hosts=["gw"])
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://gw"
+    ) as client:
+        assert (await client.post("/api/x", content=b"x" * 1000)).json() == {"size": 1000}
+
+        async def chunks():  # no Content-Length: the limit must still hold
+            for _ in range(MAX_API_BODY // 65536 + 2):
+                yield b"x" * 65536
+
+        assert (await client.post("/api/x", content=chunks())).status_code == 413
