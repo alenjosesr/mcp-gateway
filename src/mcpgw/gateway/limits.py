@@ -49,7 +49,11 @@ class Limits:
         now = time.monotonic()
         rate = per_minute / 60.0
         bucket = self._buckets.setdefault(app_id, _Bucket(tokens=float(per_minute)))
-        bucket.tokens = min(float(per_minute), bucket.tokens + (now - bucket.updated) * rate)
+        # A new bucket is made after ``now`` was read, so the time since can be a
+        # hair below zero; without the clamp an app allowed 1 call a minute had
+        # its first call refused.
+        elapsed = max(0.0, now - bucket.updated)
+        bucket.tokens = min(float(per_minute), bucket.tokens + elapsed * rate)
         bucket.updated = now
         if bucket.tokens < 1.0:
             raise LimitReached(max(1.0, (1.0 - bucket.tokens) / rate))
