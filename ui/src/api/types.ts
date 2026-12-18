@@ -119,6 +119,51 @@ export interface AppSummary {
   source: string;
   last_used_at: ISODate | null;
   rules: Rule[];
+  /** How much of a model's context the app's tool list takes (src/mcpgw/budget.py). */
+  budget: BudgetSummary;
+}
+
+export type BudgetLevel = "ok" | "warn" | "high";
+
+export interface BudgetSummary {
+  tools: number;
+  /** An estimate: about 4 characters of JSON per token. */
+  tokens: number;
+  level: BudgetLevel;
+}
+
+/** GET /api/apps/{name}/budget (src/mcpgw/api/apps.py, app_budget). */
+export interface AppBudget {
+  app: string;
+  state: "on" | "off";
+  tool_count: number;
+  tokens: number;
+  level: BudgetLevel;
+  /** What the estimate means, in words. */
+  estimate: string;
+  chars_per_token: number;
+  thresholds: Record<"warn" | "high", { tools: number; tokens: number }>;
+  /** Calls are counted over `days`: 30, or fewer when MCPGW_LOG_DAYS keeps less. */
+  window: { days: number; wanted_days: number; since: ISODate; app_created_at: ISODate };
+  /** False while the app is younger than the window: "not called yet", not "unused". */
+  unused_known: boolean;
+  /** `covers`: every tool the rules give the app on that server, served right now or not. */
+  servers: { server: string; tools: number; tokens: number; covers: string[] }[];
+  rules: Rule[];
+  tools: BudgetTool[];
+}
+
+export interface BudgetTool {
+  /** The name apps see, e.g. tickets_get_ticket. */
+  name: string;
+  server: string;
+  /** The server's own name for it, as rules use it. */
+  tool: string;
+  tokens: number;
+  calls: number;
+  /** To the minute; null when not called in the window. */
+  last_called_at: ISODate | null;
+  unused: boolean;
 }
 
 export interface ConnectSnippets {
@@ -139,7 +184,7 @@ export interface AppKey {
   expires_soon: boolean;
 }
 
-export interface AppDetail extends AppSummary {
+export interface AppDetail extends Omit<AppSummary, "budget"> {
   keys: AppKey[];
   connected: boolean;
   connect: ConnectSnippets;
@@ -225,7 +270,7 @@ export interface Stats {
 }
 
 export interface NeedsYou {
-  kind: "approvals" | "sign_in" | "server" | "left_out" | "key" | string;
+  kind: "approvals" | "sign_in" | "server" | "left_out" | "key" | "budget" | string;
   text: string;
   link: string;
   since?: ISODate;

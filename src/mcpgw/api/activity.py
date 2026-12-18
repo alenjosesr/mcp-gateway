@@ -8,7 +8,7 @@ from typing import Literal
 from fastapi import APIRouter, Query
 from sqlalchemy import func, select, text
 
-from mcpgw import latency
+from mcpgw import budget, latency
 from mcpgw.api.deps import Admin, Session, State
 from mcpgw.db.models import (
     ApiKey,
@@ -264,6 +264,22 @@ async def overview(session: Session, state: State, _: Admin) -> dict:
                     "link": "/settings",
                 }
             )
+        rules = await budget.stored_rules(session)
+        for app_id, app_name in (
+            await session.execute(
+                select(App.id, App.name).where(App.state == "on").order_by(App.name)
+            )
+        ).all():
+            cost = budget.summary(snapshot, budget.app_snap(app_id, app_name, rules[app_id]))
+            if cost["level"] == "high":
+                needs.append(
+                    {
+                        "kind": "budget",
+                        "text": f"{app_name} gets {cost['tools']} tools, about "
+                        f"{round(cost['tokens'], -3):,} tokens of its model's context",
+                        "link": f"/apps/{app_name}",
+                    }
+                )
     soon = datetime.now(UTC) + timedelta(days=14)
     expiring = (
         await session.execute(

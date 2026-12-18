@@ -44,6 +44,11 @@ Claude Code to it.
   (`/mcp/tickets`) as well as one for everything (`/mcp`), and a notice when
   its tools change. Results are capped at 1 MB so one call can't flood a
   model's context.
+- **Context budget per app.** How many tools each app is served and about how
+  many tokens their definitions take in the model's context (an estimate: 4
+  characters of JSON per token), which tools it never calls, and one click to
+  take them out of its rules. Overview flags apps past 50 tools or about 30k
+  tokens, where models start picking the wrong tool.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
 - **Admin UI** with the whole path: add a server, approve its tools, create an
