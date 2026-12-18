@@ -16,8 +16,8 @@ x-gateway-env: &gateway-env
   MCPGW_DATABASE_URL: postgresql://mcpgw:mcpgw@postgres:5432/mcpgw
   MCPGW_PUBLIC_URL: http://localhost:${MCPGW_HTTP_PORT:-8080}
   MCPGW_LOCAL_SETUP: "true"
-  # No load balancer moves traffic away here, and compose kills a container 10 s
-  # after asking it to stop, so a stopping copy doesn't wait (production: 10s).
+  # No load balancer moves traffic away here, so a stopping copy doesn't wait
+  # (production: 10s). Keep it at 10s or less, or raise stop_grace_period below.
   MCPGW_DRAIN: ${MCPGW_DRAIN:-0s}
   MCPGW_ALLOWED_HOSTS: gateway:8080,gateway-2:8080,localhost:${MCPGW_HTTP_PORT_2:-8082},127.0.0.1:${MCPGW_HTTP_PORT_2:-8082}
   MCPGW_SAMPLES: >-
@@ -41,9 +41,10 @@ x-gateway: &gateway
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  # On SIGTERM a copy stops taking new work after MCPGW_DRAIN, then gives running
-  # calls up to 35 s. The default 10 s before a kill would cut those calls off.
-  stop_grace_period: 45s
+  # On SIGTERM a copy keeps taking calls for MCPGW_DRAIN, then gives running calls
+  # up to 35 s and writes the last call log rows. Compose kills it after this
+  # long (its default of 10 s would cut calls off): drain + 35 s + a margin.
+  stop_grace_period: 50s
   volumes: [keys:/var/lib/mcpgw/keys:ro]
   extra_hosts: ["host.containers.internal:host-gateway"]
   depends_on:
