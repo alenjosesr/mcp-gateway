@@ -151,7 +151,7 @@ function ApprovalCard({ a }: { a: Approval }) {
       >
         {changed ? (
           <div className="grid gap-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <Pane title="Approved now">
                 <pre className="whitespace-pre-wrap font-mono text-[12px] text-text">{revealHidden(stableJson(a.previous))}</pre>
               </Pane>
@@ -206,7 +206,7 @@ function ApprovalCard({ a }: { a: Approval }) {
 
 function Section({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[130px_minmax(0,1fr)] gap-3 text-[14px]">
+    <div className="grid grid-cols-1 gap-x-3 gap-y-1 text-[14px] sm:grid-cols-[130px_minmax(0,1fr)] sm:gap-3">
       <span className="text-[13px] text-muted">{label}</span>
       <div className="min-w-0">{children}</div>
     </div>

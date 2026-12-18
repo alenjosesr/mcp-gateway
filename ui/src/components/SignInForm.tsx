@@ -25,7 +25,7 @@ export function TypePicker({ value, onChange, types }: { value: SignInType; onCh
   return (
     <fieldset>
       <legend className="mb-2 text-[13px] font-medium text-ink">How does the gateway sign in to this server?</legend>
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         {types.map((t) => {
           const selected = value === t;
           return (
@@ -184,7 +184,7 @@ function FieldInput({ spec, value, onChange }: { spec: FieldSpec; value: unknown
       return (
         <fieldset className="grid gap-3 rounded-xl border border-rule p-3.5">
           <legend className="px-1 text-[13px] font-medium text-ink">{spec.label}</legend>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {spec.children?.map((c) => (
               <FieldInput
                 key={c.path}

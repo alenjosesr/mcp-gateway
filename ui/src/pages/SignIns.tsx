@@ -113,7 +113,7 @@ function SignInCard({ s, onEdit, onDelete }: { s: SignInRow; onEdit: () => void;
         </div>
       </div>
 
-      <dl className="mt-4 grid grid-cols-3 gap-4 text-[13px]">
+      <dl className="mt-4 grid grid-cols-1 gap-4 text-[13px] sm:grid-cols-2 lg:grid-cols-3">
         {s.type === "service_token" && (
           <>
             <div>

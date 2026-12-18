@@ -82,7 +82,7 @@ function Calls({ live }: { live: boolean }) {
 
   return (
     <>
-      <div className="mb-4 grid grid-cols-[repeat(4,minmax(0,1fr))_auto] items-end gap-3">
+      <div className="mb-4 grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]">
         <FilterSelect label="App" value={filters.app} onChange={(v) => setFilter("app", v)} options={(apps.data ?? []).map((a) => a.name)} />
         <FilterSelect label="Server" value={filters.server} onChange={(v) => setFilter("server", v)} options={(servers.data ?? []).map((s) => s.name)} />
         <div className="grid gap-1">
@@ -108,7 +108,7 @@ function Calls({ live }: { live: boolean }) {
           )
         ) : (
           <div aria-label="Calls" className="text-[13.5px]">
-            <div aria-hidden="true" className="grid grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] gap-3 border-b border-rule px-4 py-2.5 pl-11 text-[12.5px] font-medium text-muted">
+            <div aria-hidden="true" className="hidden grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] gap-3 border-b md:grid border-rule px-4 py-2.5 pl-11 text-[12.5px] font-medium text-muted">
               <span>Time</span>
               <span>App</span>
               <span>Tool</span>
@@ -122,34 +122,36 @@ function Calls({ live }: { live: boolean }) {
                 <li key={c.id} style={{ ["--i" as string]: i }} data-result={resultKind(c.result) ?? undefined} className={cx("px-4 py-1.5 hover:bg-[var(--row-hover)]", ROW_TINT[resultKind(c.result) ?? "ok"])}>
                   <Accordion
                     summary={
-                      <span className="grid grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] items-center gap-3">
+                      <span className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 md:grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] md:gap-3">
                         <span className="tabular-nums text-muted" title={dateTime(c.ts)}>
                           <span className="visually-hidden">Time: </span>
                           {time(c.ts)}
                         </span>
-                        <span className="truncate font-mono text-[12.5px] text-ink">
+                        <span className="col-span-2 row-start-2 truncate font-mono text-[12.5px] text-ink md:col-span-1 md:row-start-auto">
                           <span className="visually-hidden">App: </span>
                           {c.app ?? "–"}
                         </span>
-                        <span className="truncate font-mono text-[12.5px]">
+                        <span className="col-span-2 row-start-3 truncate font-mono text-[12.5px] md:col-span-1 md:row-start-auto">
                           <span className="visually-hidden">Tool: </span>
                           {c.server && <span className="text-muted">{c.server} · </span>}
                           <span className="text-ink">{c.tool ?? "–"}</span>
                         </span>
-                        <span>
+                        <span className="col-start-2 row-start-1 md:col-start-auto md:row-start-auto">
                           <span className="visually-hidden">Result: </span>
                           <ResultBadge result={c.result} />
                         </span>
-                        <span className="text-right tabular-nums text-muted">
+                        <span className="hidden text-right tabular-nums text-muted md:block">
                           {c.duration_ms != null ? `${Math.round(c.duration_ms)} ms` : "–"}
                         </span>
                       </span>
                     }
                     bodyClassName="pl-7 pb-2 pt-2"
                   >
-                    <dl className="grid grid-cols-[120px_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg bg-[var(--row-hover)] p-3 text-[13px]">
+                    <dl className="grid grid-cols-[100px_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg sm:grid-cols-[120px_minmax(0,1fr)] bg-[var(--row-hover)] p-3 text-[13px]">
                       <dt className="text-muted">Detail</dt>
                       <dd className="whitespace-pre-line text-ink">{c.detail || "–"}</dd>
+                      <dt className="text-muted md:hidden">Took</dt>
+                      <dd className="tabular-nums text-ink md:hidden">{c.duration_ms != null ? `${Math.round(c.duration_ms)} ms` : "–"}</dd>
                       <dt className="text-muted">Server</dt>
                       <dd className="font-mono text-[12.5px] text-ink">{c.server ?? "–"}</dd>
                       <dt className="text-muted">Trace ID</dt>
@@ -213,7 +215,7 @@ function Changes({ live }: { live: boolean }) {
               <li key={`${c.ts}|${c.action}|${c.kind}|${c.name}`} style={{ ["--i" as string]: i }} className="px-4 py-1.5 hover:bg-[var(--row-hover)]">
                 <Accordion
                   summary={
-                    <span className="grid grid-cols-[170px_100px_minmax(0,1fr)] items-center gap-3 text-[13.5px]">
+                    <span className="grid grid-cols-1 gap-0.5 text-[13.5px] md:grid-cols-[170px_100px_minmax(0,1fr)] md:items-center md:gap-3">
                       <span className="tabular-nums text-muted">{dateTime(c.ts)}</span>
                       <span className="text-ink">{c.actor}</span>
                       <span className="truncate">

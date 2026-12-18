@@ -355,7 +355,7 @@ function History({ name }: { name: string }) {
       ) : (
         <ol className="grid gap-2 text-[13px]">
           {mine.slice(0, 30).map((c) => (
-            <li key={`${c.ts}|${c.action}|${c.name}`} className="grid grid-cols-[150px_minmax(0,1fr)] gap-3">
+            <li key={`${c.ts}|${c.action}|${c.name}`} className="grid grid-cols-1 gap-x-3 sm:grid-cols-[150px_minmax(0,1fr)]">
               <span className="text-muted">{dateTime(c.ts)}</span>
               <span>
                 <span className="text-ink">{c.actor}</span> <span className="text-muted">{c.action}</span> <code className="font-mono text-ink">{c.name}</code>
@@ -430,7 +430,7 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
     <>
       <Dialog open onClose={requestClose} title={`Edit ${server.name}`} wide>
         <form onSubmit={submit} className="grid gap-4">
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Title">{(p) => <Input {...p} value={v.title} onChange={(e) => setV({ ...v, title: e.target.value })} />}</Field>
             <Field label="Owner">{(p) => <Input {...p} value={v.owner} onChange={(e) => setV({ ...v, owner: e.target.value })} />}</Field>
           </div>
@@ -458,7 +458,7 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
               </div>
             </Notice>
           )}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Time limit per call (seconds)">
               {(p) => <Input {...p} type="number" min={1} max={600} value={v.timeout_s} onChange={(e) => setV({ ...v, timeout_s: Number(e.target.value) })} />}
             </Field>
