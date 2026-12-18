@@ -30,3 +30,6 @@ ui/e2e/screenshots/
 .DS_Store
 .idea/
 .vscode/
+
+# Claude Code agent worktrees
+.claude/worktrees/

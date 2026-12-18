@@ -316,6 +316,8 @@ class CallStats(Base):
     count: Mapped[int] = mapped_column(Integer, default=0)
     total_ms: Mapped[float] = mapped_column(Float, default=0)
     max_ms: Mapped[float] = mapped_column(Float, default=0)
+    # Calls per duration bucket (mcpgw.latency.BOUNDS_MS); NULL in rows from before 0003.
+    buckets: Mapped[list[int] | None] = mapped_column(ARRAY(Integer))
 
 
 class ChangeLog(Base):

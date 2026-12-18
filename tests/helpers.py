@@ -343,6 +343,8 @@ class Stack:
             "MCPGW_COPY_ID": copy,
             "MCPGW_HEALTH_INTERVAL": "2s",
             "MCPGW_RELOAD_INTERVAL": "2s",
+            # Stopping a copy shouldn't wait in every test; test_shutdown sets its own.
+            "MCPGW_DRAIN": "0s",
             **self.extra_env,
         }
 
