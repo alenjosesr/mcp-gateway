@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { ApiError, del, enc, get, patch, post, put } from "../api/client";
 import type { AppDetail, NewKey, Rule } from "../api/types";
+import { ClaudeCodeConnect } from "../components/ClaudeCodeConnect";
 import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
 import { CodeBlock, CopyButton, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
@@ -229,7 +230,7 @@ export function AppDetailPage() {
               <Tabs
                 label="Client"
                 tabs={[
-                  { id: "claude", label: "Claude Code", content: <CodeBlock code={a.connect.claude_code} label="Claude Code command" /> },
+                  { id: "claude", label: "Claude Code", content: <ClaudeCodeConnect connect={a.connect} /> },
                   { id: "cursor", label: "Cursor", content: <CodeBlock code={a.connect.cursor} label="Cursor settings" /> },
                   { id: "vscode", label: "VS Code", content: <CodeBlock code={a.connect.vscode} label="VS Code settings" /> },
                   { id: "python", label: "Python", content: <CodeBlock code={a.connect.python} label="Python code" /> },
@@ -252,7 +253,7 @@ export function AppDetailPage() {
               <Tabs
                 label="Client"
                 tabs={[
-                  { id: "claude", label: "Claude Code", content: <CodeBlock code={newKey.connect.claude_code} label="Claude Code command" /> },
+                  { id: "claude", label: "Claude Code", content: <ClaudeCodeConnect connect={newKey.connect} appKey={newKey.key} /> },
                   { id: "cursor", label: "Cursor", content: <CodeBlock code={newKey.connect.cursor} label="Cursor settings" /> },
                   { id: "vscode", label: "VS Code", content: <CodeBlock code={newKey.connect.vscode} label="VS Code settings" /> },
                   { id: "python", label: "Python", content: <CodeBlock code={newKey.connect.python} label="Python code" /> },

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -60,12 +61,33 @@ class KeyIn(BaseModel):
     name: str = ""
 
 
+#: The environment variable the project ``.mcp.json`` reads the key from.
+KEY_VARIABLE = "MCPGW_KEY"
+
+
 def connect_snippets(public_url: str, key: str) -> dict[str, str]:
-    """Ready-to-copy settings for common MCP clients."""
+    """Ready-to-copy settings for common MCP clients.
+
+    ``claude_code_project`` is a ``.mcp.json`` for a project folder. Such files
+    are usually committed, so it never holds the key: Claude Code fills in
+    ``${MCPGW_KEY}`` from the environment.
+    """
     url = f"{public_url}/mcp"
     return {
         "claude_code": f"claude mcp add --transport http gateway {url} "
         f'--header "Authorization: Bearer {key}"',
+        "claude_code_project": json.dumps(
+            {
+                "mcpServers": {
+                    "gateway": {
+                        "type": "http",
+                        "url": url,
+                        "headers": {"Authorization": f"Bearer ${{{KEY_VARIABLE}}}"},
+                    }
+                }
+            },
+            indent=2,
+        ),
         "cursor": (
             '{\n  "mcpServers": {\n    "gateway": {\n      "url": "' + url + '",\n'
             '      "headers": { "Authorization": "Bearer ' + key + '" }\n    }\n  }\n}'

@@ -120,6 +120,8 @@ export interface AppSummary {
 
 export interface ConnectSnippets {
   claude_code: string;
+  /** A project `.mcp.json` that reads the key from `${MCPGW_KEY}`; never holds the key. */
+  claude_code_project: string;
   cursor: string;
   vscode: string;
   python: string;
