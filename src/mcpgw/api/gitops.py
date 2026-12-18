@@ -26,6 +26,7 @@ from fastapi.responses import JSONResponse
 from mcp.types import Tool
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from mcpgw import approvals, identity
 from mcpgw.api.deps import AdminKey, Principal, Session, State
@@ -93,13 +94,21 @@ async def apply_files(
             prune=prune,
             local_setup=state.settings.local_setup,
         )
+        if dry_run:
+            await session.rollback()
+        else:
+            await session.commit()
     except files.Problems as problems:
         await session.rollback()
         return JSONResponse({"detail": problems.items}, status_code=422)
-    if dry_run:
+    except IntegrityError:
+        # Applies wait for each other, but the UI can take a name or host meanwhile.
         await session.rollback()
-    else:
-        await session.commit()
+        raise HTTPException(
+            409,
+            "Someone changed the same entries at the same time (a name or host was just "
+            "taken). Nothing was changed; run apply again to see the new plan.",
+        ) from None
     return {
         "source": result.source,
         "dry_run": dry_run,

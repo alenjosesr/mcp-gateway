@@ -265,6 +265,8 @@ def cmd_apply(args) -> int:
                 print(f"{where}: {problem.get('msg')}", file=sys.stderr)
             print(f"Nothing was changed: {len(detail)} problem(s).", file=sys.stderr)
             return PROBLEM
+    if response.status_code == 409:  # a change at the same time: running again helps
+        raise CliError(str(_refused(response)), UNREACHABLE)
     if response.status_code != 200:
         raise _refused(response)
     print("\n".join(plan_lines(response.json())))

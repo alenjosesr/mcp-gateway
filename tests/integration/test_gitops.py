@@ -876,3 +876,42 @@ async def test_export_writes_the_approved_state_the_same_way_every_time(gstack, 
     assert "made-in-ui" not in first.read_text()
     run = mcpgw(gstack, key, "export", "--source", "team-b")
     assert run.returncode == 1 and "can export only that source" in run.stderr
+
+
+async def test_applies_of_two_sources_at_once_wait_for_each_other(gstack):
+    # Both add the same public host: without the shared lock, both insert it (a 500),
+    # or the second overwrites the first one's source on it.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    teams = ("team-x", "team-y")
+    keys = {t: admin_key(gstack, t) for t in teams}
+    rounds = 6
+    start = Barrier(len(teams))
+
+    def apply(team: str, n: int) -> httpx2.Response:
+        doc = {
+            "source": team,
+            "servers": [
+                {
+                    "name": f"{team}-{n}",
+                    "url": f"https://shared-{n}.invalid/{team}",
+                    "host_kind": "public",
+                }
+            ],
+        }
+        start.wait(timeout=30)
+        return httpx2.post(
+            gstack.url() + "/api/apply",
+            json=doc,
+            headers={"Authorization": f"Bearer {keys[team]}"},
+            timeout=60,
+        )
+
+    with ThreadPoolExecutor(len(teams)) as pool:
+        for n in range(rounds):
+            results = list(pool.map(apply, teams, [n] * len(teams)))
+            assert [r.status_code for r in results] == [200, 200], [r.text for r in results]
+    allowed = hosts(gstack)
+    for n in range(rounds):
+        assert sorted(allowed[f"shared-{n}.invalid"]["sources"]) == list(teams)

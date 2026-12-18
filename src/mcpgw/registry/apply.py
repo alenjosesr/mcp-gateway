@@ -156,9 +156,10 @@ class Applier:
         self.problems = files.check(doc)
         self._fail_if_problems()
         self.users = files.used_by(doc)
-        # Two applies of one source at once would interleave; they wait instead.
+        # Applies share rows (a host's sources, names unique across sources), so two at
+        # once, of any sources, would lose an update or collide. They are rare: one waits.
         await self.session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"mcpgw-apply:{src}"}
+            text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "mcpgw-apply"}
         )
         s = self.session
         self.servers = {r.name: r for r in (await s.scalars(select(Server))).all()}

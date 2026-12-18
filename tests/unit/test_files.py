@@ -587,3 +587,28 @@ async def test_files_may_add_a_host_only_if_it_is_a_public_https_name(monkeypatc
         await why("tools.example.com", public(), SimpleNamespace(kind="public", allow_http=False))
         is None
     )
+
+
+@pytest.mark.parametrize("where", ["apply", "commit"])
+async def test_a_collision_while_applying_is_a_409_and_nothing_changes(monkeypatch, where):
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+    from sqlalchemy.exc import IntegrityError
+
+    from mcpgw.api import gitops
+
+    collision = IntegrityError("INSERT INTO server", {}, Exception("duplicate key"))
+    result = SimpleNamespace(source="team-a", changes=[], unchanged=0, notes=[], missing=[])
+    apply = AsyncMock(side_effect=collision) if where == "apply" else AsyncMock(return_value=result)
+    monkeypatch.setattr(gitops.applying, "apply", apply)
+    session = SimpleNamespace(rollback=AsyncMock(), commit=AsyncMock())
+    if where == "commit":
+        session.commit.side_effect = collision
+    key = SimpleNamespace(permissions={"apply"})
+    state = SimpleNamespace(vault=None, settings=SimpleNamespace(local_setup=False))
+    with pytest.raises(HTTPException) as error:
+        await gitops.apply_files(key, session, state, {"source": "team-a"})
+    assert error.value.status_code == 409
+    assert "run apply again" in error.value.detail
+    session.rollback.assert_awaited()
