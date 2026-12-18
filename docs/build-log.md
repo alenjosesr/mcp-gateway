@@ -605,9 +605,26 @@ combined change, with no view of ours, came last.
 
 **Rule.** Branches that pass alone can still fail together. Test the merge.
 
+## 32. Test right after Add could fail to get a token (found by CI)
+
+**Symptom.** CI on the shutdown branch failed while setting up a test:
+"Found 127.0.0.1", then "Couldn't get a token: the token URL is not allowed:
+127.0.0.1 is not an allowed host". The same host, one step apart.
+
+**Cause.** Two writers for one list. The health checker reads the allowed
+hosts from the database and puts them in the token keeper. The snapshot
+listener puts the snapshot's hosts there too. A snapshot read that started
+before the server was saved finished after the checker and put back the old
+list. It was on `main` all along; the new test just started a fresh copy at
+the right moment.
+
+**Fix.** The keeper asks the database before refusing a token URL. Only a
+refusal costs a query. New test:
+`test_a_host_allowed_after_the_last_snapshot_is_read_from_the_database`.
+
 ## Where the test suite stands
 
-`uv run pytest tests/unit tests/integration`: 234 tests in about two minutes,
+`uv run pytest tests/unit tests/integration`: 235 tests in about two minutes,
 against a real Postgres 18 container, the three sample servers and two gateway
 copies in separate processes. Each of the seven rules in ADR section 22 has its
 own test (`tests/integration/test_invariants.py`, rule 4 in
@@ -640,6 +657,6 @@ sample's fixed API key header, and every page at 390 and 768 px with the
 drawer). `cd ui && npx vitest run`: 42 component tests (jsdom and Testing
 Library).
 
-Last full run, on the release 1.1 candidate (18 December 2026): 234 passed,
+Last full run, on the release 1.1 candidate (18 December 2026): 235 passed,
 `make e2e` 4 passed, `make ui-e2e` 11 passed, vitest 42 passed, ruff and tsc
 clean.
