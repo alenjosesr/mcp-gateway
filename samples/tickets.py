@@ -176,10 +176,17 @@ if HOOKS:
 
 
 if __name__ == "__main__":
+    # HTTPS for the benchmark (scripts/bench_calls.py --tls): a certificate and key file.
+    tls = (
+        {"ssl_certfile": os.environ["SAMPLE_TLS_CERT"], "ssl_keyfile": os.environ["SAMPLE_TLS_KEY"]}
+        if os.environ.get("SAMPLE_TLS_CERT")
+        else {}
+    )
     mcp.run(
         transport="http",
         host=os.environ.get("HOST", "0.0.0.0"),  # noqa: S104
         port=int(os.environ.get("PORT", "9001")),
         show_banner=False,
         log_level="warning",
+        uvicorn_config=tls,
     )
