@@ -212,6 +212,12 @@ pre,
   mask-image: linear-gradient(to right, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
 }
 
+/* The page heading takes focus after navigation (Layout.tsx) so screen readers start there;
+   it isn't a control, so it draws no focus ring. */
+h1[tabindex="-1"]:focus {
+  outline: none;
+}
+
 .skip-link {
   position: absolute;
   left: 1rem;

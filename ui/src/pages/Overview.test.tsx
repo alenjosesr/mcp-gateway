@@ -56,7 +56,7 @@ it("points a failing notification channel to Settings > Notifications", async ()
   fakeBackend({ "GET /api/overview": { ...OVERVIEW, needs_you: needs }, "GET /api/activity/stats": stats(0) });
   renderPage(<OverviewPage />, { path: "/", url: "/" });
   const item = (await screen.findByText(/Notification channel ops/)).closest("li")!;
-  expect(within(item).getByRole("link", { name: "Open notifications" }).getAttribute("href")).toBe("/settings#notifications");
+  expect(within(item).getByRole("link", { name: "Open settings" }).getAttribute("href")).toBe("/settings#notifications");
   expect(item.textContent).toContain("don't arrive");
   expect(item.querySelector(".dot")?.className).toContain("text-bad");
 });

@@ -20,7 +20,7 @@ const NEED_ACTION: Record<string, { label: string; why: string }> = {
   left_out: { label: "Open settings", why: "This entry from a file source has a mistake, so the gateway runs without it." },
   key: { label: "Add a new key", why: "When the key expires, the app gets 401. Add a second key, switch the app over, then delete the old one." },
   notify: {
-    label: "Open notifications",
+    label: "Open settings",
     why: "Review requests and alerts sent to this channel don't arrive. Check its address in Settings, then send a test.",
   },
   budget: {
