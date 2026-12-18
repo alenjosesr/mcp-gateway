@@ -227,6 +227,10 @@ tokens with the client credentials grant. App keys keep working.
   Entra ID: the group's object ID). Such a rule never matches an app key or a
   token without a person. Entra ID leaves the groups out when a person is in
   more than 200; those people then match no group rule.
+- **Upgrading from 1.1:** finish the rollout before you set up company
+  tokens or groups, and never edit app rules on a 1.1 copy during a rollback.
+  1.1 doesn't know groups and saves a group rule as a rule for everyone
+  ([docs/upgrading.md](docs/upgrading.md)).
 - Tokens made for `/mcp` never work on the admin API.
 
 | Preset | Client ID | A person when |
@@ -274,6 +278,10 @@ way in when the company login is down, with the password from
 
 Nothing made for `/mcp` works on the console or its API (app keys and company
 tokens alike), and the console's session cookie never works on `/mcp`.
+
+Sessions are stored so that 1.1 copies can't read them: during a rolling
+upgrade or a rollback, a 1.1 copy shows the login page instead of taking a
+viewer for the admin ([docs/upgrading.md](docs/upgrading.md)).
 
 **Keycloak example.** In the realm the gateway already uses for
 `MCPGW_OIDC_ISSUER`, create a client for the console:
