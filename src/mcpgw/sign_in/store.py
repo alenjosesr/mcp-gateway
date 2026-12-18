@@ -1,0 +1,197 @@
+"""Saving sign-ins: checking secrets, sealing them with their destinations, and binding servers.
+
+Why this exists: ADR sections 8 and 9.
+
+* Secrets are trimmed and checked on save; a line break at the end of a pasted
+  key is the most common mistake.
+* Secrets are encrypted together with the places they may be sent to. When a
+  token URL changes, the secret must be entered again. When a server address
+  changes, or another server joins, a sent secret must be entered again and a
+  fetched token needs an admin to confirm the new address.
+* Saving a sign-in throws away its current token, so "Test again" never keeps
+  using a token without the scope that was just added.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import delete, select
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mcpgw.crypto import Vault
+from mcpgw.db.models import Server, ServerCopy, SignIn, SignInToken
+from mcpgw.sign_in.types import SECRET_FIELDS, parse_settings
+
+# lock_not_available and query_canceled: the request's lock or statement limit ran out.
+_WAITED_TOO_LONG = {"55P03", "57014"}
+
+
+class SignInProblem(ValueError):
+    """The sign-in can't be saved as given. The message says what to fix."""
+
+
+def readable(error: ValidationError) -> str:
+    """One short line per problem: ``token_url: Field required``."""
+    parts = []
+    for item in error.errors():
+        where = ".".join(str(p) for p in item["loc"][2:]) or "settings"
+        parts.append(f"{where}: {item['msg'].removeprefix('Value error, ')}")
+    return "; ".join(parts)
+
+
+def clean_secrets(kind: str, settings: Any, secrets: dict[str, str] | None) -> dict[str, Any]:
+    """Trim and check secret values. Returns {"values": {...}, "headers": {...}}."""
+    secrets = dict(secrets or {})
+    values: dict[str, str] = {}
+    for field in SECRET_FIELDS[kind]:
+        raw = secrets.pop(field, None)
+        if raw is None or not str(raw).strip():
+            raise SignInProblem(f"The {field.replace('_', ' ')} is required.")
+        value = str(raw).strip()
+        if any(c in value for c in "\r\n"):
+            raise SignInProblem(f"The {field.replace('_', ' ')} contains a line break.")
+        values[field] = value
+    headers: dict[str, str] = {}
+    for header in settings.extra_headers:
+        if header.secret:
+            raw = secrets.pop(f"header:{header.name}", None)
+            if raw is None or not str(raw).strip():
+                raise SignInProblem(f"The value of the secret header {header.name} is required.")
+            if any(c in str(raw) for c in "\r\n"):
+                raise SignInProblem(
+                    f"The value of the secret header {header.name} contains a line break."
+                )
+            headers[header.name] = str(raw).strip()
+    if secrets:
+        raise SignInProblem(f"Unknown secret fields: {', '.join(sorted(secrets))}")
+    return {"values": values, "headers": headers}
+
+
+async def server_urls(session: AsyncSession, names: list[str]) -> dict[str, str]:
+    """The current address of each named server (one copy per server in release 1)."""
+    rows = await session.execute(
+        select(Server.name, ServerCopy.url)
+        .join(ServerCopy, ServerCopy.server_id == Server.id)
+        .where(Server.name.in_(names))
+    )
+    return {name: url for name, url in rows.all()}
+
+
+async def save(
+    session: AsyncSession,
+    vault: Vault,
+    *,
+    row: SignIn | None,
+    name: str,
+    kind: str,
+    settings_in: dict,
+    secrets: dict[str, str] | None,
+    used_by: list[str],
+) -> SignIn:
+    """Create or change a sign-in. ``secrets`` None keeps the stored ones, if allowed."""
+    try:
+        settings = parse_settings({**settings_in, "type": kind})
+    except ValidationError as error:
+        raise SignInProblem(readable(error)) from None
+    old_blob = vault.decrypt_json(row.secret) if row is not None and row.secret else None
+    if row is not None and row.type != kind and secrets is None:
+        raise SignInProblem("Changing the type needs the secrets again.")
+    token_url = str(settings.token_url) if kind == "service_token" else None
+    if secrets is None and old_blob is not None:
+        if kind == "service_token" and old_blob.get("bound", {}).get("token_url") != token_url:
+            raise SignInProblem("The token URL changed. Enter the client secret again.")
+        sealed = {k: old_blob.get(k, {}) for k in ("values", "headers")}
+        bound_servers = dict(old_blob.get("bound", {}).get("servers", {}))
+        wanted = {h.name for h in settings.extra_headers if h.secret}
+        if wanted - set(sealed["headers"]):
+            raise SignInProblem("A new secret header needs its value.")
+    else:
+        sealed = clean_secrets(kind, settings, secrets)
+        bound_servers = await server_urls(session, used_by)
+    # Servers that leave the sign-in lose their binding.
+    bound_servers = {k: v for k, v in bound_servers.items() if k in used_by}
+    blob = {**sealed, "bound": {"token_url": token_url, "servers": bound_servers}}
+    data = settings.model_dump(mode="json", exclude={"type"})
+    if row is None:
+        row = SignIn(name=name, type=kind)
+        session.add(row)
+    row.type, row.settings, row.used_by = kind, data, sorted(set(used_by))
+    row.secret = vault.encrypt_json(blob)
+    row.updated_at = datetime.now(UTC)
+    await session.flush()
+    await drop_token(session, row)
+    return row
+
+
+async def drop_token(session: AsyncSession, row: SignIn) -> None:
+    """Delete the sign-in's token row, so the next call fetches with the new settings.
+
+    A renewal holds that row locked while it waits for the token service (up to
+    10 s), longer than a request may wait. Then the lock wait ends with
+    Postgres's lock or statement timeout, which is said plainly instead of
+    failing with a 500.
+    """
+    try:
+        await session.execute(delete(SignInToken).where(SignInToken.sign_in_id == row.id))
+    except DBAPIError as error:
+        if getattr(error.orig, "sqlstate", None) not in _WAITED_TOO_LONG:
+            raise
+        raise SignInProblem(
+            f"The token of {row.name} is being renewed right now. Save again in a few seconds."
+        ) from None
+
+
+async def bind_server(
+    session: AsyncSession,
+    vault: Vault,
+    row: SignIn,
+    server: str,
+    url: str,
+    secrets: dict[str, str] | None,
+) -> None:
+    """Let ``server`` at ``url`` use this sign-in.
+
+    A fetched token only needs the admin's confirmation (this call). A secret
+    that is sent as it is must be entered again, so a changed address can't
+    quietly receive it.
+    """
+    blob = vault.decrypt_json(row.secret) if row.secret else {"values": {}, "headers": {}}
+    settings = parse_settings({**row.settings, "type": row.type})
+    sends_secret = row.type in ("fixed", "basic") or any(h.secret for h in settings.extra_headers)
+    if sends_secret:
+        if secrets is None:
+            raise SignInProblem(
+                f"The address of {server} is new for the sign-in {row.name}. "
+                "Enter its secret again."
+            )
+        fresh = clean_secrets(row.type, settings, secrets)
+        if fresh != {k: blob.get(k, {}) for k in ("values", "headers")}:
+            raise SignInProblem(
+                "The secret you entered doesn't match the stored one. To "
+                "change it, edit the sign-in."
+            )
+    bound = blob.setdefault("bound", {})
+    bound.setdefault("servers", {})[server] = url
+    if row.type == "service_token":
+        bound["token_url"] = bound.get("token_url") or str(settings.token_url)
+    row.used_by = sorted({*(row.used_by or []), server})
+    row.secret = vault.encrypt_json(blob)
+    row.updated_at = datetime.now(UTC)
+
+
+def unbind_server(vault: Vault, row: SignIn, server: str) -> None:
+    """Stop ``server`` from using this sign-in: drop its name and its bound address.
+
+    Used when a server is deleted or moved to another sign-in, so ``used_by``
+    stays true and an old address can't receive the secret again.
+    """
+    if row.secret:
+        blob = vault.decrypt_json(row.secret)
+        blob.get("bound", {}).get("servers", {}).pop(server, None)
+        row.secret = vault.encrypt_json(blob)
+    row.used_by = sorted(set(row.used_by or []) - {server})
+    row.updated_at = datetime.now(UTC)

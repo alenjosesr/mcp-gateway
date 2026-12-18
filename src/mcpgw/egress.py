@@ -1,0 +1,195 @@
+"""Where the gateway may connect: allowed hosts, address checks, and our HTTP client.
+
+Why this exists: a gateway holds everyone's secrets and can be talked into
+calling an internal address (ADR section 21). So it talks only to allowed hosts.
+A *public* host must resolve to public addresses, checked right before
+connecting. Cloud metadata and link-local addresses are always blocked, except
+this computer's own address in the local setup. HTTPS is required unless an
+admin accepts HTTP for that host. Redirects are never followed.
+
+The address we check is the address we connect to: ``check_url`` remembers the
+addresses it approved (in a context variable, so only the request that checked
+them sees them), and our HTTP clients connect to one of those instead of asking
+DNS again. Otherwise a DNS server could answer with a safe address for the
+check and with an internal one a moment later for the connection.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import ipaddress
+import socket
+import ssl
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import lru_cache
+from types import MappingProxyType
+from urllib.parse import urlsplit
+
+import httpx2
+from fastmcp.server.auth.ssrf import is_ip_allowed
+
+#: Names Podman and Docker give "this computer" inside a container.
+LOCAL_HOST_NAMES = {"host.containers.internal", "host.docker.internal"}
+_METADATA = {
+    ipaddress.ip_address("169.254.169.254"),
+    ipaddress.ip_address("fd00:ec2::254"),
+    ipaddress.ip_address("100.100.100.200"),
+}
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+
+#: Addresses ``check_url`` approved, per host name, for the requests that follow
+#: it in the same task (and the tasks it starts). Never changed in place.
+_PINNED: contextvars.ContextVar[Mapping[str, tuple[str, ...]]] = contextvars.ContextVar(
+    "mcpgw_pinned", default=MappingProxyType({})
+)
+
+
+class EgressDenied(Exception):
+    """The gateway refused to connect. The message says why and how to fix it."""
+
+
+@dataclass(frozen=True)
+class HostRule:
+    """One allowed host, as held in the snapshot."""
+
+    host: str
+    kind: str  # public or internal
+    allow_http: bool
+
+
+def host_of(url: str) -> str:
+    """The lowercase host name of a URL, without port."""
+    return (urlsplit(url).hostname or "").lower()
+
+
+async def _resolve(host: str, port: int) -> list[str]:
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as error:
+        raise EgressDenied(f"can't find the address of {host}: {error.strerror}") from None
+    # Keep the system's order of preference; connections try them in this order.
+    return list(dict.fromkeys(info[4][0] for info in infos))
+
+
+def embedded_ipv4(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> set:
+    """The address itself, plus any IPv4 address hidden inside an IPv6 one.
+
+    Why: ``::ffff:169.254.169.254`` (IPv4-mapped) or ``64:ff9b::a9fe:a9fe``
+    (NAT64) reach the IPv4 address on many networks, but ``is_link_local`` and
+    a plain set lookup don't see it. FastMCP has a fuller version, but it is a
+    private name (``_embedded_ipv4_addresses``), so we keep the common forms here.
+    """
+    found: set = {ip}
+    if isinstance(ip, ipaddress.IPv6Address):
+        low32 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        for v4 in (ip.ipv4_mapped, ip.sixtofour, *(ip.teredo or ())):
+            if v4 is not None:
+                found.add(v4)
+        if ip in _NAT64 or (ip in _IPV4_COMPATIBLE and int(ip) > 1):
+            found.add(low32)
+    return found
+
+
+def _always_blocked(ip) -> bool:
+    return any(a.is_link_local or a in _METADATA for a in embedded_ipv4(ip))
+
+
+async def check_url(url: str, hosts: dict[str, HostRule], *, local_setup: bool) -> None:
+    """Raise ``EgressDenied`` unless the gateway may connect to ``url`` right now."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    rule = hosts.get(host)
+    if rule is None:
+        raise EgressDenied(f"{host} is not an allowed host. An admin can add it under Settings.")
+    if parts.scheme == "http" and not rule.allow_http:
+        raise EgressDenied(f"{host} must use HTTPS, or an admin must accept HTTP for it.")
+    if parts.scheme not in ("http", "https"):
+        raise EgressDenied(f"{parts.scheme}:// addresses are not supported")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    addresses = await _resolve(host, port)
+    for address in addresses:
+        ip = ipaddress.ip_address(address.split("%")[0])
+        own_machine = local_setup and host in LOCAL_HOST_NAMES
+        if _always_blocked(ip) and not own_machine:
+            raise EgressDenied(f"{host} resolves to {ip}, a link-local or cloud metadata address")
+        if rule.kind == "public" and not is_ip_allowed(str(ip)):
+            raise EgressDenied(
+                f"{host} is marked public but resolves to the private address {ip}. "
+                "Mark it internal if that is expected."
+            )
+    _PINNED.set({**_PINNED.get(), host: tuple(addresses)})
+
+
+@lru_cache(maxsize=64)
+def ssl_context(ca_pem: str | None) -> ssl.SSLContext | bool:
+    """System trust, plus the company certificate authority if one is given."""
+    if not ca_pem:
+        return True
+    context = ssl.create_default_context()
+    context.load_verify_locations(cadata=ca_pem)
+    return context
+
+
+class PinnedTransport(httpx2.AsyncHTTPTransport):
+    """Connects to an address ``check_url`` approved, not to a fresh DNS answer.
+
+    The URL's host name is swapped for the approved address just before
+    connecting. The ``Host`` header was already set from the name, and the
+    ``sni_hostname`` extension keeps TLS and the certificate check on the name.
+    This is how FastMCP pins its own fetches (``fastmcp.server.auth.ssrf``).
+    If an address refuses the connection, the next approved one is tried, like
+    a normal connection would. Hosts that weren't checked in this task, and IP
+    addresses, connect as usual.
+    """
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        """Send the request to the first approved address that accepts a connection."""
+        host = request.url.host.lower()
+        pinned = _PINNED.get().get(host)
+        if not pinned:
+            return await super().handle_async_request(request)
+        original = request.url
+        request.extensions = {**request.extensions, "sni_hostname": host}
+        for index, address in enumerate(pinned):
+            request.url = original.copy_with(host=address.split("%")[0])
+            try:
+                return await super().handle_async_request(request)
+            except httpx2.ConnectError:
+                if index == len(pinned) - 1:
+                    raise
+            finally:
+                request.url = original
+        raise AssertionError("unreachable")  # pragma: no cover
+
+
+def http_client(**kwargs) -> httpx2.AsyncClient:
+    """Our HTTP client: pinned addresses, no redirects, no proxy settings from the environment."""
+    verify = kwargs.pop("verify", True)
+    return httpx2.AsyncClient(
+        transport=PinnedTransport(verify=verify, trust_env=False),
+        follow_redirects=False,
+        trust_env=False,
+        **kwargs,
+    )
+
+
+def make_http_client_factory(ca_pem: str | None = None):
+    """An MCP-transport client factory: no redirects, no proxy settings from the environment.
+
+    FastMCP's transport follows redirects within the same origin by itself; we
+    never follow them across origins, so a key header can't reach another site.
+    """
+    verify = ssl_context(ca_pem)
+
+    def factory(headers=None, timeout=None, auth=None, **_ignored) -> httpx2.AsyncClient:
+        return http_client(
+            headers=headers,
+            timeout=timeout or httpx2.Timeout(30.0, read=300.0),
+            auth=auth,
+            verify=verify,
+        )
+
+    return factory
