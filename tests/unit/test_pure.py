@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import types
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -18,7 +19,15 @@ from mcpgw.crypto import (
 )
 from mcpgw.gateway.server import what_apps_see
 from mcpgw.redact import Redactor
-from mcpgw.registry.snapshot import AppSnap, RuleSnap, Snapshot, ToolSnap
+from mcpgw.registry.snapshot import (
+    AppSnap,
+    CopySnap,
+    RuleSnap,
+    ServerSnap,
+    Snapshot,
+    ToolSnap,
+    _tools_for,
+)
 from mcpgw.rules import decide, explain, rule_matches
 from mcpgw.settings import Settings, parse_duration
 
@@ -152,6 +161,40 @@ def test_explain_says_why():
     )
     steps = explain(snap, app.id, "tickets_get_ticket")
     assert steps[-1] == {"ok": False, "text": "The tool is waiting for approval"}
+
+
+def test_explain_names_a_rejected_tool():
+    snap, app = _snapshot(
+        [RuleSnap(SERVER, frozenset({"get_ticket"}), None)], tool_state="rejected"
+    )
+    steps = explain(snap, app.id, "tickets_get_ticket")
+    assert steps[-1]["ok"] is False and "rejected" in steps[-1]["text"]
+
+
+def test_a_tool_with_only_rejected_definitions_is_rejected_not_waiting():
+    """The Tools page said "waiting for review" for a tool nobody was asked to review."""
+    copy = CopySnap(uuid.uuid4(), "http://t/mcp", "up", None, None)
+    server = ServerSnap(SERVER, "tickets", "", "", 30, 10, False, None, (copy,))
+    now = datetime.now(UTC)
+
+    def definition(state):
+        return types.SimpleNamespace(
+            id=uuid.uuid4(),
+            original_name="get_ticket",
+            exposed_name="tickets_get_ticket",
+            state=state,
+            decided_at=now,
+            first_seen_at=now,
+            definition={},
+        )
+
+    rejected = definition("rejected")
+    offered = {rejected.id: {copy.id}}
+    [tool] = _tools_for(server, [rejected], offered)
+    assert tool.state == "rejected" and not tool.ever_approved
+    # Something new is waiting: that one wins, the tool is back in review.
+    [tool] = _tools_for(server, [rejected, definition("pending")], offered)
+    assert tool.state == "needs_review"
 
 
 def test_what_apps_see_matches_checking_every_app_against_every_tool():
