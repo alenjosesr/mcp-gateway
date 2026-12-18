@@ -6,8 +6,10 @@ against a real control process; these pin the rules one by one.
 
 from __future__ import annotations
 
+import os
 import random
 import re
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,15 +87,37 @@ def test_the_example_folder_is_valid_and_its_workflow_runs_the_plan_and_apply():
     assert set(triggers) == {"pull_request", "push"}
     assert workflow["permissions"] == {"contents": "read"}
     assert jobs["plan"]["permissions"] == {"contents": "read"}
-    assert jobs["plan"]["env"]["MCPGW_ADMIN_KEY"] == "${{ secrets.MCPGW_PLAN_KEY }}"
-    assert all("--dry-run" in s["run"] for s in jobs["plan"]["steps"] if "run" in s)
     # The apply key lives in the production environment, used on pushes to main only.
     assert jobs["apply"]["environment"] == "production"
     assert "github.event_name == 'push'" in jobs["apply"]["if"]
     assert "refs/heads/main" in jobs["apply"]["if"]
     assert text.count("secrets.MCPGW_ADMIN_KEY") == 1
-    assert jobs["apply"]["env"]["MCPGW_ADMIN_KEY"] == "${{ secrets.MCPGW_ADMIN_KEY }}"
+    keys = {"plan": "${{ secrets.MCPGW_PLAN_KEY }}", "apply": "${{ secrets.MCPGW_ADMIN_KEY }}"}
+    for name, job in jobs.items():
+        steps = job["steps"]
+        # mcpgw at the pinned commit, from its lockfile: never uvx or a moving git ref.
+        check = steps[0]["run"]
+        mcpgw_checkout = next(s for s in steps if s.get("with", {}).get("path") == ".mcpgw")
+        assert mcpgw_checkout["with"]["repository"] == "alenjosesr/mcp-gateway"
+        assert mcpgw_checkout["with"]["ref"] == "${{ vars.MCPGW_REF }}"
+        assert job["env"]["MCPGW_REF"] == "${{ vars.MCPGW_REF }}"
+        assert steps.index(mcpgw_checkout) > 0  # after the check
+        runs = [s for s in steps if "mcpgw" in s.get("run", "") and s is not steps[0]]
+        assert [s["run"].split(" mcpgw")[0] for s in runs] == [
+            "uv sync --locked --no-dev --project .mcpgw",
+            "uv run --locked --no-dev --project .mcpgw",
+        ]
+        # The key is only in the step that runs mcpgw, not in the install or the job.
+        assert "MCPGW_ADMIN_KEY" not in job["env"]
+        assert [s.get("env", {}).get("MCPGW_ADMIN_KEY") for s in runs] == [None, keys[name]]
+        # The check refuses anything but a full commit.
+        for ref, ok in (("a" * 40, True), ("v1.2.0", False), ("main", False), ("A" * 40, False)):
+            env = {"PATH": os.environ["PATH"], "MCPGW_REF": ref}
+            done = subprocess.run(["bash", "-c", check], env=env, capture_output=True, text=True)
+            assert (done.returncode == 0) is ok, (name, ref, done.stdout)
+    assert "--dry-run" in jobs["plan"]["steps"][-1]["run"]
     assert jobs["apply"]["steps"][-1]["run"].endswith("apply -f gateway/ --prune")
+    assert "uvx" not in text and "git+" not in text
     # Actions are pinned to full commits.
     uses = [s["uses"] for job in jobs.values() for s in job["steps"] if "uses" in s]
     assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)

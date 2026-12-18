@@ -197,8 +197,8 @@ that shows the plan on a pull request and applies it on `main`, with two keys:
   restricted to the `main` branch, optionally with required reviewers, never
   as a repository secret, so no workflow on another branch can read it.
 
-The workflow pins its actions to full commits and never uses
-`pull_request_target`.
+The workflow pins its actions and mcp-gateway itself to full commits, runs
+`mcpgw` from its lockfile, and never uses `pull_request_target`.
 
 
 ```sh
@@ -209,9 +209,11 @@ mcpgw propose tickets --url https://tickets.staging.example.com/mcp   # review t
 mcpgw export -o approved.lock.yaml    # the approved tool definitions, the same text every time
 ```
 
-`mcpgw` comes with the gateway's Python package; in a pipeline,
-`uvx --from git+https://github.com/alenjosesr/mcp-gateway mcpgw ...` runs it
-without installing anything (pin a tag or commit). Exit codes: 0 done, 1 the files or the key are wrong
+`mcpgw` comes with the gateway's Python package. A pipeline holds an admin
+key, so it runs `mcpgw` from a checkout of mcp-gateway at a full commit, with
+`uv run --locked --no-dev --project <checkout> mcpgw ...`: every dependency is
+then the locked version with its hash, never one published since (the example
+workflow checks the commit and does this). Exit codes: 0 done, 1 the files or the key are wrong
 (each problem names the file and line, and nothing is changed), 2 wrong
 command line, 3 the gateway can't be reached, 4 `propose --fail-if-pending`
 while definitions wait for review.
