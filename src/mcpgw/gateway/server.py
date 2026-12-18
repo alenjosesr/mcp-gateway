@@ -18,7 +18,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -200,6 +200,9 @@ def build_mcp(state: GatewayState) -> tuple[FastMCP, SnapshotProvider]:
         middleware=[RefusalLog(state), AppInstructions(state, INSTRUCTIONS)],
         on_duplicate="error",
         # Lists are per app: a shared cache must never give one app another's list.
+        # The cache is the app's own (FastMCP only sends the hint). A client drops
+        # its cached list when told the list changed, which `snapshot_listener`
+        # does on every change an app can see.
         cache_ttl=30,
         cache_scope="private",
         # A question in the middle of a call may come back to any gateway copy.
@@ -210,8 +213,59 @@ def build_mcp(state: GatewayState) -> tuple[FastMCP, SnapshotProvider]:
     return mcp, provider
 
 
+def listen_stream_closer(mcp: FastMCP) -> Callable[[], None]:
+    """A function that ends every open ``subscriptions/listen`` stream cleanly.
+
+    Why: on the 2026-07-28 protocol an app keeps one long POST open to hear that
+    its tool list changed. On shutdown uvicorn waits for every open connection,
+    so without this a copy with one listening app waited the full 35 s for
+    running calls, then cut the stream off. Closing it sends the stream's final
+    answer, so the app knows to listen again elsewhere (ADR section 19).
+
+    FastMCP keeps the low-level server in a private name (``_mcp_server``) and
+    offers no public way to close these streams, so the access stays here, and
+    ``test_listen_streams_can_be_closed`` fails if a FastMCP upgrade moves it.
+    """
+    entry = mcp._mcp_server.get_request_handler("subscriptions/listen")
+    close = getattr(entry.handler, "close", None) if entry else None
+    return close or (lambda: None)
+
+
+def what_apps_see(snapshot: Snapshot) -> frozenset:
+    """Every listed tool each app may use, with the definition it is served from.
+
+    When this changes, connected apps are told to list their tools again. It
+    covers a tool coming or going, a new approved definition, a changed rule,
+    and an app switched off or on. Looking at the tools alone missed the last
+    two, so an app kept its old list until it reconnected.
+    """
+    # A rule only covers tools on its own server, so each app is checked
+    # against the tools of the servers its rules name, not every tool.
+    listed: dict[uuid.UUID, list] = defaultdict(list)
+    for t in snapshot.tools.values():
+        if t.state == "ok":
+            listed[t.server_id].append(t)
+    return frozenset(
+        (app.id, t.exposed_name, t.definition_id)
+        for app in snapshot.apps.values()
+        for server_id in {r.server_id for r in app.rules}
+        for t in listed.get(server_id, ())
+        if rule_matches(app, t)
+    )
+
+
 def snapshot_listener(state: GatewayState, mcp: FastMCP, provider: SnapshotProvider):
     """React to a new snapshot: rebuild tools, drop saved sign-ins' tokens, tell apps."""
+
+    # The last snapshot and what apps saw in it. Reloads come every few
+    # seconds, so only the new snapshot is worked out each time.
+    seen: dict[str, tuple[Snapshot, frozenset]] = {}
+
+    def apps_see(snapshot: Snapshot) -> frozenset:
+        last = seen.get("last")
+        if last is None or last[0] is not snapshot:
+            last = seen["last"] = (snapshot, what_apps_see(snapshot))
+        return last[1]
 
     async def on_change(new: Snapshot, old: Snapshot | None) -> None:
         provider.rebuild(new)
@@ -224,7 +278,8 @@ def snapshot_listener(state: GatewayState, mcp: FastMCP, provider: SnapshotProvi
                 si = server.sign_in
                 if si and old_versions.get(si.id) not in (None, si.version):
                     state.keeper.forget(si.id)
-            if new.tool_signature() != old.tool_signature():
+            before = apps_see(old)  # first: old is the one kept from last time
+            if apps_see(new) != before:
                 await mcp.notify_tools_changed()
 
     return on_change

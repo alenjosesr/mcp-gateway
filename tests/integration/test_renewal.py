@@ -254,3 +254,40 @@ async def test_save_during_a_renewal_says_what_happened(dbs, vault):
                 used_by=[],
             )
     await renewing
+
+
+async def test_a_host_allowed_after_the_last_snapshot_is_read_from_the_database(
+    dbs, vault, monkeypatch
+):
+    """Test right after Add: the token host is in the database, not yet in the snapshot.
+
+    A snapshot read that started before the server was saved can finish after the
+    checker set ``keeper.hosts``, and put back a list without the new host. The
+    keeper asks the database before refusing, so that race never fails a sign-in.
+    """
+    from mcpgw.db.models import AllowedHost
+    from mcpgw.egress import EgressDenied
+    from mcpgw.sign_in import renewal
+
+    async def check_url(url, hosts, *, local_setup):
+        if "tokens.example" not in hosts:
+            raise EgressDenied("tokens.example is not an allowed host.")
+
+    async def fetch_token(settings, secret, resource):
+        now = datetime.now(UTC)
+        return Fetched(Secret("fresh"), now, now + timedelta(minutes=10))
+
+    monkeypatch.setattr(renewal, "check_url", check_url)
+    monkeypatch.setattr(renewal, "fetch_token", fetch_token)
+    db = dbs[0]
+    keeper = TokenKeeper(db, vault, resource=None)
+    snap = await _snap(db, vault, await _new_sign_in(db, vault))
+
+    with pytest.raises(FetchError, match="not an allowed host"):
+        await keeper._fetch(snap)
+
+    async with db.session() as session, session.begin():
+        session.add(AllowedHost(host="tokens.example", kind="public", sources=[]))
+    keeper.hosts = {}  # the stale snapshot
+    fetched = await keeper._fetch(snap)
+    assert fetched.token.reveal() == "fresh"
