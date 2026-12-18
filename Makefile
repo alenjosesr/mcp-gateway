@@ -1,6 +1,7 @@
 # Everyday commands. Run `make help` for the list.
 SHELL := /bin/bash
-COMPOSE ?= podman compose
+CONTAINER ?= podman
+COMPOSE ?= $(CONTAINER) compose
 DEMO_PORT ?= 8080
 E2E_ENV := MCPGW_HTTP_PORT=18080 MCPGW_HTTP_PORT_2=18082 SAMPLE_TOKENS_PORT=19000 \
            SAMPLE_TICKETS_PORT=19001 SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-e2e
@@ -27,8 +28,8 @@ ui:  ## Build the UI into src/mcpgw/ui_dist
 	cd ui && npm run build
 
 image:  ## Build the gateway and samples images
-	podman build -t localhost/mcp-gateway:dev --target runtime .
-	podman build -t localhost/mcp-gateway-samples:dev --target samples .
+	$(CONTAINER) build -t localhost/mcp-gateway:dev --target runtime .
+	$(CONTAINER) build -t localhost/mcp-gateway-samples:dev --target samples .
 
 up:  ## Start the local setup (gateway, Postgres, two sample servers)
 	$(COMPOSE) up -d --build
