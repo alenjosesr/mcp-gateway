@@ -166,11 +166,12 @@ async def _waiting_definitions(session, keys: set[tuple]) -> dict[tuple, dict]:
     best: dict[tuple, ToolDefinition] = {}
     for d in rows:
         key = (d.server_id, d.original_name)
-        if key not in keys:
+        # A rejected or withdrawn definition waits for no one; showing it would
+        # label it pending.
+        if key not in keys or d.state != "pending":
             continue
-        rank = (d.state == "pending", d.decided_at or d.first_seen_at)
         old = best.get(key)
-        if old is None or rank > (old.state == "pending", old.decided_at or old.first_seen_at):
+        if old is None or d.first_seen_at > old.first_seen_at:
             best[key] = d
     return {k: d.definition or {} for k, d in best.items()}
 
