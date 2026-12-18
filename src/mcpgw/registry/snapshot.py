@@ -131,6 +131,9 @@ class Snapshot:
     keys: dict[str, KeySnap] = field(default_factory=dict)
     hosts: dict[str, HostRule] = field(default_factory=dict)
     left_out: tuple[tuple[str, str, str], ...] = ()
+    #: Server name → tool definitions waiting for review, for the metric of that
+    #: name. Read with the rest, so no copy has to ask the database for it.
+    pending_review: dict[str, int] = field(default_factory=dict)
 
 
 def binding_problem(sign_in: SignInSnap, server: str, url: str) -> str | None:
@@ -248,7 +251,10 @@ async def load(conn: AsyncConnection, vault: Vault, code_format: int = m.CODE_FO
 
     servers: dict[str, ServerSnap] = {}
     tools: dict[str, ToolSnap] = {}
+    pending: dict[str, int] = {}
     for s in await rows(m.Server):
+        if waiting := sum(d.state == "pending" for d in defs.get(s.id, ())):
+            pending[s.name] = waiting  # as the Overview counts them: every server
         if s.state != "on":
             continue
         if s.min_format > code_format:
@@ -306,4 +312,4 @@ async def load(conn: AsyncConnection, vault: Vault, code_format: int = m.CODE_FO
     hosts = {h.host: HostRule(h.host, h.kind, h.allow_http) for h in await rows(m.AllowedHost)}
     for kind, name, why in left_out:
         log.warning("Left %s %s out of the snapshot: %s", kind, name, why)
-    return Snapshot(datetime.now(UTC), servers, tools, apps, keys, hosts, tuple(left_out))
+    return Snapshot(datetime.now(UTC), servers, tools, apps, keys, hosts, tuple(left_out), pending)

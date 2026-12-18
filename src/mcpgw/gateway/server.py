@@ -184,7 +184,8 @@ class RefusalLog(Middleware):
                     round((time.perf_counter() - started) * 1000, 2),
                     self.state.copy_id,
                     trace_id(),
-                )
+                ),
+                exposed=tool.exposed_name if tool else None,
             )
             raise
 

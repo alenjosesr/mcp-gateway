@@ -15,11 +15,17 @@ adds the endpoints that platforms probe:
   ready: apps must get the gateway's clear "not available" message, not a
   platform error because the load balancer removed every copy (ADR section 20).
   The body says ``stale``, and the snapshot holder raises an alert.
+
+* ``/metrics`` (Prometheus, ADR section 16) needs no login, on both roles. It
+  holds counts and names an admin created, never a secret or a person, but it
+  shouldn't be public: block it at the proxy or ingress, and let Prometheus
+  scrape the pods directly.
 """
 
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import logging
 import socket
 from contextlib import asynccontextmanager
@@ -27,10 +33,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
+from prometheus_client import CONTENT_TYPE_LATEST
 
-from mcpgw import __version__
+from mcpgw import __version__, telemetry
 from mcpgw.api import activity, approvals, apps, auth, servers, sign_ins, system
 from mcpgw.api.deps import ControlState
 from mcpgw.crypto import Vault
@@ -134,6 +141,19 @@ async def _read_body(receive, limit: int) -> bytes | None:
             return bytes(body)
 
 
+def _is_address(host: str) -> bool:
+    """Whether a ``Host`` header is an IP address (with or without a port), not a name."""
+    if host.startswith("["):
+        name = host[1:].split("]", 1)[0]
+    else:
+        name = host.split(":", 1)[0] if host.count(":") == 1 else host
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
 class Entry:
     """Outermost ASGI layer: checks the ``Host`` header and maps ``/mcp`` to the MCP app.
 
@@ -142,7 +162,9 @@ class Entry:
 
     A strict ``Host`` check stops DNS-rebinding pages from reaching a gateway on
     a laptop (ADR section 21). Platform probes (``/healthz``, ``/readyz``) arrive
-    with a pod IP as host, so they are exempt. Bodies sent to ``/api`` are
+    with a pod IP as host, so they are exempt. Prometheus scrapes ``/metrics``
+    by pod IP too, so there an IP address is also accepted: a rebinding page
+    always sends its own host *name*, never an address. Bodies sent to ``/api`` are
     limited to ``MAX_API_BODY``; Starlette has no such limit of its own, and
     FastMCP limits ``/mcp`` itself.
     """
@@ -157,7 +179,7 @@ class Entry:
             path = scope["path"]
             if path not in ("/healthz", "/readyz"):
                 host = dict(scope["headers"]).get(b"host", b"").decode("latin-1").lower()
-                if host not in self.hosts:
+                if host not in self.hosts and not (path == "/metrics" and _is_address(host)):
                     response = PlainTextResponse("Unknown Host header", status_code=400)
                     await response(scope, receive, send)
                     return
@@ -198,6 +220,7 @@ class Entry:
 def create_app(settings: Settings) -> FastAPI:
     """Build the application for the configured role."""
     setup_logging()
+    telemetry.setup()
     vault = Vault.from_file(settings.encryption_keys_file)
     db = Database.connect(settings)
     copy_id = settings.copy_id or socket.gethostname()
@@ -219,6 +242,7 @@ def create_app(settings: Settings) -> FastAPI:
             max_request_body_size=4 * 1024 * 1024,
         )
     checker = HealthChecker(settings, db, vault, keeper)
+    telemetry.watch(holder, keeper, gateway_state.calllog if gateway_state else None)
     if not settings.runs_gateway:
 
         async def keep_hosts(new, old) -> None:
@@ -264,6 +288,7 @@ def create_app(settings: Settings) -> FastAPI:
                 await holder.stop()
                 if gateway_state:
                     await gateway_state.calllog.stop()
+                telemetry.shutdown()
         await db.close()
 
     # The API description is for building the UI (`npm run gen:api`), so it is
@@ -283,6 +308,7 @@ def create_app(settings: Settings) -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url="/api/openapi.json" if settings.runs_control and local else None,
+        telemetry=telemetry.FASTAPI,
     )
     app.state.host_names = settings.host_names()
 
@@ -306,6 +332,10 @@ def create_app(settings: Settings) -> FastAPI:
     async def readyz() -> JSONResponse:
         ok, body = readiness(ready["ok"], holder)
         return JSONResponse(body, status_code=200 if ok else 503)
+
+    @app.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics() -> Response:
+        return Response(telemetry.scrape(), media_type=CONTENT_TYPE_LATEST)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

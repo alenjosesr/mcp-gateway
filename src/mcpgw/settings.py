@@ -74,6 +74,10 @@ class Settings(BaseSettings):
         description="On SIGTERM: how long to report not ready while still taking calls",
     )
     ui_dir: Path | None = Field(default=None, description="Built UI files, default bundled")
+    trace_link: str | None = Field(
+        default=None,
+        description="Address of a trace in your tracing tool, with {trace_id} in it (ADR 16)",
+    )
     samples: list[dict] = Field(
         default_factory=list,
         description="Local setup only: sample servers the add-server form offers, as JSON",
@@ -92,6 +96,24 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [h.strip() for h in value.split(",") if h.strip()]
         return value
+
+    @field_validator("trace_link")
+    @classmethod
+    def _trace_link(cls, value: str | None) -> str | None:
+        if not value or not value.strip():
+            return None  # compose passes an empty value when it isn't set
+        value = value.strip()
+        if "{trace_id}" not in value:
+            raise ValueError(f"expected an address with {{trace_id}} in it, found {value!r}")
+        if urlsplit(value).scheme not in ("http", "https"):
+            raise ValueError(f"expected an http(s) address, found {value!r}")
+        return value
+
+    def trace_url(self, trace_id: str | None) -> str | None:
+        """The link to a trace in the company's tool, or ``None`` without ``MCPGW_TRACE_LINK``."""
+        if not self.trace_link or not trace_id:
+            return None
+        return self.trace_link.replace("{trace_id}", trace_id)
 
     @field_validator("database_url")
     @classmethod

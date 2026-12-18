@@ -46,6 +46,7 @@ _ERRORS = (
 @router.get("/activity/calls")
 async def calls(
     session: Session,
+    state: State,
     _: Admin,
     app: str | None = None,
     server: str | None = None,
@@ -79,6 +80,8 @@ async def calls(
             "duration_ms": r.duration_ms,
             "gateway_copy": r.gateway_copy,
             "trace_id": r.trace_id,
+            # A link to the trace in the company's tool (MCPGW_TRACE_LINK), if set.
+            "trace_url": state.settings.trace_url(r.trace_id),
         }
         for r in rows
     ]
