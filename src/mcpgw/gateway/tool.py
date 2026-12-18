@@ -316,8 +316,7 @@ class GatewayTool(ProxyTool):
                 state.limits.succeeded(copy.id)
                 if signed.token is not None:
                     state.keeper.worked(server.sign_in.id, signed.token)
-                if size_limit.exceeded:
-                    raise errors.too_large(server.name, size_limit.max_bytes)
+                self._check_answer(server, size_limit)
                 return result, redactor
             except LimitReached as limit:
                 raise errors.limited(limit.retry_after) from None
@@ -327,9 +326,8 @@ class GatewayTool(ProxyTool):
             except errors.Refused:
                 raise
             except Exception as error:
-                if size_limit.exceeded:
-                    # Never retried: the server did the work, only its answer was too big.
-                    raise errors.too_large(server.name, size_limit.max_bytes) from None
+                # Never retried: the server did the work, only its answer was refused.
+                self._check_answer(server, size_limit)
                 kind = classify(error, status)
                 if kind == "never_connected" and not retried_connect:
                     retried_connect = True
@@ -361,6 +359,14 @@ class GatewayTool(ProxyTool):
                     # repeat the arguments (invariant 7).
                     _error_kind(error, status),
                 ) from None
+
+    @staticmethod
+    def _check_answer(server: ServerSnap, size_limit: SizeLimit) -> None:
+        """Raise if the server's answer was cut off: compressed, or over the size limit."""
+        if size_limit.bad_encoding:
+            raise errors.bad_encoding(server.name, size_limit.bad_encoding)
+        if size_limit.exceeded:
+            raise errors.too_large(server.name, size_limit.max_bytes)
 
     @staticmethod
     def _redact(result: ToolResult, redactor: Redactor) -> ToolResult:

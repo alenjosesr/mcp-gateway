@@ -59,7 +59,7 @@ class StatusLog:
 
 
 class TooLarge(httpx2.StreamError):
-    """A server's answer passed the gateway's size limit; reading stopped there.
+    """A server's answer passed the gateway's size limit, or was compressed; reading stopped.
 
     A ``StreamError``, because the MCP SDK turns that into a clean error reply
     for the request instead of failing the whole connection.
@@ -73,18 +73,32 @@ class SizeLimit:
     a JSON answer whole (and FastMCP and our masking copy it again). This
     response hook wraps each answer's byte stream, so reading stops as soon as
     the call's answers together pass the limit, and the rest is never buffered.
-    The SDK hides the reason behind a generic error, so ``exceeded`` tells the
-    gateway what happened (like ``StatusLog`` does for status codes).
+
+    Calls ask for answers without compression. A compressed answer is refused
+    before its body is read: the bytes we count would be the packed ones, and
+    1 MB of gzip can unpack to 1 GB inside httpx, after our count.
+
+    The SDK hides the reason behind a generic error, so ``exceeded`` and
+    ``bad_encoding`` tell the gateway what happened (like ``StatusLog`` does
+    for status codes).
     """
 
     def __init__(self, max_bytes: int) -> None:
         self.max_bytes = max_bytes
         self.read = 0
         self.exceeded = False
+        #: The ``Content-Encoding`` of a refused compressed answer.
+        self.bad_encoding: str | None = None
 
     async def hook(self, response: httpx2.Response) -> None:
-        """Wrap one response's body so every byte read is counted."""
-        response.stream = _CountedStream(response.stream, self)
+        """Wrap one response's body so every byte read is counted, or refuse it if compressed."""
+        values = response.headers.get_list("content-encoding", split_commas=True)
+        encodings = [v.strip().lower() for v in values if v.strip().lower() not in ("", "identity")]
+        if encodings:
+            self.bad_encoding = ", ".join(encodings)
+            response.stream = _RefusedStream(response.stream, self.bad_encoding)
+        else:
+            response.stream = _CountedStream(response.stream, self)
 
     def count(self, size: int) -> None:
         """Add ``size`` bytes; raise ``TooLarge`` once the total passes the limit."""
@@ -105,6 +119,21 @@ class _CountedStream(httpx2.AsyncByteStream):
         async for chunk in self.inner:
             self.limit.count(len(chunk))
             yield chunk
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+
+class _RefusedStream(httpx2.AsyncByteStream):
+    """The body of a compressed answer: reading it fails at once, before any byte is read."""
+
+    def __init__(self, inner, encoding: str) -> None:
+        self.inner = inner
+        self.encoding = encoding
+
+    async def __aiter__(self):
+        raise TooLarge(f"the answer is compressed ({self.encoding}); the gateway refuses that")
+        yield b""  # pragma: no cover - makes this an async generator
 
     async def aclose(self) -> None:
         await self.inner.aclose()
@@ -138,7 +167,7 @@ def _transport(
 
     extra: dict[str, Any] = {}
     if size_limit is not None:
-        # Compressed answers would be counted before unpacking, so ask for none.
+        # Compressed answers are refused (see SizeLimit), so ask for none.
         headers = {**headers, "Accept-Encoding": "identity"}
         # The SDK caps one streamed event at 1 MiB by itself; our limit replaces that.
         extra["max_sse_event_size"] = size_limit.max_bytes

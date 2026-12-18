@@ -38,6 +38,7 @@ _ERRORS = (
     "blocked",
     "stale",
     "too_large",
+    "bad_encoding",
 )
 
 

@@ -74,7 +74,17 @@ def too_large(server: str, limit: int) -> Refused:
     """The server's result passed ``MCPGW_MAX_RESULT_BYTES``. Never retried: the work is done."""
     return Refused(
         "too_large",
-        f"{server}'s result was larger than the gateway allows ({size_text(limit)}). "
+        f"The result from {server} was larger than the gateway allows ({size_text(limit)}). "
         "Ask for less, e.g. a narrower search.",
         f"more than {limit} bytes",
+    )
+
+
+def bad_encoding(server: str, encoding: str) -> Refused:
+    """The server compressed its answer though we asked it not to. Refused unread, never retried."""
+    return Refused(
+        "bad_encoding",
+        f"{server} answered in a form the gateway doesn't accept (compressed). "
+        "An admin must check the server.",
+        f"Content-Encoding: {encoding}",
     )

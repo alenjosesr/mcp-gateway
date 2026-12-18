@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gzip
+
 import httpx2
 import pytest
 from fastmcp.tools.base import ToolResult
@@ -72,9 +74,46 @@ def test_too_large_tells_the_model_to_ask_for_less():
     refused = errors.too_large("tickets", 1024 * 1024)
     assert refused.code == "too_large"
     assert refused.text == (
-        "tickets's result was larger than the gateway allows (1 MB). "
+        "The result from tickets was larger than the gateway allows (1 MB). "
         "Ask for less, e.g. a narrower search."
     )
     assert errors.too_large("docs", 64 * 1024).text.startswith(
-        "docs's result was larger than the gateway allows (64 KB)."
+        "The result from docs was larger than the gateway allows (64 KB)."
     )
+
+
+async def test_a_compressed_answer_is_refused_without_being_unpacked():
+    """1 MB of gzip can unpack to 1 GB after our count, so compressed answers are refused."""
+    bomb = gzip.compress(b"\0" * (64 * 1024 * 1024))  # 64 MB of zeros, about 64 KB packed
+    sent = 0
+
+    async def body():
+        nonlocal sent
+        for i in range(0, len(bomb), 16384):
+            sent += 16384
+            yield bomb[i : i + 16384]
+
+    def handler(request):
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx2.Response(200, headers={"Content-Encoding": "gzip"}, content=body())
+
+    limit = SizeLimit(256 * 1024)
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(handler),
+        headers={"Accept-Encoding": "identity"},
+        event_hooks={"response": [limit.hook]},
+    ) as client:
+        with pytest.raises(TooLarge):
+            await client.get("http://server.example/mcp")
+    assert limit.bad_encoding == "gzip"
+    assert limit.read == 0 and sent == 0  # not one byte read, let alone unpacked
+
+
+def test_bad_encoding_tells_the_model_an_admin_must_look():
+    refused = errors.bad_encoding("tickets", "gzip")
+    assert refused.code == "bad_encoding"
+    assert refused.text == (
+        "tickets answered in a form the gateway doesn't accept (compressed). "
+        "An admin must check the server."
+    )
+    assert refused.detail == "Content-Encoding: gzip"

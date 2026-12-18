@@ -296,6 +296,7 @@ export const RESULTS: Record<string, { tone: Tone; label: string }> = {
   blocked: { tone: "bad", label: "blocked" },
   upstream_error: { tone: "bad", label: "upstream error" },
   too_large: { tone: "warn", label: "result too large" },
+  bad_encoding: { tone: "bad", label: "compressed answer" },
 };
 
 export function ResultBadge({ result }: { result: string }) {
