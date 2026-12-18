@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from mcpgw.api.deps import Admin, ControlState, Session, State
+from mcpgw.api.deps import ControlState, Editor, Session, State, Viewer
 from mcpgw.crypto import Secret
 from mcpgw.db.models import Server, SignIn, SignInToken
 from mcpgw.egress import EgressDenied, check_url
@@ -57,13 +57,13 @@ def _warnings(row: SignIn) -> list[str]:
 
 
 @router.get("/types")
-async def sign_in_types(_: Admin) -> dict:
+async def sign_in_types(_: Viewer) -> dict:
     """The settings form of each type, generated from its settings model."""
     return form_schemas()
 
 
 @router.get("")
-async def list_sign_ins(session: Session, _: Admin) -> list[dict]:
+async def list_sign_ins(session: Session, _: Viewer) -> list[dict]:
     """Every sign-in, without secrets, with its token state."""
     rows = (await session.scalars(select(SignIn).order_by(SignIn.name))).all()
     tokens = {t.sign_in_id: t for t in (await session.scalars(select(SignInToken))).all()}
@@ -125,7 +125,7 @@ async def _test_new_secret(state, kind: str, settings: dict, secrets: dict | Non
 
 
 @router.post("", status_code=201)
-async def add_sign_in(body: SignInIn, session: Session, state: State, user: Admin) -> dict:
+async def add_sign_in(body: SignInIn, session: Session, state: State, user: Editor) -> dict:
     """Create a sign-in."""
     try:
         check_name("Sign-in", body.name)
@@ -145,7 +145,7 @@ async def add_sign_in(body: SignInIn, session: Session, state: State, user: Admi
         raise HTTPException(400, str(problem)) from None
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="create",
         kind="sign_in",
         name=body.name,
@@ -157,7 +157,7 @@ async def add_sign_in(body: SignInIn, session: Session, state: State, user: Admi
 
 @router.patch("/{name}")
 async def change_sign_in(
-    name: str, body: SignInPatch, session: Session, state: State, user: Admin
+    name: str, body: SignInPatch, session: Session, state: State, user: Editor
 ) -> dict:
     """Change settings or secrets. Saving throws away the current token."""
     row = await session.scalar(select(SignIn).where(SignIn.name == name))
@@ -182,7 +182,7 @@ async def change_sign_in(
         raise HTTPException(400, str(problem)) from None
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="update",
         kind="sign_in",
         name=name,
@@ -193,7 +193,7 @@ async def change_sign_in(
 
 
 @router.post("/{name}/test")
-async def test_sign_in(name: str, session: Session, state: State, _: Admin) -> dict:
+async def test_sign_in(name: str, session: Session, state: State, _: Editor) -> dict:
     """Fetch a token now (token sign-ins only), without storing it."""
     row = await session.scalar(select(SignIn).where(SignIn.name == name))
     if row is None:
@@ -218,7 +218,7 @@ async def test_sign_in(name: str, session: Session, state: State, _: Admin) -> d
 
 
 @router.delete("/{name}")
-async def delete_sign_in(name: str, session: Session, user: Admin) -> dict:
+async def delete_sign_in(name: str, session: Session, user: Editor) -> dict:
     """Delete a sign-in that no server uses."""
     row = await session.scalar(select(SignIn).where(SignIn.name == name))
     if row is None:
@@ -227,6 +227,6 @@ async def delete_sign_in(name: str, session: Session, user: Admin) -> dict:
     if users:
         raise HTTPException(409, f"Still used by: {', '.join(users)}.")
     await session.delete(row)
-    await record(session, actor=user, action="delete", kind="sign_in", name=name)
+    await record(session, actor=user.name, action="delete", kind="sign_in", name=name)
     await session.commit()
     return {"ok": True}

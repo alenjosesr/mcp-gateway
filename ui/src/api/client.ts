@@ -7,6 +7,13 @@
  * - a 401 means "log in again"; the app listens for it and shows the login page.
  */
 
+import type { AuthState } from "./types";
+
+/** The auth state after the session ended: nobody, but company login stays as it was. */
+export function loggedOut(old: AuthState | undefined): AuthState {
+  return { setup_needed: old?.setup_needed ?? false, user: null, company_login: old?.company_login ?? null };
+}
+
 export class ApiError extends Error {
   status: number;
   detail: string;

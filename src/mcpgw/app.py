@@ -41,6 +41,7 @@ from prometheus_client import CONTENT_TYPE_LATEST
 from mcpgw import __version__, egress, secret_files, telemetry
 from mcpgw.api import activity, approvals, apps, auth, notifications, servers, sign_ins, system
 from mcpgw.api.deps import ControlState
+from mcpgw.console_login import console_login_from_settings
 from mcpgw.crypto import Vault
 from mcpgw.db.engine import Database
 from mcpgw.db.migrate import check_key, migrate
@@ -384,7 +385,15 @@ def create_app(settings: Settings) -> FastAPI:
     if mcp_app is not None:
         app.mount("/mcp", mcp_app)
     if settings.runs_control:
-        app.state.control = ControlState(settings, db, vault, keeper, holder, checker)
+        app.state.control = ControlState(
+            settings,
+            db,
+            vault,
+            keeper,
+            holder,
+            checker,
+            console=console_login_from_settings(settings, vault),
+        )
         for module in (auth, servers, sign_ins, approvals, apps, activity, system, notifications):
             app.include_router(module.router)
         app.include_router(apps.unknown_router)

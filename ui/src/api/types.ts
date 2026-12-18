@@ -13,6 +13,23 @@ export type StepOut = components["schemas"]["StepOut"];
 export type AppIn = components["schemas"]["AppIn"];
 export type RuleIn = components["schemas"]["RuleIn"];
 export type AuthState = components["schemas"]["AuthState"];
+export type LogoutOut = components["schemas"]["LogoutOut"];
+
+/** Company login for the console and for apps (src/mcpgw/api/system.py, `_company_login`). */
+export interface CompanyLoginStatus {
+  issuer: string | null;
+  preset: string | null;
+  /** /mcp accepts company tokens (MCPGW_OIDC_ISSUER). */
+  apps: boolean;
+  /** People sign in to the console with it (MCPGW_UI_OIDC_CLIENT_ID). */
+  console: boolean;
+  name: string | null;
+  client_id: string | null;
+  admin_groups: string[];
+  viewer_groups: string[];
+  /** Whether the login's discovery document can be read now; null when console login is off. */
+  answers: boolean | null;
+}
 
 export type ISODate = string;
 export type SignInType = "none" | "fixed" | "basic" | "service_token" | "token_file";
@@ -334,7 +351,7 @@ export interface SettingsPage {
     /** How the logs name the person behind a call (MCPGW_LOG_PEOPLE). */
     log_people: "id" | "hash" | "none";
     local_setup: boolean;
-    company_login: boolean;
+    company_login: CompanyLoginStatus;
     /** Only whether they are set: never the metrics token or the proxy address. */
     metrics: boolean;
     trace_link: string | null;

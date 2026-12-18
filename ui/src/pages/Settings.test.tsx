@@ -20,7 +20,17 @@ const SETTINGS: SettingsData = {
     log_days: 7,
     log_people: "id",
     local_setup: false,
-    company_login: false,
+    company_login: {
+      issuer: null,
+      preset: null,
+      apps: false,
+      console: false,
+      name: null,
+      client_id: null,
+      admin_groups: [],
+      viewer_groups: [],
+      answers: null,
+    },
     metrics: true,
     trace_link: "https://grafana.example.com/explore?trace={trace_id}",
     proxy: true,
@@ -254,6 +264,38 @@ describe("this installation", () => {
     expect(row("Logs name people")).toBe("by user ID");
     expect(within(panel).getByText("https://grafana.example.com/explore?trace={trace_id}")).toBeTruthy();
     expect(panel.textContent).not.toMatch(/release 2/);
+  });
+
+  it("shows company login for the console as it is: issuer, client, groups, and whether it answers", async () => {
+    fakeBackend({
+      "GET /api/settings": {
+        ...SETTINGS,
+        runtime: {
+          ...SETTINGS.runtime,
+          company_login: {
+            issuer: "https://sso.example.com/realms/acme",
+            preset: "keycloak",
+            apps: true,
+            console: true,
+            name: "Acme",
+            client_id: "console",
+            admin_groups: ["/console-admins"],
+            viewer_groups: [],
+            answers: false,
+          },
+        },
+      },
+      "GET /api/notifications": () => ({ events: EVENTS, channels: [] }),
+    });
+    renderPage(<SettingsPage />, { path: "/settings", url: "/settings" });
+    const panel = (await screen.findByText("Console sign-in")).closest("dl") as HTMLElement;
+    const row = (label: string) => within(panel).getByText(label).nextElementSibling?.textContent;
+    expect(within(panel).getByText("https://sso.example.com/realms/acme")).toBeTruthy();
+    expect(row("Apps")).toBe("may call /mcp with its tokens");
+    expect(row("Console sign-in")).toBe("on, as consolenot answering");
+    expect(row("Admin groups")).toBe("/console-admins");
+    expect(row("Viewer groups")).toBe("none");
+    expect(panel.textContent).not.toMatch(/not set up/);
   });
 
   it("names the notification channel that added a host", async () => {

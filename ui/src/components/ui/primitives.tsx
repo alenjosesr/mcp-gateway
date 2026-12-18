@@ -13,6 +13,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import { Link, type LinkProps } from "react-router-dom";
+import { useCanEdit, VIEWER_HINT } from "../../lib/role";
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
@@ -42,18 +43,25 @@ export function buttonClass(variant: Variant = "primary", size: Size = "md", ext
   return cx(base, variants[variant], sizes[size], extra);
 }
 
+/**
+ * `edits`: the button changes something, so a viewer can't use it (lib/role.tsx).
+ * It stays visible and focusable, dimmed, with the reason as its tooltip:
+ * `aria-disabled` rather than `disabled`, because a disabled button shows no tooltip.
+ */
 export const Button = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: Size; busy?: boolean }
->(function Button({ variant = "primary", size = "md", busy, className, children, disabled, type, ...rest }, ref) {
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: Size; busy?: boolean; edits?: boolean }
+>(function Button({ variant = "primary", size = "md", busy, className, children, disabled, type, edits, ...rest }, ref) {
+  const locked = useLocked(edits);
   return (
     <button
       ref={ref}
-      type={type ?? "button"}
-      className={buttonClass(variant, size, className)}
+      type={locked ? "button" : (type ?? "button")}
+      className={buttonClass(variant, size, cx(className, locked && "opacity-50 cursor-not-allowed active:translate-y-0"))}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
       {...rest}
+      {...(locked && lockedProps)}
     >
       {busy && <Spinner />}
       {children}
@@ -61,14 +69,30 @@ export const Button = forwardRef<
   );
 });
 
+/** `edits`: the link leads to a form that changes something, so viewers don't see it. */
 export function ButtonLink({
   variant = "primary",
   size = "md",
   className,
+  edits,
   ...rest
-}: LinkProps & { variant?: Variant; size?: Size }) {
+}: LinkProps & { variant?: Variant; size?: Size; edits?: boolean }) {
+  if (useLocked(edits)) return null;
   return <Link className={buttonClass(variant, size, className)} {...rest} />;
 }
+
+/** Whether a control marked `edits` is locked for the signed-in person. */
+function useLocked(edits: boolean | undefined): boolean {
+  const canEdit = useCanEdit();
+  return !!edits && !canEdit;
+}
+
+/** What a locked control gets instead of its own click handler and title. */
+const lockedProps = {
+  "aria-disabled": true,
+  title: VIEWER_HINT,
+  onClick: (e: { preventDefault: () => void }) => e.preventDefault(),
+} as const;
 
 export function Spinner({ className }: { className?: string }) {
   return (
@@ -162,18 +186,21 @@ export function Checkbox({
   );
 }
 
-/** On/off switch: a real button with role="switch". */
+/** On/off switch: a real button with role="switch". `edits`: locked for viewers, like `Button`. */
 export function Switch({
   checked,
   onChange,
   label,
   disabled,
+  edits,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
   disabled?: boolean;
+  edits?: boolean;
 }) {
+  const locked = useLocked(edits);
   return (
     <button
       type="button"
@@ -182,9 +209,11 @@ export function Switch({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
+      {...(locked && lockedProps)}
       className={cx(
         "relative inline-flex h-6 w-11 flex-none items-center rounded-full border transition-colors disabled:opacity-50",
         checked ? "bg-accent border-accent" : "bg-surface-2 border-rule-strong",
+        locked && "opacity-50 cursor-not-allowed",
       )}
     >
       <span

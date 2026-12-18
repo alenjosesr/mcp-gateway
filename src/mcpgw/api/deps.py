@@ -5,22 +5,34 @@ Why this exists: every admin endpoint must check the same three things
 ``/mcp``), a required header on every change, and, if the browser sent one,
 an ``Origin`` that is our own UI. Together with ``SameSite=Strict`` cookies
 this stops another website from using an admin's browser.
+
+Who is asking is a ``Principal`` with a role (ADR section 15, "Who can do
+what"). Endpoints say what they need, never how it was proven:
+
+* ``Viewer`` (``current_viewer``): anyone logged in; for reads that hold no secret.
+* ``Editor`` (``current_editor``): may change things; every POST, PUT, PATCH
+  and DELETE. ``tests/unit/test_routes.py`` fails for a route that forgets it.
+
+A new kind of credential (such as admin keys) only adds a way to resolve a
+``Principal`` in ``current_principal``; no endpoint changes.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mcpgw.console_login import ConsoleLogin
 from mcpgw.crypto import Vault
 from mcpgw.db.engine import Database
+from mcpgw.db.models import UiSession
 from mcpgw.health import HealthChecker
-from mcpgw.identity import LoginThrottle, session_user
+from mcpgw.identity import LoginThrottle, session_row
 from mcpgw.registry.holder import SnapshotHolder
 from mcpgw.settings import Settings
 from mcpgw.sign_in.renewal import TokenKeeper
@@ -42,6 +54,8 @@ class ControlState:
     keeper: TokenKeeper
     holder: SnapshotHolder
     checker: HealthChecker
+    #: Company login for the console; ``None`` when it isn't set up.
+    console: ConsoleLogin | None = None
     login_throttle: LoginThrottle = field(default_factory=LoginThrottle)
 
 
@@ -95,18 +109,75 @@ def check_origin(request: Request, ui_url: str) -> None:
         raise HTTPException(403, "This request came from another website.")
 
 
-async def current_admin(
-    request: Request, session: Annotated[AsyncSession, Depends(db_session)]
-) -> str:
-    """The logged-in admin. Only the session cookie counts; Authorization headers are ignored."""
+Role = Literal["admin", "viewer"]
+
+
+@dataclass(frozen=True)
+class Principal:
+    """Who is using the admin API, and what they may do.
+
+    ``name`` goes into the change log. ``method`` says how they proved it:
+    ``password`` (the local admin) or ``oidc`` (the company login).
+    """
+
+    name: str
+    role: Role
+    method: str
+    display_name: str | None = None
+
+    @property
+    def can_edit(self) -> bool:
+        """Whether this principal may change anything."""
+        return self.role == "admin"
+
+
+async def live_session(request: Request, session: AsyncSession) -> UiSession | None:
+    """The session behind the cookie, unless it ended.
+
+    A company login's session ends when the role settings it was made under
+    change, or when company login for the console is switched off.
+    """
     state = control(request)
-    check_origin(request, state.settings.ui_url)
-    user = await session_user(session, request.cookies.get(SESSION_COOKIE))
-    if user is None:
+    row = await session_row(session, request.cookies.get(SESSION_COOKIE))
+    if row is not None and row.method != "password":
+        if row.roles_digest != (state.console.digest if state.console else None):
+            return None
+    return row
+
+
+async def current_principal(
+    request: Request, session: Annotated[AsyncSession, Depends(db_session)]
+) -> Principal:
+    """Who is logged in. Only the session cookie counts; Authorization headers are ignored."""
+    check_origin(request, control(request).settings.ui_url)
+    row = await live_session(request, session)
+    if row is None:
         raise HTTPException(401, "Please log in.")
-    return user
+    return Principal(
+        name=row.username,
+        role="admin" if row.role == "admin" else "viewer",  # fail closed
+        method=row.method,
+        display_name=row.display_name,
+    )
+
+
+async def current_viewer(
+    principal: Annotated[Principal, Depends(current_principal)],
+) -> Principal:
+    """Anyone logged in, admin or viewer: for reads that hold no secret."""
+    return principal
+
+
+async def current_editor(
+    principal: Annotated[Principal, Depends(current_principal)],
+) -> Principal:
+    """Someone who may change things: every POST, PUT, PATCH and DELETE needs this."""
+    if not principal.can_edit:
+        raise HTTPException(403, "Viewers can't change this. Ask an admin of this gateway.")
+    return principal
 
 
 Session = Annotated[AsyncSession, Depends(db_session)]
-Admin = Annotated[str, Depends(current_admin)]
+Viewer = Annotated[Principal, Depends(current_viewer)]
+Editor = Annotated[Principal, Depends(current_editor)]
 State = Annotated[ControlState, Depends(control)]

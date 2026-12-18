@@ -17,7 +17,7 @@ export function ServersPage() {
       <PageHeader
         title="Servers"
         question="What do we have, does it work, who owns it?"
-        actions={<ButtonLink to="/servers/new">Add a server</ButtonLink>}
+        actions={<ButtonLink to="/servers/new" edits>Add a server</ButtonLink>}
       />
       <ErrorBox error={servers.error} what="Loading the servers" onRetry={() => servers.refetch()} className="mb-4" />
       <Panel className="overflow-hidden">
@@ -27,7 +27,7 @@ export function ServersPage() {
           <Empty
             title="No servers yet"
             text="Add the address of an MCP server and how the gateway signs in to it. You can test it before anyone uses it."
-            action={{ label: "Add a server", to: "/servers/new" }}
+            action={{ label: "Add a server", to: "/servers/new" , edits: true }}
           />
         ) : (
           <Table label="Servers">
