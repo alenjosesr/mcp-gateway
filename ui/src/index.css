@@ -529,6 +529,29 @@ dialog::backdrop {
   background: rgb(4 8 6 / 0.6);
 }
 
+/* The menu drawer on narrow screens: full height, on the left, slides in. */
+dialog.drawer {
+  margin: 0;
+  inset: 0 auto 0 0;
+  width: min(300px, calc(100vw - 3rem));
+  max-width: none;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: 0.75rem 0 0.75rem 0.75rem;
+}
+dialog.drawer[open] {
+  animation: drawer-in 0.32s var(--ease-out) both;
+}
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(-24px);
+  }
+}
+html:has(dialog.drawer[open]) {
+  overflow: hidden;
+}
+
 /* Reduced motion: no drift, no big movement, only opacity changes. */
 @media (prefers-reduced-motion: reduce) {
   .glow span {

@@ -73,7 +73,7 @@ export function SettingsPage() {
         <Panel className="p-6">
           <SectionTitle aside={`${s.hosts.length} hosts`}>Allowed hosts</SectionTitle>
           <p className="mb-4 text-[13px] text-muted">The gateway connects only to these hosts, for servers and token services alike. Removing one stops its servers at once.</p>
-          <form onSubmit={submit} className="mb-5 grid grid-cols-[minmax(0,1fr)_170px_auto] items-end gap-3">
+          <form onSubmit={submit} className="mb-5 grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_170px_auto]">
             <Field label="Host">{(p) => <Input {...p} mono placeholder="tickets.example.com" value={host} onChange={(e) => setHost(e.target.value)} />}</Field>
             <Field label="Where">
               {(p) => (
@@ -86,7 +86,7 @@ export function SettingsPage() {
             <Button type="submit" busy={add.isPending} disabled={!host.trim()}>
               Allow host
             </Button>
-            <Checkbox className="col-span-3" label="Allow plain HTTP" help="Only for a laptop or traffic inside one cluster." checked={http} onChange={(e) => setHttp(e.target.checked)} />
+            <Checkbox className="sm:col-span-3" label="Allow plain HTTP" help="Only for a laptop or traffic inside one cluster." checked={http} onChange={(e) => setHttp(e.target.checked)} />
           </form>
           <ErrorBox error={add.error} what="Allowing the host" className="mb-4" />
           {s.hosts.length === 0 ? (

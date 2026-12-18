@@ -62,7 +62,7 @@ export function OverviewPage() {
         </Panel>
       </section>
 
-      <section aria-label="Numbers" className="mb-6 grid grid-cols-3 gap-4">
+      <section aria-label="Numbers" className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Stat label="Calls" value={stats.data?.calls} />
         <Stat label="Errors" value={stats.data?.error_rate} format={percent} tone={stats.data && stats.data.error_rate > 0.05 ? "bad" : undefined} sub={stats.data ? `${stats.data.errors.toLocaleString()} ${stats.data.errors === 1 ? "call" : "calls"} failed` : undefined} />
         <Stat
@@ -74,7 +74,7 @@ export function OverviewPage() {
         />
       </section>
 
-      <div className="mb-6 grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-4">
+      <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <Panel className="p-5">
           <SectionTitle aside={<CallsLegend />}>Calls</SectionTitle>
           <ErrorBox error={stats.error} what="Loading the numbers" />
@@ -96,7 +96,7 @@ export function OverviewPage() {
         </Panel>
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Panel className="p-5">
           <SectionTitle aside={<Link to="/servers" className="underline-offset-2 hover:underline">All servers</Link>}>Servers</SectionTitle>
           {o ? (
@@ -213,7 +213,7 @@ function Checklist({ o }: { o: Overview }) {
         Get your first app connected
       </h2>
       <p className="mt-1 text-muted">Four steps. Each one is saved as you go.</p>
-      <ol className="mt-5 grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <ol className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {steps.map((s, i) => (
           <li key={s.label} className={cx("relative rounded-xl border p-4", i === next ? "border-accent bg-accent-soft" : "border-rule")}>
             <div className="flex items-center gap-2">

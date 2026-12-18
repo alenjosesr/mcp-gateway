@@ -67,7 +67,9 @@ export function ServersPage() {
                     )}
                   </Td>
                   <Td>
-                    <span className="font-mono text-[12.5px] text-muted [overflow-wrap:anywhere]">{s.url ?? "–"}</span>
+                    <span title={s.url ?? undefined} className="block max-w-[260px] truncate whitespace-nowrap font-mono text-[12.5px] text-muted">
+                      {s.url ?? "–"}
+                    </span>
                   </Td>
                   <Td>{s.sign_in ? <span title={s.sign_in.name}>{TYPE_LABELS[s.sign_in.type]?.label ?? s.sign_in.type}</span> : <span className="text-muted">none</span>}</Td>
                   <Td>

@@ -262,7 +262,7 @@ function Stepper({ step }: { step: number }) {
               >
                 {state === "done" ? "✓" : n}
               </span>
-              <span className={cx("text-[13.5px]", state === "todo" ? "text-muted" : "font-medium text-ink")}>{label}</span>
+              <span className={cx("text-[13.5px]", state === "todo" ? "text-muted" : "font-medium text-ink", state !== "current" && "max-sm:sr-only")}>{label}</span>
               <span className="visually-hidden">{state === "done" ? "(done)" : state === "current" ? "(current step)" : ""}</span>
             </span>
             {n < STEPS.length && (
@@ -358,7 +358,7 @@ function AddressStep({
           onChange={(e) => update({ allow_http: e.target.checked })}
         />
       )}
-      <div className="grid grid-cols-2 items-start gap-4">
+      <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
         <Field label="Name" help="Apps see its tools as name_tool, for example tickets_get_ticket." error={nameError}>
           {(p) => <Input {...p} mono value={form.name} maxLength={40} spellCheck={false} onChange={(e) => update({ name: e.target.value, nameTouched: true })} />}
         </Field>

@@ -51,7 +51,7 @@ export function NewAppPage() {
       <PageHeader title="Create an app" question="An app is anything that calls the gateway. Nothing is allowed unless a rule allows it." />
       <form onSubmit={submit} className="grid max-w-[860px] gap-5">
         <Panel strong className="grid gap-4 p-6">
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Name" error={nameError} help="For example support-assistant.">
               {(p) => <Input {...p} mono autoFocus maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />}
             </Field>
@@ -62,7 +62,7 @@ export function NewAppPage() {
           <Field label="Owner" optional help="Who to ask about this app.">
             {(p) => <Input {...p} value={owner} onChange={(e) => setOwner(e.target.value)} />}
           </Field>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Calls per minute" help="Per gateway copy.">
               {(p) => <Input {...p} type="number" min={1} max={100000} value={limit} onChange={(e) => setLimit(Number(e.target.value))} />}
             </Field>
