@@ -1,12 +1,19 @@
 """A sample documentation MCP server that wants a fixed API key in ``X-Api-Key``.
 
 This is the "fixed key" case from the ADR: the simplest sign-in, sent as it is.
+
+For the tests of client certificates (mTLS): with ``SAMPLE_TLS_CERT`` and
+``SAMPLE_TLS_KEY`` it serves HTTPS, and with ``SAMPLE_TLS_CLIENT_CA`` it also
+refuses every connection without a client certificate from that authority.
+``SAMPLE_ALLOWED_HOSTS`` (comma separated ``host:port``) lets it answer to
+other names than this computer's, such as a public name behind a proxy.
 """
 
 from __future__ import annotations
 
 import os
 import secrets
+import ssl
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -49,10 +56,24 @@ def get_page(name: str) -> str:
 
 
 if __name__ == "__main__":
+    tls = {}
+    if os.environ.get("SAMPLE_TLS_CERT"):
+        tls = {
+            "ssl_certfile": os.environ["SAMPLE_TLS_CERT"],
+            "ssl_keyfile": os.environ["SAMPLE_TLS_KEY"],
+        }
+    if os.environ.get("SAMPLE_TLS_CLIENT_CA"):
+        tls |= {
+            "ssl_ca_certs": os.environ["SAMPLE_TLS_CLIENT_CA"],
+            "ssl_cert_reqs": ssl.CERT_REQUIRED,
+        }
     mcp.run(
         transport="http",
         host=os.environ.get("HOST", "0.0.0.0"),  # noqa: S104
         port=int(os.environ.get("PORT", "9002")),
         show_banner=False,
         log_level="warning",
+        uvicorn_config=tls,
+        allowed_hosts=[h for h in os.environ.get("SAMPLE_ALLOWED_HOSTS", "").split(",") if h]
+        or None,
     )

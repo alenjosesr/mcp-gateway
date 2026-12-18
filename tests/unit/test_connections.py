@@ -11,7 +11,9 @@ import asyncio
 import datetime as dt
 import ipaddress
 import ssl
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -19,6 +21,7 @@ import pytest
 from mcpgw import egress
 from mcpgw.connections import Pools
 from mcpgw.egress import HostRule, check_url
+from mcpgw.tls import TLS
 
 HOST = "pool.invalid"  # not in DNS: a request only works through the pinned address
 HOSTS = {HOST: HostRule(HOST, "internal", True)}
@@ -39,10 +42,14 @@ class KeepAliveServer:
     connections: int = 0
     requests: list[tuple[int, dict[str, str]]] = field(default_factory=list)
     server: asyncio.Server | None = None
+    #: connection number -> the common name of the client certificate it presented
+    peers: dict[int, str] = field(default_factory=dict)
 
     async def handle(self, reader, writer):
         self.connections += 1
         number = self.connections
+        if (tls := writer.get_extra_info("ssl_object")) and (cert := tls.getpeercert()):
+            self.peers[number] = dict(x[0] for x in cert["subject"])["commonName"]
         try:
             while True:
                 line = await reader.readline()
@@ -130,7 +137,8 @@ async def _get(pools: Pools, url: str, ca_pem: str | None = None, **headers) -> 
 
     async def call() -> str:
         await check_url(url, HOSTS, local_setup=False)
-        async with pools.client(url, ca_pem, headers=headers, timeout=5) as client:
+        tls = TLS(ca_pem) if ca_pem else None
+        async with pools.client(url, tls, headers=headers, timeout=5) as client:
             return (await client.get(url)).text
 
     return await asyncio.create_task(call())  # its own task, like each call: own pins
@@ -282,3 +290,44 @@ async def test_forgetting_an_address_makes_the_next_check_ask_dns_again(monkeypa
     egress.forget_address(url)
     await check_url(url, HOSTS, local_setup=False)
     assert len(asked) == 2
+
+
+async def test_two_client_certificates_never_share_a_connection(monkeypatch):
+    """A connection that presented one client certificate is never used with another.
+
+    The server demands a client certificate and remembers which one each
+    connection presented. Calls with certificate A, then B, then A again must
+    arrive as A on A's connection and B on its own.
+    """
+    from tests.certs import Authority
+
+    ca = Authority("pool authority")
+    served = ca.issue(HOST, server_names=[HOST, "127.0.0.1"])
+    a, b = ca.issue("client-a", client=True), ca.issue("client-b", client=True)
+    folder = Path(tempfile.mkdtemp())
+    (folder / "cert.pem").write_text(served.cert)
+    (folder / "key.pem").write_text(served.key)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    tls.load_verify_locations(cadata=ca.pem)
+    tls.verify_mode = ssl.CERT_REQUIRED
+    server = KeepAliveServer("mtls")
+    port = await server.start("127.0.0.1", tls=tls)
+    _dns(monkeypatch, ["127.0.0.1"])
+    pools = Pools()
+    url = f"https://{HOST}:{port}/mcp"
+
+    async def call(client_cert) -> str:
+        await check_url(url, HOSTS, local_setup=False)
+        with_cert = TLS(ca.pem, client_cert.cert, client_cert.key)
+        async with pools.client(url, with_cert, timeout=5) as client:
+            return (await client.get(url)).text
+
+    try:
+        for client_cert in (a, b, a):
+            # Each call holds its lease while the next starts, like overlapping calls.
+            assert await asyncio.create_task(call(client_cert)) == "mtls"
+        seen = [server.peers[number] for number, _ in server.requests]
+        assert seen == ["client-a", "client-b", "client-a"]
+    finally:
+        server.close()

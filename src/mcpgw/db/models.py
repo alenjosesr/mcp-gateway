@@ -36,7 +36,8 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 #: The data format this code writes and understands. Raise it when a release
 #: adds a field that older code would misread (for example groups on rules).
-CODE_FORMAT = 1
+#: 2: sign-ins with a token file, a signed assertion or a client certificate.
+CODE_FORMAT = 2
 
 NAMING = {
     "ix": "ix_%(column_0_label)s",

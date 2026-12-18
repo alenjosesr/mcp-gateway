@@ -182,6 +182,8 @@ checks without starting.
 | `MCPGW_METRICS_TOKEN` | | Bearer token Prometheus must send for `/metrics`, at least 16 characters. Unset, `/metrics` is off (404). `MCPGW_METRICS_TOKEN_FILE` reads it from a file, such as a mounted secret |
 | `MCPGW_TRACE_LINK` | | Address of a trace in your tracing tool, with `{trace_id}` in it. Activity then links each call's trace ID there |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Where traces and metrics go, over OTLP/HTTP (`http://collector:4318`). Nothing is sent without it. `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` and the other standard `OTEL_` variables work as usual |
+| `MCPGW_PROXY` | | Company HTTP(S) proxy, such as `http://proxy.example.com:3128`. Only hosts marked *public* go through it, token services included; internal hosts never do. The gateway refuses public names its own DNS resolves to private, loopback, link-local or metadata addresses, but the proxy resolves them itself, so **the proxy must block cloud metadata (169.254.169.254 and friends) and internal ranges** |
+| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files and client certificate files are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
 | `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
 
 **Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus

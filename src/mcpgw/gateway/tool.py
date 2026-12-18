@@ -46,14 +46,14 @@ from mcpgw.registry.snapshot import CopySnap, ServerSnap, ToolSnap
 from mcpgw.rules import rule_matches
 from mcpgw.sign_in.headers import SignedRequest, sign
 from mcpgw.sign_in.renewal import SignInFailed
-from mcpgw.upstream import SizeLimit, StatusLog, proxy_client
+from mcpgw.upstream import SizeLimit, StatusLog, certificate_refused, proxy_client
 
 if TYPE_CHECKING:
     from mcpgw.gateway.server import GatewayState
 
-#: The copy, headers and watchers of the call in progress; read by ``_get_client``.
+#: The copy, sign-in and watchers of the call in progress; read by ``_get_client``.
 _UPSTREAM: contextvars.ContextVar[
-    tuple[CopySnap, ServerSnap, dict[str, str], StatusLog, SizeLimit]
+    tuple[CopySnap, ServerSnap, SignedRequest, StatusLog, SizeLimit]
 ] = contextvars.ContextVar("mcpgw_upstream")
 #: Request ``_meta`` keys we pass on: progress and tracing only (ADR section 6). The
 #: connection keys stay, because FastMCP reads and then drops them itself.
@@ -189,15 +189,15 @@ class GatewayTool(ProxyTool):
         return listed.model_copy(update={"meta": meta or None, "output_schema": schema})
 
     async def _get_client(self):
-        copy, server, headers, status, size_limit = _UPSTREAM.get()
+        copy, server, signed, status, size_limit = _UPSTREAM.get()
         # FastMCP calls this inside its span for the request to the server.
         telemetry.label_span(server.name, self.exposed)
         return proxy_client(
             copy.url,
-            headers,
+            signed.headers,
             server_name=server.name,
             protocol=copy.protocol,
-            ca_pem=server.sign_in.settings.ca_pem if server.sign_in else None,
+            tls=signed.tls,
             timeout_s=server.timeout_s,
             status=status,
             size_limit=size_limit,
@@ -343,7 +343,7 @@ class GatewayTool(ProxyTool):
                 raise errors.blocked(server.name, str(denied)) from None
             status = StatusLog()
             size_limit = SizeLimit(state.settings.max_result_bytes)
-            _UPSTREAM.set((copy, server, signed.headers, status, size_limit))
+            _UPSTREAM.set((copy, server, signed, status, size_limit))
             try:
                 async with state.limits.slot(copy.id, server.max_in_flight):
                     asked = time.perf_counter()
@@ -365,6 +365,12 @@ class GatewayTool(ProxyTool):
             except errors.Refused:
                 raise
             except Exception as error:
+                if refused := certificate_refused(error):
+                    # The TLS handshake failed: the server did no work. A new
+                    # token can't fix it, so nothing is retried.
+                    raise errors.sign_in_failed(
+                        server.name, f"the server refused the client certificate ({refused})"
+                    ) from None
                 kind = classify(error, status)
                 if kind == "never_connected":
                     forget_address(copy.url)  # the server may have moved: ask DNS again
