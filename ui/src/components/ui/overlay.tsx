@@ -81,7 +81,7 @@ export function Dialog({
       style={wide ? { maxWidth: "min(860px, calc(100vw - 2rem))" } : undefined}
     >
       {open && (
-        <div className="glass glass-strong p-6">
+        <div className="glass glass-overlay p-6">
           <h2 id={titleId} className="text-xl mb-4">
             {title}
           </h2>
@@ -121,7 +121,7 @@ export function Drawer({ open, onClose, label, children }: { open: boolean; onCl
       }}
       onKeyDown={(e) => trapTab(e, ref.current)}
     >
-      {open && <div className="glass glass-strong flex h-full flex-col p-3">{children}</div>}
+      {open && <div className="glass glass-overlay flex h-full flex-col p-3">{children}</div>}
     </dialog>
   );
 }
@@ -188,9 +188,12 @@ export function Accordion({
   headerClassName,
   bodyClassName,
   aside,
+  asideBelow,
   heading,
   region,
 }: {
+  /** On a phone (under 640 px), put `aside` under the summary instead of beside it, lined up with its text. */
+  asideBelow?: boolean;
   /** Wrap the toggle in a heading, so the section shows up in the page outline. */
   heading?: "h2" | "h3";
   /** Mark the panel as a landmark region; only for a few big sections, never list rows. */
@@ -214,7 +217,7 @@ export function Accordion({
   };
   return (
     <div className={className}>
-      <div className={cx("flex items-center gap-3", headerClassName)}>
+      <div className={cx("flex items-center gap-3", asideBelow && "flex-wrap gap-y-1.5", headerClassName)}>
         <HeadingWrap as={heading}>
         <button
           type="button"
@@ -228,7 +231,13 @@ export function Accordion({
           <span className="min-w-0 flex-1">{summary}</span>
         </button>
         </HeadingWrap>
-        {aside}
+        {aside && asideBelow ? (
+          <div data-aside-below className="flex flex-none basis-full pl-[26px] sm:basis-auto sm:pl-0">
+            {aside}
+          </div>
+        ) : (
+          aside
+        )}
       </div>
       <div id={`${id}-panel`} role={region ? "region" : undefined} aria-labelledby={region ? `${id}-button` : undefined} className="acc-panel" data-open={open}>
         <div>
@@ -328,7 +337,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div className="fixed bottom-5 right-5 z-50 grid gap-2 w-[min(380px,calc(100vw-2.5rem))]" aria-live="polite" role="status">
         {toasts.map((t) => (
-          <div key={t.id} className="glass glass-strong toast-in flex items-start gap-3 px-4 py-3 text-[13.5px]">
+          <div key={t.id} className="glass glass-overlay toast-in flex items-start gap-3 px-4 py-3 text-[13.5px]">
             <span className={cx("mt-1.5 dot", t.tone === "ok" ? "text-ok" : "text-bad")} aria-hidden="true" />
             <span className="text-ink whitespace-pre-line">{t.text}</span>
           </div>

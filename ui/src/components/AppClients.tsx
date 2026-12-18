@@ -59,11 +59,11 @@ export function AppClients({ app, clients, issuer, onChange }: { app: string; cl
               <tbody>
                 {clients.map((c) => (
                   <tr key={c.id}>
-                    <Td>
+                    <Td primary>
                       <code className="font-mono text-[12.5px] text-ink">{c.client_id}</code>
                     </Td>
                     <Td className="text-muted">{c.last_seen_at ? ago(c.last_seen_at) : "not yet"}</Td>
-                    <Td className="text-right">
+                    <Td actions className="text-right">
                       <Button variant="danger" size="sm" onClick={() => remove.mutate(c)} edits busy={remove.isPending && remove.variables?.id === c.id} aria-label={`Remove ${c.client_id}`}>
                         Remove
                       </Button>

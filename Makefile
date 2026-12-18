@@ -11,7 +11,7 @@ E2E_ENV := MCPGW_HTTP_PORT=18080 MCPGW_HTTP_PORT_2=18082 SAMPLE_TOKENS_PORT=1900
 UI_E2E_ENV := MCPGW_HTTP_PORT=28080 SAMPLE_TOKENS_PORT=29000 SAMPLE_TICKETS_PORT=29001 \
               SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-ui-e2e
 
-.PHONY: help install lint test ui image up demo down logs admin-link e2e up-e2e down-e2e ui-e2e
+.PHONY: help install lint test ui api-types image up demo down logs admin-link e2e up-e2e down-e2e ui-e2e
 
 help:  ## List the commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -29,6 +29,9 @@ test:  ## Unit and integration tests (real Postgres in Podman, real servers, two
 
 ui:  ## Build the UI into src/mcpgw/ui_dist
 	cd ui && npm run build
+
+api-types:  ## Regenerate ui/src/api/schema.d.ts from the API (CI checks it matches)
+	scripts/check-api-types.sh --write
 
 image:  ## Build the gateway and samples images
 	$(CONTAINER) build -f Containerfile -t $(MCPGW_IMAGE) --target runtime .

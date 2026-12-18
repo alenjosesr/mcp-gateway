@@ -224,7 +224,7 @@ async def test_traces_leave_without_the_caller_error_texts_or_arguments(stack, c
 
     # The server got our trace context, and Activity links to the same trace.
     async def logged():
-        rows = stack.api("GET", "/api/activity/calls", params={"app": "traced"}).json()
+        rows = stack.api("GET", "/api/activity/calls", params={"app": "traced"}).json()["items"]
         return next((r for r in rows if r["tool"] == "seen_meta"), None)
 
     row = await eventually(logged)

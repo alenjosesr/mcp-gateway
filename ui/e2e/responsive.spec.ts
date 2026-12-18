@@ -111,3 +111,99 @@ test("desktop keeps the sidebar and has no menu button", async ({ page }) => {
   const box = (await page.getByRole("complementary", { name: "Main" }).boundingBox())!;
   expect(Math.round(box.width), "sidebar width").toBe(228);
 });
+
+test("tables are cards on a phone, column names beside the values", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await logIn(page);
+  for (const [url, table] of [
+    ["/servers", "Servers"],
+    ["/apps", "Apps"],
+    ["/settings", "Allowed hosts"],
+    ["/servers/tickets", "Tools of tickets"],
+  ]) {
+    await page.goto(url);
+    const t = page.getByRole("table", { name: table });
+    await expect(t).toBeVisible();
+    const look = await t.evaluate((el) => {
+      const row = el.querySelector("tbody tr")!;
+      const [first, second] = [...(row as HTMLTableRowElement).cells];
+      return {
+        head: getComputedStyle(el.querySelector("thead")!).position,
+        row: getComputedStyle(row).display,
+        title: getComputedStyle(first, "::before").content,
+        name: getComputedStyle(second, "::before").content,
+        scrolls: el.parentElement!.scrollWidth > el.parentElement!.clientWidth,
+      };
+    });
+    expect(look, `cards on ${url}`).toMatchObject({ head: "absolute", row: "grid", title: "none", scrolls: false });
+    expect(look.name, `column name on ${url}`).not.toBe("none");
+  }
+  // The same tables stay tables from 768 px.
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto("/servers");
+  const display = await page.getByRole("table", { name: "Servers" }).evaluate((el) => getComputedStyle(el.querySelector("tbody tr")!).display);
+  expect(display).toBe("table-row");
+});
+
+test("Tools fits a tablet without scrolling sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await logIn(page);
+  await page.goto("/tools");
+  const table = page.getByRole("table", { name: "Tools" });
+  await expect(table).toBeVisible();
+  await page.waitForTimeout(400);
+  const extra = await table.evaluate((el) => el.parentElement!.scrollWidth - el.parentElement!.clientWidth);
+  expect(extra).toBeLessThanOrEqual(0);
+});
+
+test("dialogs are solid enough to read over any page, with a blurred scrim", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await logIn(page);
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((t) => localStorage.setItem("mcpgw-theme", t), theme);
+    await page.goto("/settings");
+    await page.getByRole("table", { name: "Allowed hosts" }).getByRole("button", { name: "Remove" }).first().click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const look = await dialog.evaluate((d) => {
+      const surface = d.firstElementChild as HTMLElement;
+      const alpha = (c: string) => {
+        const m = c.match(/rgba?\(([^)]+)\)/) ?? c.match(/color\(srgb ([^)]+)\)/);
+        const parts = m ? m[1].split(/[\s,/]+/).filter(Boolean) : [];
+        return parts.length === 4 ? Number(parts[3]) : 1;
+      };
+      return {
+        alpha: alpha(getComputedStyle(surface).backgroundColor),
+        blur: getComputedStyle(surface).backdropFilter,
+        scrim: getComputedStyle(d, "::backdrop").backdropFilter,
+      };
+    });
+    expect(look.alpha, `dialog surface in ${theme}`).toBeGreaterThanOrEqual(0.95);
+    expect(look.blur, `dialog blur in ${theme}`).toContain("blur");
+    expect(look.scrim, `scrim blur in ${theme}`).toContain("blur");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+  }
+});
+
+test("Needs you on a phone: the button sits under the text", async ({ page }) => {
+  // Layout only: give Overview one item, whatever this stack's state is.
+  await page.route("**/api/overview", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.needs_you = [{ kind: "approvals", text: "1 tool definition waits for review", link: "/approvals" }];
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await logIn(page);
+  const first = page.locator("section[aria-labelledby=needs-you]").getByRole("listitem").first();
+  await expect(first).toBeVisible();
+  const text = (await first.locator("button[aria-expanded]").boundingBox())!;
+  const action = (await first.getByRole("link", { name: "Review" }).boundingBox())!;
+  expect(action.y, "button below the text").toBeGreaterThanOrEqual(text.y + text.height - 1);
+  // Beside it again on a wide screen.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const wide = (await first.getByRole("link", { name: "Review" }).boundingBox())!;
+  const wideText = (await first.locator("button[aria-expanded]").boundingBox())!;
+  expect(wide.y, "button beside the text").toBeLessThan(wideText.y + wideText.height);
+});

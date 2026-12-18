@@ -137,7 +137,7 @@ async def test_app_token_gets_the_rules_without_groups(gw, keycloak):
             await c.call_tool("tickets_delete_ticket", {"number": 99999})
 
     async def logged():
-        rows = gw.stack.api("GET", "/api/activity/calls", params={"app": APP}).json()
+        rows = gw.stack.api("GET", "/api/activity/calls", params={"app": APP}).json()["items"]
         return [r for r in rows if r["tool"] in ("get_ticket", "delete_ticket")]
 
     rows = await eventually(logged)
@@ -167,7 +167,7 @@ async def test_groups_rules_match_only_their_group(gw, keycloak):
     async def logged():
         rows = gw.stack.api(
             "GET", "/api/activity/calls", params={"app": APP, "tool": "delete_ticket"}
-        ).json()
+        ).json()["items"]
         return {r["result"]: r for r in rows if r["person"]}
 
     rows = await eventually(lambda: _both(logged))

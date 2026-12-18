@@ -183,7 +183,7 @@ async def test_host_not_allowed_blocks_calls(stack, key):
         async def logged():  # the call log reaches Postgres in batches, about every second
             rows = stack.api(
                 "GET", "/api/activity/calls", params={"result": "blocked", "server": "docs"}
-            ).json()
+            ).json()["items"]
             return rows and "not an allowed host" in rows[0]["detail"]
 
         await eventually(logged)
