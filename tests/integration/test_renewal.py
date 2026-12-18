@@ -18,7 +18,7 @@ from mcpgw.crypto import Secret, Vault
 from mcpgw.db import engine as engine_module
 from mcpgw.db.engine import Database
 from mcpgw.db.migrate import migrate
-from mcpgw.db.models import SignIn, SignInToken
+from mcpgw.db.models import NotifyChannel, NotifyOutbox, SignIn, SignInToken
 from mcpgw.registry.snapshot import SignInSnap, _sign_in
 from mcpgw.settings import Settings
 from mcpgw.sign_in import store
@@ -145,6 +145,53 @@ async def test_failures_are_stored_so_copies_back_off(dbs, vault):
     row = await _token_row(dbs[0], sign_in_id)
     assert row.failures == 3
     assert row.next_attempt_at > datetime.now(UTC) + REFUSED_RETRY - timedelta(minutes=1)
+
+
+async def test_refused_sign_in_notifies_once_and_its_recovery_too(dbs, vault):
+    """The third refusal queues an alert in the renewal's transaction; a new token, a recovery."""
+    async with dbs[0].session() as session, session.begin():
+        session.add(
+            NotifyChannel(
+                name=f"ops-{uuid.uuid4().hex[:6]}",
+                kind="webhook",
+                url=vault.encrypt(b"https://hooks.example/x"),
+                host="hooks.example",
+                events=["alert"],
+                enabled=True,
+            )
+        )
+    sign_in_id = await _new_sign_in(dbs[0], vault)
+    snap = await _snap(dbs[0], vault, sign_in_id)
+    refusing = _keeper(dbs[0], vault, error=FetchError("unknown client", refused=True))
+
+    async def queued() -> list[tuple[str, str]]:
+        async with dbs[0].session() as session:
+            rows = await session.scalars(
+                select(NotifyOutbox)
+                .where(NotifyOutbox.subject == f"sign-in:{sign_in_id}")
+                .order_by(NotifyOutbox.id)
+            )
+            return [(r.event, r.message["title"]) for r in rows]
+
+    async def allow_retry() -> None:
+        async with dbs[0].session() as session, session.begin():
+            await session.execute(
+                update(SignInToken)
+                .where(SignInToken.sign_in_id == sign_in_id)
+                .values(next_attempt_at=None)
+            )
+
+    for attempt in range(4):
+        with pytest.raises(SignInFailed):
+            await refusing.get(snap)
+        if attempt == 1:
+            assert await queued() == []  # two refusals are not an alert yet
+        await allow_retry()
+    title = f"Sign-in {snap.name} keeps being refused"
+    assert await queued() == [("alert", title)]  # the fourth refusal doesn't repeat it
+
+    await _keeper(dbs[0], vault).get(snap)
+    assert await queued() == [("alert", title), ("resolved", f"Sign-in {snap.name} works again")]
 
 
 async def test_waiting_for_another_copys_renewal_is_not_an_outage(dbs, vault):

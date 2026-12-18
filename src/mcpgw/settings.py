@@ -73,6 +73,17 @@ class Settings(BaseSettings):
         default=timedelta(seconds=10),
         description="On SIGTERM: how long to report not ready while still taking calls",
     )
+    notify_retry: timedelta = Field(
+        default=timedelta(seconds=30),
+        description="Wait before retrying a failed notification; doubles each time, up to 1h",
+    )
+    notify_attempts: int = Field(
+        default=6, ge=1, le=20, description="Attempts per notification before it is marked failed"
+    )
+    notify_repeat: timedelta = Field(
+        default=timedelta(minutes=30),
+        description="The same alert goes to a channel at most once per this long",
+    )
     ui_dir: Path | None = Field(default=None, description="Built UI files, default bundled")
     metrics_token: SecretStr | None = Field(
         default=None,
@@ -100,7 +111,14 @@ class Settings(BaseSettings):
     )
 
     @field_validator(
-        "max_stale", "reload_interval", "health_interval", "tools_interval", "drain", mode="before"
+        "max_stale",
+        "reload_interval",
+        "health_interval",
+        "tools_interval",
+        "drain",
+        "notify_retry",
+        "notify_repeat",
+        mode="before",
     )
     @classmethod
     def _duration(cls, value: object) -> timedelta:
