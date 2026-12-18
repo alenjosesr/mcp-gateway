@@ -466,21 +466,25 @@ Released images are `ghcr.io/alenjosesr/mcp-gateway` and
 tagged `v1.2.3`, `1.2.3`, `1.2` and `latest` (a pre-release such as
 `v1.2.3-rc.1` gets only its own two tags). They come only from this
 repository's [image workflow](.github/workflows/images.yml), started by a
-version tag. Each one is signed with [cosign](https://docs.sigstore.dev/)
-without a key: the signature is tied to that workflow through GitHub's OIDC
-token and logged in the public Rekor log. Check before you run one. You need
-cosign 3 or later.
+version tag on a commit that is on main. Each one is signed with
+[cosign](https://docs.sigstore.dev/) without a key: the signature is tied to
+that workflow and tag through GitHub's OIDC token and logged in the public
+Rekor log. Check before you run one. You need cosign 3 or later.
 
 **The signature.** Works for the tag, the digest, and each architecture:
 
 ```sh
 cosign verify ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
-  --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+.*|heads/main)$' \
+  --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-`refs/heads/main` is there because a maintainer can re-publish an existing tag
-by starting the workflow by hand, and only from main.
+This accepts any release. When you know the version, the exact identity is
+stricter: `--certificate-identity
+https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v0.1.0`.
+Only a version tag publishes, and v* tags are protected (only maintainers can
+create one, none can be moved or deleted; see CONTRIBUTING.md, "Releasing"),
+so an image signed from a branch fails these checks.
 
 **The SBOM** (SPDX JSON, made by [syft](https://github.com/anchore/syft)) is
 attached to each architecture's image, because the two hold different
@@ -492,7 +496,7 @@ digest=$(podman manifest inspect ghcr.io/alenjosesr/mcp-gateway:v0.1.0 |
 # With Docker: docker buildx imagetools inspect --raw ghcr.io/alenjosesr/mcp-gateway:v0.1.0 | jq ...
 
 cosign verify-attestation --type spdxjson \
-  --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+.*|heads/main)$' \
+  --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "ghcr.io/alenjosesr/mcp-gateway@$digest" | jq -r .payload | base64 -d | jq '.predicate.packages | length'
 ```
