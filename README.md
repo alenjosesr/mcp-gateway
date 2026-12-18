@@ -50,7 +50,8 @@ Claude Code to it.
   app, copy the connect command.
 
 Postgres is the only dependency. One image runs as `gateway` (calls), `control`
-(UI, registry, checks) or `all`.
+(UI, registry, checks) or `all`. For Kubernetes and OpenShift, see
+[deploy/README.md](deploy/README.md).
 
 ## See it in one command
 
@@ -209,7 +210,8 @@ src/mcpgw/
 ui/                             the React admin UI (built into the image)
 samples/                        sample token service, MCP servers and demo traffic (local setup and tests only)
 scripts/seed_demo.py            fills a running local setup for `make demo`
-tests/                          unit, integration (Podman), e2e (compose)
+tests/                          unit, integration (Podman), e2e (compose or kind)
+deploy/                         Kustomize for Kubernetes and OpenShift, and a dev overlay for kind
 docs/adr/                       the design
 docs/build-log.md               what broke and how it was fixed
 docs/images/                    logo, social preview, screenshots (ui/scripts/ renders them)

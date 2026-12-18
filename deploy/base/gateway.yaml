@@ -1,0 +1,201 @@
+# The gateway role: serves /mcp to apps (ADR section 4, decision D4).
+# ADR section 19, "Kubernetes details that matter": at least 2 copies, spread
+# over nodes, a disruption budget, scaling on CPU, migrations in an init
+# container, a 60 s grace period, and "alive" never depending on Postgres.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/component: gateway
+spec:
+  # No "replicas": the HorizontalPodAutoscaler below owns the count (at least
+  # 2). A number here would reset it on every apply.
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-gateway
+      app.kubernetes.io/component: gateway
+  strategy:
+    # Start a new pod before stopping an old one, so capacity never drops.
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mcp-gateway
+        app.kubernetes.io/component: gateway
+    spec:
+      # On SIGTERM the copy reports "not ready" but keeps taking calls for
+      # MCPGW_DRAIN (10 s), then gives running calls 35 s and writes its last
+      # call log rows. 10 + 35 + a margin. The default of 30 s would cut calls
+      # off (docs/build-log.md entry 26). No preStop sleep is needed: the
+      # drain is that sleep, and the copy still answers during it.
+      terminationGracePeriodSeconds: 60
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # No runAsUser: the image's user (1001) is used on Kubernetes, and
+      # OpenShift's random user works too (ADR section 19, "The image").
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          # Honor: nodes this pod can't run on (tainted control plane nodes)
+          # don't count, or a third copy could never be placed.
+          nodeTaintsPolicy: Honor
+          # Count only pods of the same version, so a rollout isn't blocked
+          # by the old pods it is about to replace.
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: mcp-gateway
+              app.kubernetes.io/component: gateway
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: mcp-gateway
+              app.kubernetes.io/component: gateway
+      initContainers:
+        # Brings the schema up to date before the copy starts. It waits on a
+        # Postgres advisory lock, so several pods may start together
+        # (src/mcpgw/db/migrate.py). `serve` checks again; that is a no-op.
+        - name: migrate
+          image: mcp-gateway
+          args: [migrate]
+          envFrom:
+            - configMapRef:
+                name: mcp-gateway
+          env:
+            - name: MCPGW_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-gateway-db
+                  key: url
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext: &container-security
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: keys
+              mountPath: /var/lib/mcpgw/keys
+              readOnly: true
+      containers:
+        - name: gateway
+          image: mcp-gateway
+          args: [serve]
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: mcp-gateway
+          env:
+            - name: MCPGW_ROLE
+              value: gateway
+            - name: MCPGW_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-gateway-db
+                  key: url
+          # The port opens only once the copy has loaded its first snapshot.
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          # /healthz never touches Postgres: a database outage must not
+          # restart every copy (ADR sections 19 and 20).
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # /readyz turns false at once on SIGTERM, and stays true with a
+          # stale snapshot, so apps get the gateway's clear message rather
+          # than a platform error (src/mcpgw/app.py).
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # No CPU limit: throttling adds latency to every call. The request
+          # is what the autoscaler measures against.
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          securityContext: *container-security
+          volumeMounts:
+            - name: keys
+              mountPath: /var/lib/mcpgw/keys
+              readOnly: true
+      volumes:
+        - name: keys
+          secret:
+            secretName: mcp-gateway-key
+            # Readable by any user: OpenShift's user is random, and there is
+            # only the app in this container.
+            defaultMode: 0444
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/component: gateway
+spec:
+  selector:
+    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/component: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+spec:
+  # Node drains take one copy at a time.
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-gateway
+      app.kubernetes.io/component: gateway
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gateway
+  # Never fewer than 2: one copy can stop at any time (ADR section 20).
+  # Without metrics-server the count stays at minReplicas.
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    # Each copy that goes away drains for up to 45 s; don't shrink in a hurry.
+    scaleDown:
+      stabilizationWindowSeconds: 300
