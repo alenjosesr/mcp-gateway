@@ -181,7 +181,7 @@ export function RunTool({ app, tool, served }: { app: string; tool: string; serv
             </Button>
           </>
         )}
-        {!run.running && <span className="text-[12.5px] text-muted">Asks you to confirm first. Logged under your name.</span>}
+        {!run.running && <span className="text-[12.5px] text-muted">Calls the tool for real, after you confirm. Logged under your name.</span>}
       </div>
 
       <RunConfirm

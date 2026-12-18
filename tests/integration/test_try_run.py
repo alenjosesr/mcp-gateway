@@ -124,6 +124,9 @@ async def test_the_apps_rate_limit_applies(stack):
     assert first["result"] == "ok"
     assert second["result"] == "limited"
     assert "Too many calls" in second["content"][0]["text"]
+    # The link from Try it finds its own row, not just the newest one.
+    row = await logged(stack, first["call_id"])
+    assert (row["id"], row["result"]) == (first["call_id"], "ok")
 
 
 async def test_the_result_size_cap_applies(stack):

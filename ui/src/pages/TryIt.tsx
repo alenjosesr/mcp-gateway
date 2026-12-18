@@ -42,7 +42,7 @@ export function TryItPage() {
   return (
     <>
       <PageHeader title="Try it" question="Why can or can't this app call this tool? Each step of the decision, without calling anything. If it may, you can then run it as that app." />
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[380px_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[380px_minmax(0,1fr)]">
         <Panel strong className="p-6">
           <form onSubmit={submit} className="grid gap-4">
             <Field label="App">
@@ -95,9 +95,7 @@ export function TryItPage() {
         </Panel>
         {explain.data?.allowed && explain.data.tool && asked && (
           <Panel className="p-6" aria-labelledby="run-title">
-            <SectionTitle id="run-title" aside="Calls the tool for real">
-              Run it as {asked.app}
-            </SectionTitle>
+            <SectionTitle id="run-title">Run it as {asked.app}</SectionTitle>
             <RunTool key={`${asked.app}/${asked.tool}/${explain.submittedAt}`} app={asked.app} tool={asked.tool} served={explain.data.tool} />
           </Panel>
         )}

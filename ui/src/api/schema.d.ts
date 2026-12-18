@@ -509,6 +509,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/apps/{name}/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Client
+         * @description Let this app call ``/mcp`` with company tokens issued to this client ID.
+         *
+         *     A client that was refused before (listed under unknown apps) is taken over.
+         */
+        post: operations["add_client_api_apps__name__clients_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{name}/clients/{client_row}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Client
+         * @description Stop accepting this client ID's company tokens for the app. Takes seconds.
+         */
+        delete: operations["delete_client_api_apps__name__clients__client_row__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/activity/calls": {
         parameters: {
             query?: never;
@@ -519,6 +561,8 @@ export interface paths {
         /**
          * Calls
          * @description The newest calls, with filters. Arguments and results are never stored.
+         *
+         *     ``call`` is one call's ID, for Try it's link to the row of the run it made.
          */
         get: operations["calls_api_activity_calls_get"];
         put?: never;
@@ -743,6 +787,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/try/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Tool
+         * @description Run one tool as the chosen app, after the admin confirmed, and return what it answered.
+         */
+        post: operations["run_tool_api_try_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/unknown-clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Unknown Clients
+         * @description Client IDs whose valid company tokens were refused because no app has them.
+         *
+         *     Only the current company login's, newest first. Gateway copies keep at
+         *     most ``calllog.MAX_UNKNOWN_CLIENTS``.
+         */
+        get: operations["unknown_clients_api_unknown_clients_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -862,6 +949,14 @@ export interface components {
             allow_http: boolean;
         };
         /**
+         * ClientIn
+         * @description A client ID of the company login (``MCPGW_OIDC_ISSUER``) that belongs to this app.
+         */
+        ClientIn: {
+            /** Client Id */
+            client_id: string;
+        };
+        /**
          * Decision
          * @description Approve or reject. ``exposed_name`` renames the tool for apps.
          */
@@ -927,6 +1022,9 @@ export interface components {
         /**
          * RuleIn
          * @description App may use ``tools`` (original names) on ``server``, or ``all-approved``.
+         *
+         *     ``groups``: only for people in one of these groups, by the ID the company
+         *     login sends. Such a rule never matches an app key or a token without a person.
          */
         RuleIn: {
             /** Server */
@@ -936,6 +1034,28 @@ export interface components {
              * @default all-approved
              */
             tools: string[] | "all-approved";
+            /** Groups */
+            groups?: string[] | null;
+        };
+        /**
+         * RunIn
+         * @description What to run: the app, the tool as apps see it, its arguments, and the typed confirmation.
+         */
+        RunIn: {
+            /** App */
+            app: string;
+            /** Tool */
+            tool: string;
+            /** Arguments */
+            arguments?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Confirm
+             * @description The tool's name again, as the confirmation
+             * @default
+             */
+            confirm: string;
         };
         /**
          * ServerIn
@@ -2138,6 +2258,77 @@ export interface operations {
             };
         };
     };
+    add_client_api_apps__name__clients_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_client_api_apps__name__clients__client_row__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                client_row: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     calls_api_activity_calls_get: {
         parameters: {
             query?: {
@@ -2145,6 +2336,7 @@ export interface operations {
                 server?: string | null;
                 tool?: string | null;
                 result?: string | null;
+                call?: string | null;
                 before?: string | null;
                 limit?: number;
             };
@@ -2543,6 +2735,63 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_tool_api_try_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unknown_clients_api_unknown_clients_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
                 };
             };
         };
