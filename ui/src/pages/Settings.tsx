@@ -114,7 +114,7 @@ export function SettingsPage() {
                     <Td>{h.allow_http ? <Badge tone="warn">plain HTTP allowed</Badge> : <span className="text-muted">HTTPS only</span>}</Td>
                     <Td className="text-muted">{h.sources.join(", ")}</Td>
                     <Td className="text-right">
-                      <Button variant="ghost" size="sm" onClick={() => setRemoving(h.host)}>
+                      <Button variant="danger" size="sm" onClick={() => setRemoving(h.host)}>
                         Remove
                       </Button>
                     </Td>

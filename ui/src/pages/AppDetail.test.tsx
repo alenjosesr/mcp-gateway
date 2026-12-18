@@ -105,3 +105,10 @@ describe("unsaved changes", () => {
     await screen.findByRole("heading", { name: "Elsewhere" });
   });
 });
+
+it("draws the key's Delete button in the same danger style as the app's", async () => {
+  open();
+  const buttons = await screen.findAllByRole("button", { name: "Delete" });
+  expect(buttons).toHaveLength(2); // the app, and its one key
+  for (const b of buttons) expect(b.className).toContain("border-bad");
+});

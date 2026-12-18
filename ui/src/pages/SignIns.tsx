@@ -107,7 +107,7 @@ function SignInCard({ s, onEdit, onDelete }: { s: SignInRow; onEdit: () => void;
               Edit
             </Button>
           )}
-          <Button variant="ghost" size="sm" onClick={onDelete}>
+          <Button variant="danger" size="sm" onClick={onDelete}>
             Delete
           </Button>
         </div>

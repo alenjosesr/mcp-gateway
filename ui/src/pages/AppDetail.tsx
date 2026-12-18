@@ -212,7 +212,7 @@ export function AppDetailPage() {
                       </Td>
                       <Td className="text-muted">{ago(k.last_used_at)}</Td>
                       <Td className="text-right">
-                        <Button variant="ghost" size="sm" onClick={() => setDeletingKey(k.id)}>
+                        <Button variant="danger" size="sm" onClick={() => setDeletingKey(k.id)}>
                           Delete
                         </Button>
                       </Td>
