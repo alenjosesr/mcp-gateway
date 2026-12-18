@@ -7,7 +7,7 @@ import { AppDetailPage } from "./AppDetail";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const connect = { claude_code: "claude mcp add", cursor: "{}", vscode: "{}", python: "print()" };
+const connect = { claude_code: "claude mcp add", claude_code_project: "{}", cursor: "{}", vscode: "{}", python: "print()" };
 const APP: AppDetail = {
   name: "support-assistant",
   title: "Support assistant",
@@ -20,13 +20,14 @@ const APP: AppDetail = {
   keys: [{ id: "k1", name: "first key", prefix: "mgw_abc", expires_at: "2027-03-01T00:00:00Z", last_used_at: null, expires_soon: false }],
   connected: false,
   connect,
+  connect_servers: {},
 };
 
 function open() {
   const backend = fakeBackend({
     "GET /api/apps/support-assistant": APP,
     "GET /api/servers": [],
-    "POST /api/apps/support-assistant/keys": () => ({ key: "mgw_new_secret_key", key_prefix: "mgw_new", expires_at: "2027-06-01T00:00:00Z", connect }),
+    "POST /api/apps/support-assistant/keys": () => ({ key: "mgw_new_secret_key", key_prefix: "mgw_new", expires_at: "2027-06-01T00:00:00Z", connect, connect_servers: {} }),
   });
   const page = renderPage(<AppDetailPage />, { path: "/apps/:name", url: "/apps/support-assistant" });
   return { backend, ...page };

@@ -319,6 +319,8 @@ export const RESULTS: Record<string, { kind: ResultKind; label: string }> = {
   timeout: { kind: "error", label: "timeout" },
   blocked: { kind: "error", label: "blocked" },
   upstream_error: { kind: "error", label: "upstream error" },
+  too_large: { kind: "error", label: "result too large" },
+  bad_encoding: { kind: "error", label: "compressed answer" },
 };
 
 export function resultKind(result: string): ResultKind | null {

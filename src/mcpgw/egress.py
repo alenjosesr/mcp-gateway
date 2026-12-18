@@ -12,6 +12,12 @@ addresses it approved (in a context variable, so only the request that checked
 them sees them), and our HTTP clients connect to one of those instead of asking
 DNS again. Otherwise a DNS server could answer with a safe address for the
 check and with an internal one a moment later for the connection.
+
+Approved DNS answers are kept for ``DNS_CACHE_S``, so busy servers don't
+cost a lookup on every call. Every check still applies the current rules to
+the answer it uses, an answer that fails is dropped, and the request connects
+to exactly the addresses that check approved. Tool calls reuse connections
+through ``mcpgw.connections``, whose pools are bound to those addresses.
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ import contextvars
 import ipaddress
 import socket
 import ssl
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
@@ -45,6 +52,13 @@ _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
 _PINNED: contextvars.ContextVar[Mapping[str, tuple[str, ...]]] = contextvars.ContextVar(
     "mcpgw_pinned", default=MappingProxyType({})
 )
+
+
+#: How long an approved DNS answer is reused. Short, so a server that moves is
+#: followed soon; long enough that busy servers don't ask DNS on every call.
+DNS_CACHE_S = 30.0
+#: (host, port) -> (expires, addresses). Only answers ``check_url`` approved.
+_DNS: dict[tuple[str, int], tuple[float, tuple[str, ...]]] = {}
 
 
 class EgressDenied(Exception):
@@ -109,7 +123,21 @@ async def check_url(url: str, hosts: dict[str, HostRule], *, local_setup: bool) 
     if parts.scheme not in ("http", "https"):
         raise EgressDenied(f"{parts.scheme}:// addresses are not supported")
     port = parts.port or (443 if parts.scheme == "https" else 80)
-    addresses = await _resolve(host, port)
+    cached = _DNS.get((host, port))
+    hit = cached is not None and cached[0] > time.monotonic()
+    addresses = list(cached[1]) if hit else await _resolve(host, port)
+    try:
+        _approve(host, rule, addresses, local_setup)
+    except EgressDenied:
+        _DNS.pop((host, port), None)
+        raise
+    if not hit:
+        _DNS[(host, port)] = (time.monotonic() + DNS_CACHE_S, tuple(addresses))
+    _PINNED.set({**_PINNED.get(), host: tuple(addresses)})
+
+
+def _approve(host: str, rule: HostRule, addresses: list[str], local_setup: bool) -> None:
+    """Raise ``EgressDenied`` unless every address is one the rule lets us connect to."""
     for address in addresses:
         ip = ipaddress.ip_address(address.split("%")[0])
         own_machine = local_setup and host in LOCAL_HOST_NAMES
@@ -120,7 +148,23 @@ async def check_url(url: str, hosts: dict[str, HostRule], *, local_setup: bool) 
                 f"{host} is marked public but resolves to the private address {ip}. "
                 "Mark it internal if that is expected."
             )
-    _PINNED.set({**_PINNED.get(), host: tuple(addresses)})
+
+
+def approved_addresses(host: str) -> tuple[str, ...] | None:
+    """The addresses ``check_url`` approved for ``host`` in this task, if it checked it."""
+    return _PINNED.get().get(host.lower())
+
+
+def forget_address(url: str) -> None:
+    """Ask DNS again on the next check of this URL's host, e.g. after a refused connection."""
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    _DNS.pop(((parts.hostname or "").lower(), port), None)
+
+
+def forget_addresses() -> None:
+    """Drop every remembered DNS answer (tests, and nothing else, need this)."""
+    _DNS.clear()
 
 
 @lru_cache(maxsize=64)
@@ -143,12 +187,31 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
     If an address refuses the connection, the next approved one is tried, like
     a normal connection would. Hosts that weren't checked in this task, and IP
     addresses, connect as usual.
+
+    A transport made for a shared pool is bound to one host and its approved
+    addresses instead (``host`` and ``addresses``): it connects only there,
+    whatever the task checked, and refuses requests for any other host.
     """
+
+    def __init__(
+        self,
+        *args,
+        host: str | None = None,
+        addresses: tuple[str, ...] | None = None,
+        **kwargs,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self.bound = (host, addresses) if host and addresses else None
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         """Send the request to the first approved address that accepts a connection."""
         host = request.url.host.lower()
-        pinned = _PINNED.get().get(host)
+        if self.bound is not None:
+            if host != self.bound[0]:
+                raise EgressDenied(f"this connection pool is for {self.bound[0]}, not {host}")
+            pinned = self.bound[1]
+        else:
+            pinned = _PINNED.get().get(host)
         if not pinned:
             return await super().handle_async_request(request)
         original = request.url
