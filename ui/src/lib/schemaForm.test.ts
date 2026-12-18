@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonSchema } from "../api/types";
-import { cleanSettings, defaultsFor, fieldsOf, mergeDeep, secretKeys } from "./schemaForm";
+import { cleanSettings, defaultsFor, fieldsOf, layout, mergeDeep, secretKeys, secretNeeded, sendHelp } from "./schemaForm";
 
 // A trimmed copy of the backend's ServiceTokenSettings schema (GET /api/sign-ins/types).
 const schema: JsonSchema = {
@@ -30,7 +30,7 @@ describe("schema form", () => {
   it("skips the type and gives readable labels", () => {
     expect(fields.map((f) => f.key)).not.toContain("type");
     expect(fields.find((f) => f.key === "token_url")?.label).toBe("Token URL");
-    expect(fields.find((f) => f.key === "send_credentials")?.options?.find((o) => o.value === "headers")?.label).toBe("Custom headers");
+    expect(fields.find((f) => f.key === "send_credentials")?.options?.find((o) => o.value === "headers")?.label).toBe("Client secret in custom headers");
   });
 
   it("knows each field's kind", () => {
@@ -77,4 +77,40 @@ describe("schema form", () => {
     expect(merged.credential_names).toEqual({ id: "X-Client-Id", secret: "client_secret" });
     expect(merged.ca_pem).toBe("");
   });
+});
+
+describe("layout", () => {
+  it("puts how the gateway proves who it is next to the secret it decides", () => {
+    expect(layout("service_token", { send_credentials: "basic" }).primary).toEqual(["token_url", "client_id", "send_credentials"]);
+  });
+
+  it("shows the signing settings under the private key only for a signed assertion", () => {
+    const signed = layout("service_token", { send_credentials: "private_key_jwt" });
+    expect(signed.afterSecrets).toEqual(["signing_alg", "key_id"]);
+    expect(signed.hidden.has("signing_alg")).toBe(false);
+    const plain = layout("service_token", { send_credentials: "form" });
+    expect(plain.afterSecrets).toEqual([]);
+    expect(plain.hidden.has("signing_alg") && plain.hidden.has("key_id")).toBe(true);
+  });
+
+  it("hides field names that nothing uses", () => {
+    const signed = layout("service_token", { send_credentials: "private_key_jwt" }).hidden;
+    expect(signed.has("credential_names.secret")).toBe(true); // no secret is sent
+    expect(signed.has("credential_names")).toBe(false); // the client ID still is
+    expect(layout("service_token", { send_credentials: "basic" }).hidden.has("credential_names")).toBe(true);
+    expect(layout("service_token", { send_credentials: "headers" }).hidden.size).toBe(2); // only the signing settings
+    expect(layout("fixed", {}).hidden.size).toBe(0);
+  });
+
+  it("says what a signed assertion sends instead of a secret", () => {
+    expect(sendHelp("private_key_jwt")).toMatch(/No shared secret/);
+    expect(sendHelp("basic")).toMatch(/HTTP Basic/);
+  });
+});
+
+it("names a missing secret the way the form labels it", () => {
+  expect(secretNeeded("client_secret")).toBe("the client secret");
+  expect(secretNeeded("private_key")).toBe("the private key");
+  expect(secretNeeded("client_key")).toBe("the client certificate's private key");
+  expect(secretNeeded("header:X-Api-Key")).toBe("the value of X-Api-Key");
 });

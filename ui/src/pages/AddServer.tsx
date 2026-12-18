@@ -16,7 +16,7 @@ import { ChangesData, ErrorBox, Notice, PageHeader, StepList } from "../componen
 import { Accordion } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Checkbox, cx, Field, Input, LoadingRows, Panel, Select, Spinner } from "../components/ui/primitives";
 import { hostOf, suggestName } from "../lib/format";
-import { cleanSettings, defaultsFor, fieldsOf, mergeDeep, secretKeys, type HeaderRow } from "../lib/schemaForm";
+import { cleanSettings, defaultsFor, fieldsOf, mergeDeep, secretKeys, secretNeeded, type HeaderRow } from "../lib/schemaForm";
 
 const STEPS = ["Address", "Sign-in", "Test", "Tools", "Apps"];
 const DRAFT_KEY = "mcpgw-add-server";
@@ -449,7 +449,7 @@ function SignInStep({
     if (form.mode === "none") return [];
     if (form.mode === "existing") {
       if (!form.existing) return ["a sign-in"];
-      return existingNeedsSecret ? existingKeys.filter((k) => !secrets[k]).map((k) => (k.startsWith("header:") ? `the value of ${k.slice(7)}` : `the ${k.replace("_", " ")}`)) : [];
+      return existingNeedsSecret ? existingKeys.filter((k) => !secrets[k]).map(secretNeeded) : [];
     }
     const need: string[] = [];
     if (signInNameError) need.push("a valid sign-in name");
@@ -460,8 +460,7 @@ function SignInStep({
     }
     if (form.type === "basic" && !s.username) need.push("the username");
     if (form.type === "token_file" && !s.path) need.push("the token file");
-    for (const k of secretKeys(types[form.type].secrets, s))
-      if (!secrets[k]) need.push(k.startsWith("header:") ? `the value of ${k.slice(7)}` : `the ${k.replaceAll("_", " ")}`);
+    for (const k of secretKeys(types[form.type].secrets, s)) if (!secrets[k]) need.push(secretNeeded(k));
     return need;
   }, [form, secrets, types, existingNeedsSecret, existingKeys, signInNameError]);
 
@@ -541,13 +540,18 @@ function SignInStep({
       {form.mode === "none" && <Notice tone="warn">Without a sign-in, anyone who can reach this address can call the server. Use this only on a private network.</Notice>}
 
       <ErrorBox error={error} what="Saving the server" />
-      <div className="flex items-center justify-between gap-2 border-t border-rule pt-5">
-        <Button variant="quiet" onClick={onBack}>
-          Back
-        </Button>
-        <div className="flex items-center gap-3">
-          {missing.length > 0 && <span className="text-[13px] text-muted">Still needed: {missing.join(", ")}</span>}
-          <Button type="submit" busy={saving} disabled={missing.length > 0}>
+      {/* On a phone "Still needed" gets its own line above the buttons; from sm up it sits between them. */}
+      <div className="grid gap-3 border-t border-rule pt-5 sm:flex sm:items-center sm:gap-3">
+        {missing.length > 0 && (
+          <p id="still-needed" className="text-[13px] text-muted sm:order-2 sm:ml-auto sm:text-right">
+            Still needed: {missing.join(", ")}
+          </p>
+        )}
+        <div className="flex items-center justify-between gap-2 sm:contents">
+          <Button variant="quiet" onClick={onBack} className="sm:order-1">
+            Back
+          </Button>
+          <Button type="submit" busy={saving} disabled={missing.length > 0} aria-describedby={missing.length > 0 ? "still-needed" : undefined} className={cx("sm:order-3", missing.length === 0 && "sm:ml-auto")}>
             Save draft and test
           </Button>
         </div>

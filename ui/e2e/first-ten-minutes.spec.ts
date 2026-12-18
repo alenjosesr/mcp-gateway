@@ -67,8 +67,8 @@ test("first ten minutes: tickets sample to a connected app", async ({ page, cont
   await page.getByRole("button", { name: "Next: sign-in" }).click();
   await expect(page.getByLabel("Token URL")).toHaveValue(/oauth\/token/);
   await expect(page.getByLabel("Client secret", { exact: true })).toHaveAttribute("type", "password");
+  await expect(page.getByLabel("How the gateway proves who it is")).toHaveValue("headers");
   await page.getByRole("button", { name: /More settings/ }).click();
-  await expect(page.getByLabel("Send the client ID and secret as")).toHaveValue("headers");
   await expect(page.getByLabel("Client ID field or header")).toHaveValue("X-Client-Id");
   await shot(page, "04-add-server-sign-in");
   await page.getByRole("button", { name: "Save draft and test" }).click();

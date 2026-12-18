@@ -11,10 +11,11 @@ import { Button, Checkbox, cx, Field, Input, Select, Textarea } from "./ui/primi
 import {
   byOrder,
   fieldsOf,
+  layout,
   MULTILINE_SECRETS,
-  PRIMARY,
   SECRET_LABELS,
   secretKeys,
+  sendHelp,
   TYPE_LABELS,
   type FieldSpec,
   type HeaderRow,
@@ -71,32 +72,47 @@ export function SignInFields({
 }) {
   const schema = types[type]?.settings;
   if (!schema) return null;
-  const fields = fieldsOf(schema);
-  const primary = fields.filter((f) => PRIMARY[type].includes(f.key));
-  const rest = fields.filter((f) => !PRIMARY[type].includes(f.key)).sort(byOrder);
+  const place = layout(type, settings);
+  const visible = (f: FieldSpec): FieldSpec | null => {
+    if (place.hidden.has(f.path)) return null;
+    if (f.key === "send_credentials") return { ...f, help: sendHelp(settings.send_credentials) };
+    return f.children ? { ...f, children: f.children.filter((c) => !place.hidden.has(c.path)) } : f;
+  };
+  const fields = fieldsOf(schema)
+    .map(visible)
+    .filter((f): f is FieldSpec => f !== null);
+  const pick = (keys: string[]) => keys.map((k) => fields.find((f) => f.key === k)).filter((f): f is FieldSpec => !!f);
+  const primary = pick(place.primary);
+  const afterSecrets = pick(place.afterSecrets);
+  const rest = fields.filter((f) => !place.primary.includes(f.key) && !place.afterSecrets.includes(f.key)).sort(byOrder);
   const keys = secretKeys(types[type].secrets, settings);
+  const [laterKeys, topKeys] = [keys.filter((k) => place.secretAfter[k]), keys.filter((k) => !place.secretAfter[k])];
   const set = (key: string, v: unknown) => onSettings({ ...settings, [key]: v });
+  const secret = (k: string) => (
+    <SecretInput
+      key={k}
+      name={k}
+      value={secrets[k] ?? ""}
+      optional={secretsOptional}
+      help={secretsHelp}
+      onChange={(v) => {
+        const next = { ...secrets };
+        if (v) next[k] = v;
+        else delete next[k];
+        onSecrets(next);
+      }}
+    />
+  );
+  const field = (f: FieldSpec) => [
+    <FieldInput key={f.path} spec={f} value={settings[f.key]} onChange={(v) => set(f.key, v)} />,
+    ...laterKeys.filter((k) => place.secretAfter[k] === f.key).map(secret),
+  ];
 
   return (
     <div className="grid gap-4">
-      {primary.map((f) => (
-        <FieldInput key={f.path} spec={f} value={settings[f.key]} onChange={(v) => set(f.key, v)} />
-      ))}
-      {keys.map((k) => (
-        <SecretInput
-          key={k}
-          name={k}
-          value={secrets[k] ?? ""}
-          optional={secretsOptional}
-          help={secretsHelp}
-          onChange={(v) => {
-            const next = { ...secrets };
-            if (v) next[k] = v;
-            else delete next[k];
-            onSecrets(next);
-          }}
-        />
-      ))}
+      {primary.map(field)}
+      {topKeys.map(secret)}
+      {afterSecrets.map(field)}
       {rest.length > 0 && (
         <Accordion
           className="rounded-xl border border-rule px-3.5 py-2"
@@ -104,17 +120,13 @@ export function SignInFields({
             <span>
               <span className="font-medium text-ink">More settings</span>
               <span className="ml-2 text-[12.5px] text-muted">
-                {type === "service_token"
-                  ? "how the secret is sent, field names, where the token is in the answer, extra headers, certificates"
-                  : "extra headers, certificates"}
+                {type === "service_token" ? "field names, where the token is in the answer, extra headers, certificates" : "extra headers, certificates"}
               </span>
             </span>
           }
           bodyClassName="grid gap-4 pb-3 pt-3"
         >
-          {rest.map((f) => (
-            <FieldInput key={f.path} spec={f} value={settings[f.key]} onChange={(v) => set(f.key, v)} />
-          ))}
+          {rest.map(field)}
         </Accordion>
       )}
     </div>
