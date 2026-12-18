@@ -6,10 +6,15 @@
 #
 # Build:  podman build -t mcp-gateway .
 #         podman build --target samples -t mcp-gateway-samples .
+# Both architectures: make image-multiarch (Podman), or see .github/workflows/images.yml.
+# Nothing here names an architecture: the base images are multi-arch indexes and
+# uv installs the wheels for the platform it runs on.
 
 # Base images are pinned by digest (multi-arch index) so a build can't silently change.
-# node:24-alpine
-FROM docker.io/library/node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS ui
+# node:24-alpine. The UI is plain HTML, JS and CSS, the same for every
+# architecture, so this stage runs on the build machine's own platform: a
+# cross-build doesn't run npm under emulation.
+FROM --platform=$BUILDPLATFORM docker.io/library/node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS ui
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -31,6 +36,7 @@ RUN uv sync --frozen --no-dev --no-editable
 FROM docker.io/library/python@sha256:d7b6a37ac99f6b70421289ab39653d5afa3442dbf8da38fe9da1faed005561d8 AS runtime
 LABEL org.opencontainers.image.title="mcp-gateway" \
       org.opencontainers.image.description="MCP registry and gateway" \
+      org.opencontainers.image.source="https://github.com/alenjosesr/mcp-gateway" \
       org.opencontainers.image.licenses="Apache-2.0"
 ENV PATH=/app/.venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     MCPGW_ENCRYPTION_KEYS_FILE=/var/lib/mcpgw/keys/encryption.key
@@ -43,11 +49,19 @@ COPY --from=ui /ui_dist /app/.venv/lib/python3.13/site-packages/mcpgw/ui_dist
 RUN mkdir -p /var/lib/mcpgw/keys /var/lib/mcpgw/metrics \
  && chown -R 1001:0 /var/lib/mcpgw \
  && chmod -R g=u /var/lib/mcpgw
+# Set by the image workflow; declared after the last RUN so a new commit
+# doesn't rebuild the layers above.
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.revision="$REVISION"
 USER 1001
 EXPOSE 8080
 ENTRYPOINT ["mcpgw"]
 CMD ["serve"]
 
 FROM runtime AS samples
+LABEL org.opencontainers.image.title="mcp-gateway-samples" \
+      org.opencontainers.image.description="Sample MCP servers and token service for mcp-gateway (local setup and tests only)"
 COPY samples/ /app/samples/
 ENTRYPOINT ["python"]
