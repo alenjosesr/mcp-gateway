@@ -180,9 +180,10 @@ function Stat({
   return (
     <Panel className="p-5" lift>
       <p className="text-[13px] text-muted">{label}</p>
-      <p className={cx("mt-1 font-display text-[34px] font-extrabold tracking-[-0.03em] tabular-nums", tone === "bad" ? "text-bad" : "text-ink")}>
+      {/* A div, not a p: the loading skeleton inside it is a div. */}
+      <div className={cx("mt-1 font-display text-[34px] font-extrabold tracking-[-0.03em] tabular-nums", tone === "bad" ? "text-bad" : "text-ink")}>
         {empty ?? (value === undefined ? <Skeleton className="mt-2 h-8 w-24" /> : <CountUp value={value} format={format} />)}
-      </p>
+      </div>
       {sub && <p className="text-[12.5px] text-faint">{sub}</p>}
     </Panel>
   );
