@@ -1,8 +1,9 @@
-/** Settings: allowed hosts, company login state, versions, the health of our own copies. */
+/** Settings: allowed hosts, notifications, company login state, versions, the health of our own copies. */
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { del, enc, get, post } from "../api/client";
 import type { SettingsPage as SettingsData } from "../api/types";
+import { NotificationChannels } from "../components/NotificationChannels";
 import { Table, Td, Th } from "../components/Table";
 import { Empty, ErrorBox, Notice, OneLine, PageHeader, SectionTitle } from "../components/ui/feedback";
 import { ConfirmDialog, useToast } from "../components/ui/overlay";
@@ -53,7 +54,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" question="Allowed hosts, company login, versions, and the health of the gateway's own copies." />
+      <PageHeader title="Settings" question="Allowed hosts, notifications, company login, versions, and the health of the gateway's own copies." />
       {s.left_out.length > 0 && (
         <div className="mb-5">
           <Notice tone="warn" title="Left out of the running settings">
@@ -169,6 +170,9 @@ export function SettingsPage() {
             </dl>
           </Panel>
         </div>
+      </div>
+      <div className="mt-5">
+        <NotificationChannels />
       </div>
       <ConfirmDialog
         open={!!removing}
