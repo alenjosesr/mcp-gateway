@@ -35,6 +35,7 @@ from mcpgw.api.deps import ControlState
 from mcpgw.crypto import Vault
 from mcpgw.db.engine import Database
 from mcpgw.db.migrate import check_key, migrate
+from mcpgw.gateway.address import SCOPE_KEY, server_in_path
 from mcpgw.gateway.calllog import CallLogWriter
 from mcpgw.gateway.limits import Limits
 from mcpgw.gateway.server import GatewayState, build_mcp, snapshot_listener
@@ -131,6 +132,9 @@ async def _read_body(receive, limit: int) -> bytes | None:
 class Entry:
     """Outermost ASGI layer: checks the ``Host`` header and maps ``/mcp`` to the MCP app.
 
+    ``/mcp/{server}`` goes to the same MCP app with the server's name in the
+    scope, so the app sees only that server's tools (gateway/address.py).
+
     A strict ``Host`` check stops DNS-rebinding pages from reaching a gateway on
     a laptop (ADR section 21). Platform probes (``/healthz``, ``/readyz``) arrive
     with a pod IP as host, so they are exempt. Bodies sent to ``/api`` are
@@ -154,6 +158,9 @@ class Entry:
                     return
             if path == "/mcp":
                 scope = {**scope, "path": "/mcp/", "raw_path": b"/mcp/"}
+            elif server := server_in_path(path):
+                # One server's address: the same MCP app, narrowed (gateway/address.py).
+                scope = {**scope, "path": "/mcp/", "raw_path": b"/mcp/", SCOPE_KEY: server}
             if path.startswith("/api/"):
                 receive = await self._limited(scope, receive, send)
                 if receive is None:

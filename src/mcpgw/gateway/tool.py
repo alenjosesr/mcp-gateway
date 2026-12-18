@@ -138,17 +138,20 @@ class GatewayTool(ProxyTool):
     """A tool served from an approved, stored definition and called through FastMCP's proxy."""
 
     _state: Any = None
+    _exposed: str = ""  # the snapshot's name; ``name`` drops the server on /mcp/{server}
 
     @classmethod
-    def build(cls, state: GatewayState, tool: ToolSnap, auth) -> GatewayTool:
-        """Make the FastMCP tool for one entry of the snapshot."""
+    def build(
+        cls, state: GatewayState, tool: ToolSnap, auth, name: str | None = None
+    ) -> GatewayTool:
+        """Make the FastMCP tool for one entry of the snapshot, as ``name`` if given."""
         from mcp.types import ToolAnnotations
 
         definition = tool.definition or {}
         annotations = definition.get("annotations")
         made = cls(
             client_factory=lambda: None,
-            name=tool.exposed_name,
+            name=name or tool.exposed_name,
             title=definition.get("title"),
             description=definition.get("description"),
             parameters=definition.get("inputSchema") or {"type": "object", "properties": {}},
@@ -158,7 +161,13 @@ class GatewayTool(ProxyTool):
         )
         made._backend_name = tool.original_name
         made._state = state
+        made._exposed = tool.exposed_name
         return made
+
+    @property
+    def exposed(self) -> str:
+        """The name the snapshot, the rules and the call log know this tool by."""
+        return self._exposed or self.name
 
     async def _get_client(self):
         copy, server, headers, status = _UPSTREAM.get()
@@ -180,7 +189,7 @@ class GatewayTool(ProxyTool):
         app_id = uuid.UUID(token.claims["app_id"]) if token else None
         snapshot = state.holder.current
         app = snapshot.apps.get(app_id) if snapshot and app_id else None
-        tool = snapshot.tools.get(self.name) if snapshot else None
+        tool = snapshot.tools.get(self.exposed) if snapshot else None
         server_name = tool.server if tool else None
         record = CallRecord(
             datetime.now(UTC),
