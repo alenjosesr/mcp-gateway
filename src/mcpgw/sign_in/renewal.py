@@ -40,6 +40,8 @@ from mcpgw.db.engine import Database
 from mcpgw.db.models import AllowedHost, SignIn, SignInToken
 from mcpgw.egress import EgressDenied, HostRule, check_url
 from mcpgw.logs import alert
+from mcpgw.notify import messages
+from mcpgw.notify.outbox import enqueue
 from mcpgw.registry.snapshot import SignInSnap
 from mcpgw.sign_in.service_token import Fetched, FetchError, fetch_token
 
@@ -113,9 +115,16 @@ class TokenKeeper:
     """Holds the tokens of one process and renews them through the shared lock."""
 
     def __init__(
-        self, db: Database, vault: Vault, *, resource: str | None, local_setup: bool = False
+        self,
+        db: Database,
+        vault: Vault,
+        *,
+        resource: str | None,
+        local_setup: bool = False,
+        notify_repeat: timedelta = timedelta(minutes=30),
     ):
         self.db = db
+        self.notify_repeat = notify_repeat
         self.vault = vault
         self.resource = resource
         self.local_setup = local_setup
@@ -361,8 +370,21 @@ class TokenKeeper:
                             sign_in=sign_in.name,
                             error=row.last_error,
                         )
+                        await enqueue(
+                            session,
+                            messages.sign_in_refused(sign_in.name, row.last_error),
+                            subject=f"sign-in:{sign_in.id}",
+                            repeat=self.notify_repeat,
+                        )
                     failed = str(error)
                 else:
+                    if row.failures >= REFUSED_LIMIT:
+                        await enqueue(
+                            session,
+                            messages.sign_in_works(sign_in.name),
+                            subject=f"sign-in:{sign_in.id}",
+                            repeat=self.notify_repeat,
+                        )
                     row.token = self.vault.encrypt(fetched.token.reveal().encode())
                     row.issued_at, row.expires_at = fetched.issued_at, fetched.expires_at
                     row.generation += 1

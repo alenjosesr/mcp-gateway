@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from mcpgw import __version__
-from mcpgw.api import activity, approvals, apps, auth, servers, sign_ins, system
+from mcpgw.api import activity, approvals, apps, auth, notifications, servers, sign_ins, system
 from mcpgw.api.deps import ControlState
 from mcpgw.crypto import Vault
 from mcpgw.db.engine import Database
@@ -49,6 +49,7 @@ from mcpgw.health import HealthChecker
 from mcpgw.identity import admin, new_admin_link
 from mcpgw.logs import setup_logging
 from mcpgw.maintenance import Housekeeper, ensure_partitions
+from mcpgw.notify.delivery import Notifier
 from mcpgw.registry.holder import SnapshotHolder
 from mcpgw.settings import Settings
 from mcpgw.sign_in.renewal import TokenKeeper
@@ -202,7 +203,13 @@ def create_app(settings: Settings) -> FastAPI:
     db = Database.connect(settings)
     copy_id = settings.copy_id or socket.gethostname()
     holder = SnapshotHolder(settings, db, vault)
-    keeper = TokenKeeper(db, vault, resource=settings.audience, local_setup=settings.local_setup)
+    keeper = TokenKeeper(
+        db,
+        vault,
+        resource=settings.audience,
+        local_setup=settings.local_setup,
+        notify_repeat=settings.notify_repeat,
+    )
     ready = {"ok": False, "stopping": False}
 
     gateway_state = mcp_app = None
@@ -219,6 +226,8 @@ def create_app(settings: Settings) -> FastAPI:
             max_request_body_size=4 * 1024 * 1024,
         )
     checker = HealthChecker(settings, db, vault, keeper)
+    # Only control sends notifications: gateway copies never wait for a webhook.
+    notifier = Notifier(settings, db, vault)
     if not settings.runs_gateway:
 
         async def keep_hosts(new, old) -> None:
@@ -249,6 +258,7 @@ def create_app(settings: Settings) -> FastAPI:
                 gateway_state.calllog.start()
             if settings.runs_control:
                 checker.start()
+                notifier.start()
             housekeeper.start()
             ready["ok"] = not ready["stopping"]
             log.info(
@@ -261,6 +271,7 @@ def create_app(settings: Settings) -> FastAPI:
                 log.info("Shutting down: not ready, finishing calls")
                 await housekeeper.stop()
                 await checker.stop()
+                await notifier.stop()
                 await holder.stop()
                 if gateway_state:
                     await gateway_state.calllog.stop()
@@ -321,7 +332,7 @@ def create_app(settings: Settings) -> FastAPI:
         app.mount("/mcp", mcp_app)
     if settings.runs_control:
         app.state.control = ControlState(settings, db, vault, keeper, holder, checker)
-        for module in (auth, servers, sign_ins, approvals, apps, activity, system):
+        for module in (auth, servers, sign_ins, approvals, apps, activity, system, notifications):
             app.include_router(module.router)
         _mount_ui(app, settings.ui_dir or UI_DIR)
     return app

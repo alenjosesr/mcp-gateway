@@ -32,6 +32,8 @@ from mcpgw.db.models import AllowedHost, CopyTool, Server, ServerCopy, SignIn, T
 from mcpgw.egress import EgressDenied, HostRule, check_url, host_of
 from mcpgw.logs import alert
 from mcpgw.names import exposed_tool_name
+from mcpgw.notify import messages
+from mcpgw.notify.outbox import enqueue
 from mcpgw.redact import Redactor
 from mcpgw.registry.changes import notify
 from mcpgw.registry.snapshot import _sign_in, binding_problem
@@ -241,9 +243,17 @@ async def probe(
     return result
 
 
-async def record_tools(session, server: Server, copy: ServerCopy, tools: list) -> bool:
+async def record_tools(
+    session,
+    server: Server,
+    copy: ServerCopy,
+    tools: list,
+    waiting: list[messages.Reviewable] | None = None,
+) -> bool:
     """Store what a copy offers now. New definitions start ``pending`` (or ``approved`` on
-    ``on_change: accept``). Returns True if anything apps could see changed."""
+    ``on_change: accept``). Returns True if anything apps could see changed.
+
+    New pending definitions are appended to ``waiting``, for the review notification."""
     changed = False
     offered: set[uuid.UUID] = set()
     for tool in tools:
@@ -291,6 +301,10 @@ async def record_tools(session, server: Server, copy: ServerCopy, tools: list) -
             session.add(existing)
             await session.flush()
             changed = True
+            if waiting is not None and not auto:
+                waiting.append(
+                    messages.Reviewable(tool.name, approved_name is not None, existing.hidden_chars)
+                )
         offered.add(existing.id)
     current = set(
         (
@@ -420,14 +434,16 @@ class HealthChecker:
                 # This result is about the old one; the change asked for a new check.
                 return
             copy.last_check_at = now
+            before = copy.status  # read under the row lock, so two checks can't both report it
             changed = False
+            waiting: list[messages.Reviewable] = []
             if result.ok:
                 copy.status, copy.failures, copy.sign_in_failures = "up", 0, 0
                 copy.last_ok_at, copy.last_error = now, None
                 copy.protocol, copy.server_version = result.protocol, result.server_version
                 if result.tools_read:
                     copy.tools_read_at = now
-                    changed = await record_tools(session, server, copy, result.tools)
+                    changed = await record_tools(session, server, copy, result.tools, waiting)
             elif not result.signed_in:
                 copy.sign_in_failures += 1
                 copy.last_error = result.error
@@ -443,12 +459,42 @@ class HealthChecker:
                         )
                     else:
                         copy.status = "down"
+            if server.state == "on":
+                await self._notify(session, server.name, before, copy, waiting)
             if copy.status != was_status or changed:
                 await notify(session, "health")
                 log.info(
                     "Copy status",
                     extra={"server": server.name, "status": copy.status, "error": copy.last_error},
                 )
+
+    async def _notify(
+        self,
+        session,
+        server: str,
+        was_status: str,
+        copy: ServerCopy,
+        waiting: list[messages.Reviewable],
+    ) -> None:
+        """Queue notifications in this transaction: tools to review, down, back up."""
+        repeat = self.settings.notify_repeat
+        if waiting:
+            names = ",".join(sorted(t.name for t in waiting))
+            await enqueue(
+                session,
+                messages.review_needed(server, waiting),
+                subject=f"review:{server}:{names}",
+                repeat=repeat,
+            )
+        if copy.status == was_status:
+            return
+        if copy.status in ("down", "sign_in_failed"):
+            message = messages.server_down(server, copy.status, copy.last_error)
+        elif copy.status == "up" and was_status in ("down", "sign_in_failed"):
+            message = messages.server_back(server)
+        else:
+            return
+        await enqueue(session, message, subject=f"server:{copy.id}", repeat=repeat)
 
     async def _suspect_ourselves(self, session, now: datetime) -> bool:
         """More than half of all servers (and at least 3) unreachable in the last minute."""
@@ -469,6 +515,19 @@ class HealthChecker:
                 failing=failing,
                 total=total,
             )
+            await enqueue(
+                session,
+                messages.many_servers_failing(failing, total),
+                subject="many-servers-failing",
+                repeat=self.settings.notify_repeat,
+            )
         elif not doubt:
+            if self._self_doubt_alerted:
+                await enqueue(
+                    session,
+                    messages.servers_recovered(),
+                    subject="many-servers-failing",
+                    repeat=self.settings.notify_repeat,
+                )
             self._self_doubt_alerted = False
         return doubt
