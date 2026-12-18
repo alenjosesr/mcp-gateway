@@ -705,7 +705,7 @@ Every log line carries the **trace ID**, also in release 1. So you can go from a
 
 A tool that answers with an error counts as an error, even though the call itself worked. Labels are only names that an admin created: app, server, tool, sign-in. Never a person, an ID or an error text. Those would create endless new series, which costs money in most tools, and would leak personal data.
 
-**Ready to use.** Release 2 ships a Grafana dashboard and a set of Prometheus alert rules: a server is down, a sign-in keeps failing, the error rate is high, the snapshot is old, tools wait for review. `podman compose --profile monitoring up` starts them locally. Dashboards for Datadog and Kibana are welcome as contributions, because they are files and not code.
+**Ready to use.** Release 2 ships a Grafana dashboard and a set of Prometheus alert rules: a server is down, a sign-in keeps failing, the error rate is high, the snapshot is old, tools wait for review. `podman compose --profile monitoring up` starts them locally. Dashboards for Datadog and Kibana are welcome as contributions, because they are files and not code. `/metrics` needs no login, so keep it off the public address and let Prometheus scrape the pods; it holds names and numbers only.
 
 **What must not leave**
 
@@ -784,7 +784,7 @@ There are two kinds, kept apart on purpose.
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls; then it closes list-change streams and running calls get 35 s |
 | `MCPGW_LOG_PEOPLE` | `id` | How the call log names people: `id`, `hash` or `none` |
 | `MCPGW_TRACE_LINK` | empty | Address of a trace in your tool, with `{trace_id}` in it (release 2) |
-| `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names (release 2) |
+| `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names, sent over OTLP/HTTP (port 4318) (release 2) |
 | `MCPGW_PROXY` | empty | Company proxy for public hosts (release 2) |
 | `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The folder for `${file:…}` references (release 2) |
 | `MCPGW_OIDC_…`, `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Company login (release 2) |
