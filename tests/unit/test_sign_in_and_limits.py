@@ -309,6 +309,15 @@ def test_rate_limit():
         limits.take(app, 2)
 
 
+def test_a_limit_of_one_allows_the_first_call():
+    # A new bucket used to start a hair below full and refuse its first call.
+    limits = Limits()
+    app = uuid.uuid4()
+    limits.take(app, 1)
+    with pytest.raises(LimitReached):
+        limits.take(app, 1)
+
+
 async def test_in_flight_cap():
     limits = Limits()
     copy = uuid.uuid4()

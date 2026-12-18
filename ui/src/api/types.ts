@@ -290,6 +290,10 @@ export interface CallRow {
   trace_id: string | null;
   /** The trace in the company's tracing tool, when MCPGW_TRACE_LINK is set. */
   trace_url?: string | null;
+  /** The person, as MCPGW_LOG_PEOPLE names them; for a Try it run, the admin who ran it. */
+  person?: string | null;
+  /** "try_it" when an admin ran the tool from the console. */
+  via?: string | null;
 }
 
 export interface ChangeRow {
@@ -340,6 +344,55 @@ export interface Overview {
 export interface TryResult {
   steps: { ok: boolean; text: string }[];
   allowed: boolean;
+  /** The definition apps are served, or null for a tool that doesn't exist. */
+  tool: ServedTool | null;
+}
+
+/** MCP tool annotations: the server's own claims, never checked by anyone. */
+export interface ToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+export interface ServedTool {
+  server: string;
+  /** The server's own name for the tool. */
+  name: string;
+  title?: string | null;
+  description?: string | null;
+  input_schema: JsonSchema;
+  annotations: ToolAnnotations;
+  /** The server's time limit for one call, in seconds. */
+  timeout_s: number | null;
+  /** Why Try it can't run this tool (a per-person sign-in, or running is switched off). */
+  cannot_run: string | null;
+}
+
+/** One MCP content item of a tool result, as the server sent it. */
+export type ContentItem =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string }
+  | { type: "audio"; data: string; mimeType: string }
+  | { type: "resource_link"; uri: string; name?: string; title?: string; description?: string; mimeType?: string }
+  | { type: "resource"; resource: { uri: string; mimeType?: string; text?: string; blob?: string } }
+  | { type: string; [key: string]: unknown };
+
+/** POST /api/try/run: what the call path decided, and what the tool answered. */
+export interface RunResult {
+  /** The call log row's ID, for the link to Activity. */
+  call_id: string | null;
+  /** The call log's result: ok, tool_error, or why the gateway refused it. */
+  result: string;
+  detail: string | null;
+  duration_ms: number;
+  is_error: boolean;
+  content: ContentItem[];
+  structured_content: unknown;
+  /** Explain's steps, when the gateway refused the call. */
+  steps: { ok: boolean; text: string }[] | null;
 }
 
 export interface SettingsPage {

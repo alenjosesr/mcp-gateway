@@ -120,6 +120,13 @@ def test_every_read_needs_a_login(routes):
     assert all(current_principal in calls for m, p, calls in routes if (m, p) not in PUBLIC)
 
 
+def test_running_a_tool_from_try_it_is_a_change(routes):
+    """Explaining is a read; running calls the tool, so it is its own route and needs an editor."""
+    calls = {(m, p): c for m, p, c in routes}
+    assert ("POST", "/api/try/run") not in VIEWER_POSTS | PIPELINE
+    assert current_editor in calls[("POST", "/api/try/run")]
+
+
 def test_viewer_posts_really_are_reads(routes):
     """The exceptions don't get an editor check by mistake, nor lose the viewer one."""
     for method, path, calls in routes:

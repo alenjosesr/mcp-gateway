@@ -229,7 +229,7 @@ class RefusalLog(Middleware):
             self.state.calllog.write(
                 CallRecord(
                     datetime.now(UTC),
-                    uuid.uuid4(),
+                    caller.call_id or uuid.uuid4(),
                     app.name if app else None,
                     tool.server if tool else None,
                     tool.original_name if tool else context.message.name,
@@ -239,6 +239,7 @@ class RefusalLog(Middleware):
                     self.state.copy_id,
                     trace_id(),
                     caller.person,
+                    caller.via,
                 ),
                 exposed=tool.exposed_name if tool else None,
             )

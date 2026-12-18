@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hmac
 import logging
 import time
 import uuid
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
@@ -45,6 +47,7 @@ _LIMITS = {
     "gateway_copy": 200,
     "person": 200,
     "detail": 2000,
+    "via": 20,
 }
 
 
@@ -63,6 +66,8 @@ class CallRecord:
     gateway_copy: str
     trace_id: str | None
     person: str | None = None
+    #: ``try_it`` when an admin ran the tool from the console; then ``person`` is the admin.
+    via: str | None = None
 
 
 def person_label(person: str | None, mode: str, key: bytes = b"") -> str | None:
@@ -79,6 +84,28 @@ def person_label(person: str | None, mode: str, key: bytes = b"") -> str | None:
     if mode == "hash":
         return hmac.new(key, person.encode(), "sha256").hexdigest()[:24]
     return person
+
+
+#: Records written in this context, for ``observed``.
+_OBSERVED: contextvars.ContextVar[list[CallRecord] | None] = contextvars.ContextVar(
+    "mcpgw_observed_calls", default=None
+)
+
+
+@contextlib.contextmanager
+def observed() -> Iterator[list[CallRecord]]:
+    """Collect the call records written in this context and the tasks started from it.
+
+    Try it runs a tool through the in-process MCP client and needs the result
+    the call path decided (``ok``, ``not_allowed``, ``timeout``...) without
+    reading it back from Postgres.
+    """
+    seen: list[CallRecord] = []
+    token = _OBSERVED.set(seen)
+    try:
+        yield seen
+    finally:
+        _OBSERVED.reset(token)
 
 
 # Adds the new bucket counts to the stored ones, element by element. A row from
@@ -140,6 +167,8 @@ class CallLogWriter:
         line["ts"] = record.ts.isoformat()
         line["id"] = str(record.id)
         log.info("call", extra={"call": line})
+        if (seen := _OBSERVED.get()) is not None:
+            seen.append(record)
         if len(self.waiting) == self.waiting.maxlen:
             self.dropped += 1
         self.waiting.append(record)

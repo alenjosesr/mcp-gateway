@@ -6,7 +6,7 @@ import { get } from "../api/client";
 import type { AppSummary, CallRow, ChangeRow, ServerSummary } from "../api/types";
 import { CopyButton, Empty, ErrorBox, PageHeader, RESULTS, ResultBadge, resultKind } from "../components/ui/feedback";
 import { Accordion, Tabs } from "../components/ui/overlay";
-import { Button, cx, Dot, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
+import { Badge, Button, cx, Dot, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
 import { dateTime, time } from "../lib/format";
 import { LIVE } from "../lib/live";
 
@@ -48,7 +48,8 @@ const ROW_TINT = {
 
 function Calls({ live }: { live: boolean }) {
   const [params, setParams] = useSearchParams();
-  const filters = { app: params.get("app") ?? "", server: params.get("server") ?? "", tool: params.get("tool") ?? "", result: params.get("result") ?? "" };
+  // `call`: one call, from Try it's "See it in Activity".
+  const filters = { app: params.get("app") ?? "", server: params.get("server") ?? "", tool: params.get("tool") ?? "", result: params.get("result") ?? "", call: params.get("call") ?? "" };
   const qs = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
   const calls = useQuery({
     queryKey: ["calls", qs],
@@ -96,7 +97,15 @@ function Calls({ live }: { live: boolean }) {
           Clear
         </Button>
       </div>
-      <ErrorBox error={calls.error} what="Loading the calls" onRetry={() => calls.refetch()} className="mb-4" />
+      {filters.call && (
+        <p className="mb-4 flex flex-wrap items-center gap-2 text-[13px] text-muted">
+          Showing one call, <code className="font-mono text-[12.5px] text-ink">{filters.call}</code>. It appears a second or two after it ends.
+          <Button variant="ghost" size="sm" onClick={() => setFilter("call", "")}>
+            Show all calls
+          </Button>
+        </p>
+      )}
+            <ErrorBox error={calls.error} what="Loading the calls" onRetry={() => calls.refetch()} className="mb-4" />
       <Panel className="overflow-hidden">
         {calls.isPending ? (
           <LoadingRows />
@@ -135,6 +144,11 @@ function Calls({ live }: { live: boolean }) {
                           <span className="visually-hidden">Tool: </span>
                           {c.server && <span className="text-muted">{c.server} · </span>}
                           <span className="text-ink">{c.tool ?? "–"}</span>
+                          {c.via === "try_it" && (
+                            <Badge tone="accent" className="ml-2 font-sans" title="An admin ran this from Try it">
+                              Try it
+                            </Badge>
+                          )}
                         </span>
                         <span className="col-start-2 row-start-1 md:col-start-auto md:row-start-auto">
                           <span className="visually-hidden">Result: </span>
@@ -154,6 +168,15 @@ function Calls({ live }: { live: boolean }) {
                       <dd className="tabular-nums text-ink md:hidden">{c.duration_ms != null ? `${Math.round(c.duration_ms)} ms` : "–"}</dd>
                       <dt className="text-muted">Server</dt>
                       <dd className="font-mono text-[12.5px] text-ink">{c.server ?? "–"}</dd>
+                      {(c.person || c.via === "try_it") && (
+                        <>
+                          <dt className="text-muted">{c.via === "try_it" ? "Run by" : "Person"}</dt>
+                          <dd className="font-mono text-[12.5px] text-ink [overflow-wrap:anywhere]">
+                            {c.person ?? "not logged (MCPGW_LOG_PEOPLE=none)"}
+                            {c.via === "try_it" && <span className="font-sans text-muted"> · an admin, from Try it</span>}
+                          </dd>
+                        </>
+                      )}
                       <dt className="text-muted">Trace ID</dt>
                       <dd className="flex items-center gap-2">
                         {c.trace_id && c.trace_url ? (
