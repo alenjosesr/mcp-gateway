@@ -88,10 +88,10 @@ export function OverviewPage() {
         </Panel>
         <Panel className="p-5">
           <SectionTitle>By server</SectionTitle>
-          <Bars items={stats.data?.by_server ?? []} label="Calls by server" />
+          <Bars items={stats.data?.by_server ?? []} label="Calls by server" blank="unknown tool" />
           <div className="mt-5">
             <SectionTitle>By app</SectionTitle>
-            <Bars items={stats.data?.by_app ?? []} label="Calls by app" />
+            <Bars items={stats.data?.by_app ?? []} label="Calls by app" blank="no app" />
           </div>
         </Panel>
       </div>
