@@ -1046,5 +1046,13 @@ async def test_propose_cannot_flood_the_approval_queue(gstack, pg):
         # Proposing the same names again replaces them; the queue doesn't grow.
         assert propose("flood_a", 300).status_code == 200
         assert db(gstack, pg, pending) == "300"
+        # Two at once can't both pass the cap: one waits for the other.
+        db(gstack, pg, "DELETE FROM tool_definition WHERE original_name LIKE 'flood%'")
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(2) as pool:
+            both = list(pool.map(propose, ["flood_c", "flood_d"], [300, 300]))
+        assert sorted(r.status_code for r in both) == [200, 409], [r.text[:200] for r in both]
+        assert db(gstack, pg, pending) == "300"
     finally:
         db(gstack, pg, "DELETE FROM tool_definition WHERE original_name LIKE 'flood%'")

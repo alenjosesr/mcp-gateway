@@ -162,6 +162,9 @@ async def propose(body: ProposeIn, key: AdminKey, session: Session, state: State
         tools = [Tool.model_validate(t) for t in body.tools]
     except ValidationError as error:
         raise HTTPException(422, f"Not an MCP tool list: {error.errors()[0]['msg']}") from None
+    # Proposals for one server wait for each other, so the queue cap below counts
+    # every committed row; two at once would each count only their own.
+    await session.execute(select(Server.id).where(Server.id == server.id).with_for_update())
     by = f"{key.name} from {body.url}"[:300]
     out, waiting = [], []
     for tool in sorted(tools, key=lambda t: t.name):
