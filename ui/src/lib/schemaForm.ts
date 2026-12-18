@@ -118,7 +118,8 @@ export const PRIMARY: Record<SignInType, string[]> = {
  *   gateway proves who it is, because that choice decides the secret asked
  *   for right below it (a client secret, or a private key).
  * - `afterSecrets`: right under the secrets: the signing algorithm and key ID,
- *   which only a signed assertion uses.
+ *   which only a signed assertion uses, or the header names, which custom
+ *   headers almost always need changed.
  * - `hidden`: dotted paths not shown. HTTP Basic uses no field names; a
  *   signed assertion sends no secret, so it has no secret field name.
  * - `secretAfter`: a secret shown right after a field in "More settings":
@@ -127,7 +128,7 @@ export const PRIMARY: Record<SignInType, string[]> = {
 export function layout(type: SignInType, settings: Record<string, unknown> | undefined) {
   const send = settings?.send_credentials;
   const signed = type === "service_token" && send === "private_key_jwt";
-  const afterSecrets = signed ? ["signing_alg", "key_id"] : [];
+  const afterSecrets = signed ? ["signing_alg", "key_id"] : type === "service_token" && send === "headers" ? ["credential_names"] : [];
   const hidden = new Set<string>();
   if (type === "service_token") {
     if (!signed) hidden.add("signing_alg").add("key_id");

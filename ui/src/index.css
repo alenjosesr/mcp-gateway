@@ -182,8 +182,14 @@ kbd,
 pre,
 .mono {
   font-family: var(--font-mono);
+  /* Identifiers and addresses read literally: no "://" or "->" ligatures. */
+  font-variant-ligatures: none;
   font-size: 0.9em;
   letter-spacing: 0;
+}
+
+.font-mono {
+  font-variant-ligatures: none;
 }
 
 }

@@ -90,6 +90,7 @@ describe("layout", () => {
     expect(signed.hidden.has("signing_alg")).toBe(false);
     const plain = layout("service_token", { send_credentials: "form" });
     expect(plain.afterSecrets).toEqual([]);
+    expect(layout("service_token", { send_credentials: "headers" }).afterSecrets).toEqual(["credential_names"]); // header names right under the secret
     expect(plain.hidden.has("signing_alg") && plain.hidden.has("key_id")).toBe(true);
   });
 
