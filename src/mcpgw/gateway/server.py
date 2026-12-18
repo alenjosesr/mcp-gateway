@@ -177,6 +177,9 @@ def build_mcp(state: GatewayState) -> tuple[FastMCP, SnapshotProvider]:
         middleware=[RefusalLog(state)],
         on_duplicate="error",
         # Lists are per app: a shared cache must never give one app another's list.
+        # The cache is the app's own (FastMCP only sends the hint). A client drops
+        # its cached list when told the list changed, which `snapshot_listener`
+        # does on every change an app can see.
         cache_ttl=30,
         cache_scope="private",
         # A question in the middle of a call may come back to any gateway copy.
@@ -185,6 +188,23 @@ def build_mcp(state: GatewayState) -> tuple[FastMCP, SnapshotProvider]:
         ),
     )
     return mcp, provider
+
+
+def what_apps_see(snapshot: Snapshot) -> frozenset:
+    """Every listed tool each app may use, with the definition it is served from.
+
+    When this changes, connected apps are told to list their tools again. It
+    covers a tool coming or going, a new approved definition, a changed rule,
+    and an app switched off or on. Looking at the tools alone missed the last
+    two, so an app kept its old list until it reconnected.
+    """
+    listed = [t for t in snapshot.tools.values() if t.state == "ok"]
+    return frozenset(
+        (app.id, t.exposed_name, t.definition_id)
+        for app in snapshot.apps.values()
+        for t in listed
+        if rule_matches(app, t)
+    )
 
 
 def snapshot_listener(state: GatewayState, mcp: FastMCP, provider: SnapshotProvider):
@@ -201,7 +221,7 @@ def snapshot_listener(state: GatewayState, mcp: FastMCP, provider: SnapshotProvi
                 si = server.sign_in
                 if si and old_versions.get(si.id) not in (None, si.version):
                     state.keeper.forget(si.id)
-            if new.tool_signature() != old.tool_signature():
+            if what_apps_see(new) != what_apps_see(old):
                 await mcp.notify_tools_changed()
 
     return on_change
