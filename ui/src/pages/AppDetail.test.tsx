@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppDetail, Stats } from "../api/types";
 import { fakeBackend, renderPage } from "../test/render";
+import { RoleProvider, VIEWER_HINT, type Role } from "../lib/role";
 import { AppDetailPage } from "./AppDetail";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -27,14 +28,19 @@ const APP: AppDetail = {
 
 const STATS: Stats = { window: "1h", calls: 42, errors: 5, error_rate: 5 / 42, p95_ms: null, series: [], by_server: [], by_app: [] };
 
-function open() {
+function open(role: Role = "admin", app: AppDetail = APP) {
   const backend = fakeBackend({
-    "GET /api/apps/support-assistant": APP,
+    "GET /api/apps/support-assistant": app,
     "GET /api/servers": [],
     "GET /api/activity/stats": STATS,
     "POST /api/apps/support-assistant/keys": () => ({ key: "mgw_new_secret_key", key_prefix: "mgw_new", expires_at: "2027-06-01T00:00:00Z", connect, connect_servers: {} }),
   });
-  const page = renderPage(<AppDetailPage />, { path: "/apps/:name", url: "/apps/support-assistant" });
+  const page = renderPage(
+    <RoleProvider role={role}>
+      <AppDetailPage />
+    </RoleProvider>,
+    { path: "/apps/:name", url: "/apps/support-assistant" },
+  );
   return { backend, ...page };
 }
 
@@ -166,5 +172,22 @@ describe("saving the rules", () => {
     expect((screen.getByRole("checkbox", { name: /tickets_create_ticket/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole("checkbox", { name: /tickets_get_ticket/ }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole("button", { name: "Save rules" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("a viewer", () => {
+  it("sees the app, its keys and its client IDs, and can change none of them", async () => {
+    const { backend } = open("viewer", { ...APP, oidc_issuer: "https://sso.example.com/realms/acme" });
+    await screen.findByRole("button", { name: "Add a second key" });
+    const locked = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true" && el.getAttribute("title") === VIEWER_HINT;
+    expect(locked(screen.getByRole("switch", { name: "support-assistant switched on" }))).toBe(true);
+    expect(locked(screen.getByRole("button", { name: "Add a second key" }))).toBe(true);
+    for (const del of screen.getAllByRole("button", { name: "Delete" })) expect(locked(del)).toBe(true);
+    expect(locked(screen.getByRole("button", { name: "Save rules" }))).toBe(true);
+    expect(screen.getByText("first key")).toBeTruthy();
+    expect(screen.queryByLabelText("Add a client ID")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add a second key" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(backend.calls.filter((c) => c.method !== "GET")).toEqual([]);
   });
 });

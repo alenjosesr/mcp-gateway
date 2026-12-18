@@ -3,12 +3,13 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { del, enc, get, post } from "../api/client";
-import type { SettingsPage as SettingsData } from "../api/types";
+import type { CompanyLoginStatus, SettingsPage as SettingsData } from "../api/types";
 import { NotificationChannels } from "../components/NotificationChannels";
 import { Table, Td, Th } from "../components/Table";
 import { Empty, ErrorBox, Notice, OneLine, PageHeader, SectionTitle } from "../components/ui/feedback";
 import { ConfirmDialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, Checkbox, Dot, Field, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
+import { EditOnly } from "../lib/role";
 import { ago, duration } from "../lib/format";
 import { LIVE } from "../lib/live";
 
@@ -81,21 +82,23 @@ export function SettingsPage() {
         <Panel className="p-6">
           <SectionTitle aside={`${s.hosts.length} hosts`}>Allowed hosts</SectionTitle>
           <p className="mb-4 text-[13px] text-muted">The gateway connects only to these hosts, for servers and token services alike. Removing one stops its servers at once.</p>
-          <form onSubmit={submit} className="mb-5 grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_170px_auto]">
-            <Field label="Host">{(p) => <Input {...p} mono placeholder="tickets.example.com" value={host} onChange={(e) => setHost(e.target.value)} />}</Field>
-            <Field label="Where">
-              {(p) => (
-                <Select {...p} value={kind} onChange={(e) => setKind(e.target.value as "internal" | "public")}>
-                  <option value="internal">Our network</option>
-                  <option value="public">Public internet</option>
-                </Select>
-              )}
-            </Field>
-            <Button type="submit" busy={add.isPending} disabled={!host.trim()}>
-              Allow host
-            </Button>
-            <Checkbox className="sm:col-span-3" label="Allow plain HTTP" help="Only for a laptop or traffic inside one cluster." checked={http} onChange={(e) => setHttp(e.target.checked)} />
-          </form>
+          <EditOnly>
+            <form onSubmit={submit} className="mb-5 grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_170px_auto]">
+              <Field label="Host">{(p) => <Input {...p} mono placeholder="tickets.example.com" value={host} onChange={(e) => setHost(e.target.value)} />}</Field>
+              <Field label="Where">
+                {(p) => (
+                  <Select {...p} value={kind} onChange={(e) => setKind(e.target.value as "internal" | "public")}>
+                    <option value="internal">Our network</option>
+                    <option value="public">Public internet</option>
+                  </Select>
+                )}
+              </Field>
+              <Button type="submit" busy={add.isPending} disabled={!host.trim()}>
+                Allow host
+              </Button>
+              <Checkbox className="sm:col-span-3" label="Allow plain HTTP" help="Only for a laptop or traffic inside one cluster." checked={http} onChange={(e) => setHttp(e.target.checked)} />
+            </form>
+          </EditOnly>
           <ErrorBox error={add.error} what="Allowing the host" className="mb-4" />
           {s.hosts.length === 0 ? (
             <Empty title="No hosts allowed" text="Hosts are added when you add a server. You can also add one here." />
@@ -127,7 +130,7 @@ export function SettingsPage() {
                       )}
                     </Td>
                     <Td className="text-right">
-                      <Button variant="danger" size="sm" onClick={() => setRemoving(h.host)}>
+                      <Button variant="danger" size="sm" onClick={() => setRemoving(h.host)} edits>
                         Remove
                       </Button>
                     </Td>
@@ -179,7 +182,7 @@ export function SettingsPage() {
               <Row label="Logs kept">{r.log_days} days</Row>
               <Row label="Logs name people">{{ id: "by user ID", hash: "by a hash of the user ID", none: "no" }[r.log_people] ?? String(r.log_people)}</Row>
               <Row label="Local setup">{r.local_setup ? <Badge tone="warn">on</Badge> : "off"}</Row>
-              <Row label="Company login">{r.company_login ? "on" : "not set up"}</Row>
+              <CompanyLogin status={r.company_login} />
               <Row label="Metrics">{r.metrics ? "on, with a bearer token" : "off"}</Row>
               <Row label="Trace link" stacked={!!r.trace_link}>
                 {r.trace_link ? <OneLine value={r.trace_link} copyLabel="Copy trace link" /> : "not set"}
@@ -210,6 +213,36 @@ export function SettingsPage() {
         <p>Servers and token services on this host stop working at once.</p>
         <ErrorBox error={remove.error} what="Removing the host" className="mt-3" />
       </ConfirmDialog>
+    </>
+  );
+}
+
+/** Company login: where it is, what uses it, who may use the console, and whether it answers. */
+function CompanyLogin({ status: c }: { status: CompanyLoginStatus }) {
+  if (!c.issuer) return <Row label="Company login">not set up</Row>;
+  const groups = (list: string[]) => (list.length ? list.map((g) => <code key={g} className="mr-2 font-mono text-[12.5px]">{g}</code>) : "none");
+  return (
+    <>
+      <Row label="Company login" stacked>
+        <OneLine value={c.issuer} copyLabel="Copy company login address" />
+      </Row>
+      <Row label="Apps">{c.apps ? "may call /mcp with its tokens" : "off"}</Row>
+      <Row label="Console sign-in">
+        {c.console ? (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            on, as {c.client_id && <code className="font-mono text-[12.5px]">{c.client_id}</code>}
+            {c.answers === false ? <Badge tone="bad">not answering</Badge> : <Badge tone="ok">answering</Badge>}
+          </span>
+        ) : (
+          "off"
+        )}
+      </Row>
+      {c.console && (
+        <>
+          <Row label="Admin groups">{groups(c.admin_groups)}</Row>
+          <Row label="Viewer groups">{groups(c.viewer_groups)}</Row>
+        </>
+      )}
     </>
   );
 }

@@ -1,11 +1,19 @@
-/** First-time setup (one-time link with the token in the URL fragment) and login. */
+/**
+ * First-time setup (one-time link with the token in the URL fragment) and login.
+ *
+ * With company login on (MCPGW_UI_OIDC_CLIENT_ID), the login page leads with
+ * "Sign in with <company>", a plain link to /api/auth/oidc/start. The local
+ * admin's password stays behind a small "Local admin" link: the way in when
+ * the company login is down. A refused company login comes back as
+ * /login?error=<code> (src/mcpgw/console_login.py), explained here.
+ */
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import type { AuthState } from "../api/types";
-import { ErrorBox } from "../components/ui/feedback";
-import { Button, Field, Input } from "../components/ui/primitives";
+import { ErrorBox, Notice } from "../components/ui/feedback";
+import { Button, buttonClass, Field, Input } from "../components/ui/primitives";
 
 function AuthShell({ title, intro, children }: { title: string; intro: ReactNode; children: ReactNode }) {
   return (
@@ -106,7 +114,88 @@ export function SetupPage({ setupNeeded }: { setupNeeded: boolean }) {
   );
 }
 
-export function LoginPage() {
+/** What a refused company login means, by the code in /login?error=. */
+function companyError(code: string, company: string): { title: string; text: ReactNode } | null {
+  switch (code) {
+    case "no-access":
+      return {
+        title: "You don't have access to this console yet",
+        text: (
+          <>
+            You signed in with {company}, but you aren't in a group that may use this console. Ask an admin of this
+            gateway to add you to its admin or viewer group, then sign in again.
+          </>
+        ),
+      };
+    case "unavailable":
+      return { title: `${cap(company)} isn't answering`, text: "Try again in a moment. If it stays down, an admin can use the local admin below." };
+    case "expired":
+      return { title: "The sign-in took too long", text: "It started more than 10 minutes ago, or in another browser. Please sign in again." };
+    case "refused":
+      return { title: "The sign-in was cancelled", text: `${cap(company)} didn't sign you in. You can try again.` };
+    case "state":
+    case "token":
+    case "exchange":
+      return {
+        title: "The sign-in couldn't be checked",
+        text: "So it was stopped, and nobody was signed in. Please try again. If it keeps happening, the gateway's log says why.",
+      };
+    default:
+      return null;
+  }
+}
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+export function LoginPage({ companyLogin = null, setupNeeded = false }: { companyLogin?: string | null; setupNeeded?: boolean }) {
+  const [localAdmin, setLocalAdmin] = useState(!companyLogin);
+  const errorCode = new URLSearchParams(window.location.search).get("error") ?? "";
+  const refused = companyLogin ? companyError(errorCode, companyLogin) : null;
+
+  if (!companyLogin) {
+    return (
+      <AuthShell title="Log in" intro={<>Log in as <code className="text-ink">admin</code>.</>}>
+        <PasswordForm />
+      </AuthShell>
+    );
+  }
+  return (
+    <AuthShell title="Sign in" intro="Sign in to the gateway's console.">
+      <div className="grid gap-4">
+        {refused && (
+          <Notice tone={errorCode === "no-access" ? "info" : "warn"} title={refused.title}>
+            <p className="text-[13px]">{refused.text}</p>
+          </Notice>
+        )}
+        <a href="/api/auth/oidc/start" className={buttonClass("primary", "md", "w-full")}>
+          Sign in with {companyLogin}
+        </a>
+      </div>
+      <div className="mt-6 border-t border-rule pt-4">
+        {localAdmin ? (
+          <div className="grid gap-3">
+            <p className="text-[12.5px] text-muted">
+              Local admin: the way in when {companyLogin} is down.
+              {setupNeeded && " Its password isn't set yet: run mcpgw admin-link where the gateway runs."}
+            </p>
+            {!setupNeeded && <PasswordForm autoFocus />}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setLocalAdmin(true)}
+            className="text-[12.5px] text-muted underline-offset-2 hover:text-ink hover:underline"
+          >
+            Local admin
+          </button>
+        )}
+      </div>
+    </AuthShell>
+  );
+}
+
+/** The local admin's password. */
+function PasswordForm({ autoFocus = true }: { autoFocus?: boolean }) {
   const queryClient = useQueryClient();
   const [password, setPassword] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -122,6 +211,7 @@ export function LoginPage() {
         body: { username: "admin", password },
         quiet401: true,
       });
+      history.replaceState(null, "", "/"); // drop any ?error= from a company login
       queryClient.setQueryData(["auth"], state);
     } catch (err) {
       setError(err);
@@ -131,17 +221,15 @@ export function LoginPage() {
   };
 
   return (
-    <AuthShell title="Log in" intro={<>Log in as <code className="text-ink">admin</code>.</>}>
-      <form onSubmit={submit} className="grid gap-4">
-        <input type="hidden" name="username" value="admin" autoComplete="username" />
-        <Field label="Password">
-          {(p) => <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus required />}
-        </Field>
-        <ErrorBox error={error} what="Logging in" who="Forgot the password? Run mcpgw admin-link where the gateway runs to set a new one." />
-        <Button type="submit" busy={busy} disabled={!password}>
-          Log in
-        </Button>
-      </form>
-    </AuthShell>
+    <form onSubmit={submit} className="grid gap-4">
+      <input type="hidden" name="username" value="admin" autoComplete="username" />
+      <Field label="Password">
+        {(p) => <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus={autoFocus} required />}
+      </Field>
+      <ErrorBox error={error} what="Logging in" who="Forgot the password? Run mcpgw admin-link where the gateway runs to set a new one." />
+      <Button type="submit" busy={busy} disabled={!password}>
+        Log in
+      </Button>
+    </form>
   );
 }

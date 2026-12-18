@@ -444,9 +444,15 @@ We can't use FastMCP's `client_id` value here. If a token has no client ID, Fast
 
 - **Without company login:** one local admin with a password (hashed with scrypt, attempts limited). `mcpgw admin-link` keeps working later too, as the way in when the company login is down.
 - **With company login (release 2):** `MCPGW_ADMIN_GROUPS` says who is an admin. It must be set. Everyone else who logs in is a viewer only if they are in `MCPGW_VIEWER_GROUPS`, otherwise they get no access.
+
+  How it works (`src/mcpgw/console_login.py`): the console has its own OIDC client (`MCPGW_UI_OIDC_CLIENT_ID`, and a secret when the client is confidential) at the same issuer and preset as company tokens. It uses the authorization code flow with PKCE (S256). `state`, `nonce` and the PKCE verifier travel in a cookie only the two login endpoints see: encrypted and signed with a key derived from the encryption key, valid for 10 minutes, HttpOnly, SameSite=Lax (it must come back on the login's redirect, which is a navigation from another site). The redirect URI is `MCPGW_UI_URL` plus `/api/auth/oidc/callback`. The callback refuses a `state` that isn't the cookie's, an `iss` parameter naming another login (RFC 9207), and a code the login won't exchange, such as a replayed one. The ID token is checked by the same code as company tokens on `/mcp` (signature with a public key, issuer, expiry with 30 s of leeway), with the console's client ID as audience, the cookie's `nonce`, and `azp`, when present, equal to the client ID. Groups come from the ID token's groups claim, or from userinfo when the ID token has none and userinfo names the same `sub`.
+
+  The result is an ordinary UI session (below) that records the role, the login method and the person's name. The role is decided once, at login: a session doesn't follow group changes at the login, which take effect at the next login. A session also records a digest of `MCPGW_ADMIN_GROUPS` and `MCPGW_VIEWER_GROUPS`, so changing those settings, or switching company login for the console off, ends the company sessions made under the old ones. Someone in neither group sees a "no access" page, and no session is made. Logging out ends the session and, when the discovery document names an `end_session_endpoint`, sends the browser there (RP-initiated logout with `client_id` and `post_logout_redirect_uri`; we keep no ID token, so the login may ask to confirm). A company user whose name is `admin` is recorded as `admin (company login)`, so the change log can't confuse them with the local admin.
 - **Scripts** use an **admin key** with named permissions (`apply`, `propose`), an expiry date and one source.
 
-**The admin API never accepts a token or key made for `/mcp`.** An AI app may hold an admin's token. If that token worked on the admin API, a tricked model could give itself new rules. UI logins are stored in Postgres, last 8 hours and can be ended from the UI.
+**The admin API never accepts a token or key made for `/mcp`.** An AI app may hold an admin's token. If that token worked on the admin API, a tricked model could give itself new rules. UI logins are stored in Postgres, last 8 hours and can be ended from the UI. The console's session cookie never works on `/mcp` either.
+
+**Roles on the server.** Every admin endpoint says what it needs, not how it was proven: `current_viewer` (anyone logged in, for reads that hold no secret) or `current_editor` (may change things, for every POST, PUT, PATCH and DELETE). Both resolve a *principal*: a name for the change log, a role and a method. A test walks every route of the app and fails for a change without `current_editor`, or a read without a login; the only exceptions are the login endpoints and Try it's explanation, which changes nothing. Admin keys (`apply`, `propose`) plug in as one more way to resolve a principal, with editor rights limited to their own source.
 
 ### People in desktop AI apps (release 4)
 
@@ -679,7 +685,7 @@ This route gives up real protection. The UI says so when you switch it on:
 | Role | Can | Release |
 |---|---|---|
 | Admin | Everything | 1 |
-| Viewer | See everything except secrets | 2 |
+| Viewer | See everything except secrets. The UI dims every control that changes something ("Viewers can't change this"); the server refuses the change anyway | 2 |
 | Server owner (the server's *owner group*) | Edit that server's title, description and limits. Approve its tools if an admin allows it. Not its address, sign-in, review settings or direct access | 2 |
 
 **How it's built.** React, TypeScript and Vite, with Tailwind, shadcn/ui components and TanStack Query. The API client is generated from FastAPI's OpenAPI description, so the two can't drift apart. Sign-in forms are generated from each type's settings model. The finished files are copied into the Python image.
@@ -823,7 +829,10 @@ There are two kinds, kept apart on purpose.
 | `MCPGW_OIDC_PRESET` | required with the issuer | `keycloak`, `entra`, `okta`, `auth0` or `generic`: client ID claims and the person test |
 | `MCPGW_OIDC_PERSON_CLAIM` | empty | `generic` only: the claim that marks a person, `claim` or `claim=value` |
 | `MCPGW_OIDC_CLIENT_ID_CLAIMS`, `MCPGW_OIDC_GROUPS_CLAIM` | from the preset, `groups` | Other claim names |
-| `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Company login for the UI (release 2) |
+| `MCPGW_UI_OIDC_CLIENT_ID` | empty | Company login for the console: its own OIDC client at `MCPGW_OIDC_ISSUER` (release 2) |
+| `MCPGW_UI_OIDC_CLIENT_SECRET` | empty | That client's secret when it is confidential. Or `MCPGW_UI_OIDC_CLIENT_SECRET_FILE` |
+| `MCPGW_UI_OIDC_NAME`, `MCPGW_UI_OIDC_SCOPES` | `company login`, `openid profile email` | The name on the "Sign in with" button; the scopes asked for |
+| `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Who is an admin or a viewer of the console. `MCPGW_ADMIN_GROUPS` is required with `MCPGW_UI_OIDC_CLIENT_ID` (release 2) |
 
 **What it manages: servers, sign-ins, apps and rules.** These live in the database and come from the UI or a file.
 
@@ -890,6 +899,8 @@ Plain Kustomize first, because `kubectl` and `oc` include it.
 | A redirect carries a key to another site | Redirects are never followed. FastMCP switches them on by default, so a test guards this |
 | Someone skips the gateway | Network rules, plus servers that accept only the gateway's tokens |
 | Another website uses the admin's browser or a local gateway | Strict `Host` and `Origin` checks on `/mcp` and the UI, same-site cookies, a required header on every change |
+| Someone slips their own company login into an admin's browser, or replays a login | The login's `state` and `nonce` are bound to a short-lived cookie in the browser that started it; PKCE; the login refuses a used code; a redirect naming another issuer is refused |
+| A viewer changes something | Every changing endpoint needs the editor role on the server; a test fails for a route without it |
 | The database is stolen | Secrets and tokens are encrypted, and the key isn't in the database. Keys and sessions are stored as hashes |
 | A secret appears in an error or a log | Every credential we sent is replaced with `***` in results, errors, UI messages and logs. Secrets have their own type that prints as `***`. The HTTP library's request log is off. A test searches all output for known secrets |
 | A server uses the app's model, or sends the user a link | Both are refused. Form questions always start with the server's name |
@@ -1030,6 +1041,7 @@ We build our own because we want a **small** one: one image, one database, tool 
 - **Tools only** in the first releases. Prompts, resources and interactive MCP Apps come later.
 - **Limits count per gateway copy.** With 3 copies, an app can make up to 3 times its limit. An exact shared limit would put the database in every call.
 - **FastMCP moves fast.** We pin the exact version and upgrade on purpose, with the tests from section 22.
+- **A console session keeps its role for up to 8 hours.** Someone removed from an admin group at the company login stays an admin until their session ends or they log out. Changing `MCPGW_ADMIN_GROUPS` or `MCPGW_VIEWER_GROUPS` ends every company session at once.
 - **The gateway is in front of every tool.** If all copies stop, all calls stop. That is the price of one place to check.
 
 ---

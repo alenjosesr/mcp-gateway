@@ -240,7 +240,7 @@ function Unused({ b, unused, blocked, onRemove }: { b: AppBudget; unused: Budget
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[14px] font-semibold text-ink">{b.unused_known ? `Not called in the last ${plural(days, "day")}` : "Not called yet"}</h3>
         {unused.length > 1 && (
-          <Button variant="danger" size="sm" disabled={blocked} onClick={() => onRemove(unused.map((t) => t.name))}>
+          <Button variant="danger" size="sm" disabled={blocked} onClick={() => onRemove(unused.map((t) => t.name))} edits>
             Remove all {unused.length} ({approxTokens(saved)} tokens)
           </Button>
         )}
@@ -259,7 +259,7 @@ function Unused({ b, unused, blocked, onRemove }: { b: AppBudget; unused: Budget
               {t.name}
             </code>
             <span className="text-[12.5px] tabular-nums text-muted">{approxTokens(t.tokens)} tokens</span>
-            <Button variant="danger" size="sm" disabled={blocked} onClick={() => onRemove([t.name])} aria-label={`Remove ${t.name} from ${b.app}`}>
+            <Button variant="danger" size="sm" disabled={blocked} edits onClick={() => onRemove([t.name])} aria-label={`Remove ${t.name} from ${b.app}`}>
               Remove
             </Button>
           </li>

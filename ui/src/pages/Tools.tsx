@@ -30,7 +30,7 @@ export function ToolsPage() {
         {tools.isPending ? (
           <LoadingRows />
         ) : tools.data?.length === 0 ? (
-          <Empty title="No tools yet" text="Tools appear when a server is switched on and its tools are approved." action={{ label: "Add a server", to: "/servers/new" }} />
+          <Empty title="No tools yet" text="Tools appear when a server is switched on and its tools are approved." action={{ label: "Add a server", to: "/servers/new" , edits: true }} />
         ) : rows.length === 0 ? (
           <Empty title="Nothing matches" text={`No tool, server or app contains “${q}”.`} action={{ label: "Clear the search", onClick: () => setQ("") }} />
         ) : (

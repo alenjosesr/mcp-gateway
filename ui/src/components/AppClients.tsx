@@ -11,6 +11,7 @@ import { Table, Td, Th } from "./Table";
 import { ErrorBox, Notice } from "./ui/feedback";
 import { useToast } from "./ui/overlay";
 import { Button, Input, Panel } from "./ui/primitives";
+import { EditOnly } from "../lib/role";
 
 export function AppClients({ app, clients, issuer, onChange }: { app: string; clients: AppClient[]; issuer: string | null; onChange: () => void }) {
   const toast = useToast();
@@ -63,7 +64,7 @@ export function AppClients({ app, clients, issuer, onChange }: { app: string; cl
                     </Td>
                     <Td className="text-muted">{c.last_seen_at ? ago(c.last_seen_at) : "not yet"}</Td>
                     <Td className="text-right">
-                      <Button variant="danger" size="sm" onClick={() => remove.mutate(c)} busy={remove.isPending && remove.variables?.id === c.id} aria-label={`Remove ${c.client_id}`}>
+                      <Button variant="danger" size="sm" onClick={() => remove.mutate(c)} edits busy={remove.isPending && remove.variables?.id === c.id} aria-label={`Remove ${c.client_id}`}>
                         Remove
                       </Button>
                     </Td>
@@ -72,15 +73,17 @@ export function AppClients({ app, clients, issuer, onChange }: { app: string; cl
               </tbody>
             </Table>
           )}
-          <form onSubmit={submit} className="mt-3 flex flex-wrap items-center gap-2">
-            <label htmlFor="add-client-id" className="text-[13px] text-muted">
-              Add a client ID
-            </label>
-            <Input id="add-client-id" mono className="max-w-[300px]" value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="support-assistant" maxLength={200} />
-            <Button type="submit" variant="quiet" size="sm" busy={add.isPending} disabled={!clientId.trim()}>
-              Add
-            </Button>
-          </form>
+          <EditOnly>
+            <form onSubmit={submit} className="mt-3 flex flex-wrap items-center gap-2">
+              <label htmlFor="add-client-id" className="text-[13px] text-muted">
+                Add a client ID
+              </label>
+              <Input id="add-client-id" mono className="max-w-[300px]" value={clientId} onChange={(e) => setClientId(e.target.value)} placeholder="support-assistant" maxLength={200} />
+              <Button type="submit" variant="quiet" size="sm" busy={add.isPending} disabled={!clientId.trim()}>
+                Add
+              </Button>
+            </form>
+          </EditOnly>
           <p className="mt-2 text-[12.5px] text-muted">
             From <code className="font-mono">{issuer}</code>.
           </p>

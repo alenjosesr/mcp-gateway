@@ -193,10 +193,10 @@ function ApprovalCard({ a }: { a: Approval }) {
 
       <ErrorBox error={approve.error ?? reject.error} what={approve.error ? "Approving" : "Keeping it hidden"} className="mt-4" />
       <div className="mt-5 flex justify-end gap-2">
-        <Button variant="quiet" onClick={() => reject.mutate()} busy={reject.isPending} disabled={approve.isPending}>
+        <Button variant="quiet" onClick={() => reject.mutate()} busy={reject.isPending} disabled={approve.isPending} edits>
           Keep hidden
         </Button>
-        <Button onClick={() => approve.mutate()} busy={approve.isPending} disabled={reject.isPending || (hidden && !confirmHidden) || (!!a.name_problem && !!renameError)}>
+        <Button onClick={() => approve.mutate()} edits busy={approve.isPending} disabled={reject.isPending || (hidden && !confirmHidden) || (!!a.name_problem && !!renameError)}>
           Approve
         </Button>
       </div>

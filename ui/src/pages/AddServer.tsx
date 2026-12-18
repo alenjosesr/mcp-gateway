@@ -551,7 +551,7 @@ function SignInStep({
           <Button variant="quiet" onClick={onBack} className="sm:order-1">
             Back
           </Button>
-          <Button type="submit" busy={saving} disabled={missing.length > 0} aria-describedby={missing.length > 0 ? "still-needed" : undefined} className={cx("sm:order-3", missing.length === 0 && "sm:ml-auto")}>
+          <Button type="submit" edits busy={saving} disabled={missing.length > 0} aria-describedby={missing.length > 0 ? "still-needed" : undefined} className={cx("sm:order-3", missing.length === 0 && "sm:ml-auto")}>
             Save draft and test
           </Button>
         </div>
@@ -671,7 +671,7 @@ function TestStep({
       <div className="flex items-center justify-between gap-2 border-t border-rule pt-5">
         <div className="flex gap-2">
           {onStartOver && (
-            <Button variant="quiet" onClick={onStartOver} busy={startingOver}>
+            <Button variant="quiet" onClick={onStartOver} busy={startingOver} edits>
               Back to change settings
             </Button>
           )}
@@ -726,7 +726,7 @@ function ToolsStep({ name, onBack, onNext }: { name: string; onBack: () => void;
           </p>
         </div>
         {simple.length > 1 && (
-          <Button variant="quiet" onClick={() => decide(simple, "approve")} busy={busy === "all"}>
+          <Button variant="quiet" onClick={() => decide(simple, "approve")} busy={busy === "all"} edits>
             Approve all {simple.length}
           </Button>
         )}
@@ -762,10 +762,10 @@ function ToolsStep({ name, onBack, onNext }: { name: string; onBack: () => void;
                 </div>
                 {!a.hidden_characters.length && !a.name_problem && (
                   <div className="flex gap-2">
-                    <Button variant="quiet" size="sm" onClick={() => decide([a], "reject")} disabled={!!busy}>
+                    <Button variant="quiet" size="sm" onClick={() => decide([a], "reject")} disabled={!!busy} edits>
                       Keep hidden
                     </Button>
-                    <Button size="sm" onClick={() => decide([a], "approve")} busy={busy === a.id} disabled={!!busy && busy !== a.id}>
+                    <Button size="sm" onClick={() => decide([a], "approve")} busy={busy === a.id} disabled={!!busy && busy !== a.id} edits>
                       Approve
                     </Button>
                   </div>
@@ -819,7 +819,7 @@ function AppsStep({ name, onBack }: { name: string; onBack: () => void }) {
         {on ? (
           <Badge tone="ok">on</Badge>
         ) : (
-          <Button onClick={() => switchOn.mutate()} busy={switchOn.isPending}>
+          <Button onClick={() => switchOn.mutate()} busy={switchOn.isPending} edits>
             Switch on
           </Button>
         )}
@@ -836,7 +836,7 @@ function AppsStep({ name, onBack }: { name: string; onBack: () => void }) {
           <ButtonLink variant="quiet" to={`/servers/${enc(name)}`}>
             Open the server page
           </ButtonLink>
-          <Button onClick={() => navigate(`/apps/new?server=${enc(name)}`)} disabled={!on}>
+          <Button onClick={() => navigate(`/apps/new?server=${enc(name)}`)} disabled={!on} edits>
             Create an app
           </Button>
         </div>
