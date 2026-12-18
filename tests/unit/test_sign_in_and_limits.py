@@ -223,7 +223,7 @@ def test_secret_header_value_needed():
 
 def test_form_schemas_cover_every_type():
     schemas = form_schemas()
-    assert set(schemas) == {"none", "fixed", "basic", "service_token"}
+    assert set(schemas) == {"none", "fixed", "basic", "service_token", "token_file"}
     assert schemas["service_token"]["secrets"] == ["client_secret"]
 
 
@@ -269,6 +269,32 @@ async def test_metadata_always_blocked(monkeypatch):
     with pytest.raises(EgressDenied):
         await check_url("http://host.containers.internal/", hosts, local_setup=False)
     await check_url("http://host.containers.internal/", hosts, local_setup=True)
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["100.100.100.200", "fd20:ce::254", "fd00:ec2::254", "169.254.169.254"],
+)
+async def test_cloud_metadata_blocked_even_for_internal_hosts(monkeypatch, address):
+    """Alibaba (100.100.100.200) and GCP IPv6 (fd20:ce::254) metadata aren't link-local."""
+
+    async def fake(host, port):
+        return [address]
+
+    monkeypatch.setattr("mcpgw.egress._resolve", fake)
+    monkeypatch.setattr("mcpgw.egress._DNS", {})  # no answer cached by another case
+    hosts = {"meta": HostRule("meta", "internal", True)}
+    with pytest.raises(EgressDenied, match="metadata"):
+        await check_url("http://meta/", hosts, local_setup=False)
+
+
+async def test_neighbour_of_metadata_address_is_allowed_for_internal_hosts(monkeypatch):
+    async def fake(host, port):
+        return ["fd20:ce::253"]
+
+    monkeypatch.setattr("mcpgw.egress._resolve", fake)
+    monkeypatch.setattr("mcpgw.egress._DNS", {})
+    await check_url("http://meta/", {"meta": HostRule("meta", "internal", True)}, local_setup=False)
 
 
 # -- limits -------------------------------------------------------------------------------

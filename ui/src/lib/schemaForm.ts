@@ -51,6 +51,12 @@ export const LABELS: Record<string, string> = {
   username: "Username",
   extra_headers: "Extra headers",
   ca_pem: "Company CA certificate (PEM)",
+  client_cert_pem: "Client certificate (PEM)",
+  client_cert_file: "Client certificate file",
+  client_key_file: "Client key file",
+  path: "Token file",
+  signing_alg: "Signing algorithm",
+  key_id: "Key ID (kid)",
 };
 
 export const HELP: Record<string, string> = {
@@ -63,12 +69,19 @@ export const HELP: Record<string, string> = {
   send_resource: "Tells the token service which server the token is for. Switch it off if the service rejects unknown fields.",
   new_token_cancels_old: "Switch on if fetching a token makes the previous one stop working.",
   extra_fields: "Sent with the token request, such as scope.",
+  path: "A file in the gateway's secrets folder (MCPGW_SECRETS_DIR, usually /run/secrets/mcpgw), for example tickets/token. The platform replaces it; the gateway reads it again when it changes.",
+  client_cert_pem: "For servers that check who connects (mTLS). Paste the certificate; its private key is asked for above.",
+  client_cert_file: "Or a file in the secrets folder that your platform keeps up to date, for example tickets/tls.crt. Leave empty when you paste the certificate.",
+  client_key_file: "The private key file next to it, for example tickets/tls.key.",
+  signing_alg: "Only for a signed assertion. RS256 for an RSA key, ES256 for an EC key on P-256.",
+  key_id: "Only for a signed assertion, if the token service asks which key signed it.",
 };
 
 /** Order of the fields in "More settings": the ones people change most come first. */
 export const ORDER = [
-  "send_credentials", "credential_names", "response", "attach", "grant_type", "extra_fields",
+  "send_credentials", "signing_alg", "key_id", "credential_names", "response", "attach", "grant_type", "extra_fields",
   "method", "send_resource", "default_lifetime_s", "new_token_cancels_old", "extra_headers", "ca_pem",
+  "client_cert_pem", "client_cert_file", "client_key_file",
 ];
 
 export function byOrder(a: FieldSpec, b: FieldSpec): number {
@@ -84,6 +97,7 @@ const OPTION_LABELS: Record<string, Record<string, string>> = {
     json: "JSON body",
     headers: "Custom headers",
     query: "URL query (ends up in logs)",
+    private_key_jwt: "Signed with a private key (private_key_jwt, no shared secret)",
   },
 };
 
@@ -93,13 +107,22 @@ export const PRIMARY: Record<SignInType, string[]> = {
   fixed: ["header", "prefix"],
   basic: ["username"],
   service_token: ["token_url", "client_id"],
+  token_file: ["path", "header", "prefix"],
 };
 
 export const SECRET_LABELS: Record<string, { label: string; help?: string }> = {
   client_secret: { label: "Client secret" },
   value: { label: "Value", help: "The API key or token itself." },
   password: { label: "Password" },
+  private_key: {
+    label: "Private key (PEM)",
+    help: "Signs a short assertion for each token request; the token service checks it with your public key. Stored encrypted. Nobody can read it back.",
+  },
+  client_key: { label: "Client certificate's private key (PEM)", help: "Stored encrypted. Nobody can read it back, including you." },
 };
+
+/** Secrets that are PEM text: typed into a text area, because a one-line field drops line breaks. */
+export const MULTILINE_SECRETS = new Set(["private_key", "client_key"]);
 
 export const TYPE_LABELS: Record<SignInType, { label: string; help: string }> = {
   service_token: {
@@ -108,6 +131,10 @@ export const TYPE_LABELS: Record<SignInType, { label: string; help: string }> = 
   },
   fixed: { label: "API key or fixed token", help: "The same header goes with every request." },
   basic: { label: "Username and password", help: "HTTP Basic." },
+  token_file: {
+    label: "Token file from the platform",
+    help: "A token your platform puts in a file and replaces, such as a Kubernetes service account token.",
+  },
   none: { label: "No sign-in", help: "Only for servers on a private network." },
 };
 
@@ -140,7 +167,7 @@ function kindOf(key: string, s: JsonSchema, root: JsonSchema): FieldKind {
   if (s.type === "array") return "headers";
   if (s.type === "object" && s.properties) return "object";
   if (s.type === "object") return "map";
-  if (key === "ca_pem") return "text";
+  if (key === "ca_pem" || key === "client_cert_pem") return "text";
   void root;
   return "string";
 }
@@ -223,12 +250,18 @@ export interface HeaderRow {
   value: string | null;
 }
 
-/** Secret inputs a type needs: its own secret fields plus one per secret extra header. */
-export function secretKeys(typeSecrets: string[], headers: HeaderRow[] | undefined): string[] {
-  return [
-    ...typeSecrets,
-    ...(headers ?? []).filter((h) => h.secret && h.name.trim()).map((h) => `header:${h.name.trim()}`),
-  ];
+/**
+ * Secret inputs a sign-in needs: its type's secret fields plus one per secret
+ * extra header. Mirrors `secret_fields` in sign_in/types.py: a signed assertion
+ * needs a private key instead of a client secret, and a pasted client
+ * certificate needs its key.
+ */
+export function secretKeys(typeSecrets: string[], settings: Record<string, unknown> | undefined): string[] {
+  let own = typeSecrets;
+  if (settings?.send_credentials === "private_key_jwt") own = ["private_key"];
+  if (typeof settings?.client_cert_pem === "string" && settings.client_cert_pem.trim()) own = [...own, "client_key"];
+  const headers = (settings?.extra_headers as HeaderRow[] | undefined) ?? [];
+  return [...own, ...headers.filter((h) => h.secret && h.name.trim()).map((h) => `header:${h.name.trim()}`)];
 }
 
 /** Merge stored settings over the defaults, so the form shows what is saved. */

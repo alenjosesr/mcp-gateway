@@ -25,8 +25,8 @@ from mcpgw.db.models import (
 from mcpgw.egress import LOCAL_HOST_NAMES, host_of
 from mcpgw.names import check_name
 from mcpgw.registry.changes import record
+from mcpgw.registry.snapshot import TOKEN_TYPES, binding_problem
 from mcpgw.registry.snapshot import _sign_in as sign_in_snap
-from mcpgw.registry.snapshot import binding_problem
 from mcpgw.sign_in import store
 from mcpgw.sign_in.types import parse_settings
 
@@ -38,7 +38,7 @@ class SignInChoice(BaseModel):
 
     mode: Literal["new", "existing", "none"] = "none"
     name: str | None = None
-    type: Literal["none", "fixed", "basic", "service_token"] = "none"
+    type: Literal["none", "fixed", "basic", "service_token", "token_file"] = "none"
     settings: dict = Field(default_factory=dict)
     secrets: dict[str, str] | None = None
 
@@ -159,7 +159,7 @@ def _needs_confirmation(row: SignIn) -> bool:
     sends a secret as it is gets the secret entered again instead, which
     confirms the address too.
     """
-    if row.type != "service_token":
+    if row.type not in TOKEN_TYPES:
         return False
     settings = parse_settings({**row.settings, "type": row.type})
     return not any(h.secret for h in settings.extra_headers)
