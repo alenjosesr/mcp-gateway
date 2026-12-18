@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { del, enc, get, post } from "../api/client";
 import type { SettingsPage as SettingsData } from "../api/types";
 import { Table, Td, Th } from "../components/Table";
-import { Empty, ErrorBox, Notice, PageHeader, SectionTitle } from "../components/ui/feedback";
+import { Empty, ErrorBox, Notice, OneLine, PageHeader, SectionTitle } from "../components/ui/feedback";
 import { ConfirmDialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, Checkbox, Dot, Field, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
 import { ago } from "../lib/format";
@@ -114,7 +114,7 @@ export function SettingsPage() {
                     <Td>{h.allow_http ? <Badge tone="warn">plain HTTP allowed</Badge> : <span className="text-muted">HTTPS only</span>}</Td>
                     <Td className="text-muted">{h.sources.join(", ")}</Td>
                     <Td className="text-right">
-                      <Button variant="ghost" size="sm" onClick={() => setRemoving(h.host)}>
+                      <Button variant="danger" size="sm" onClick={() => setRemoving(h.host)}>
                         Remove
                       </Button>
                     </Td>
@@ -152,14 +152,14 @@ export function SettingsPage() {
             <SectionTitle>This installation</SectionTitle>
             <dl className="grid gap-2 text-[13px]">
               <Row label="Version">{s.version}</Row>
-              <Row label="Gateway address">
-                <code className="[overflow-wrap:anywhere] font-mono text-[12.5px]">{r.public_url}</code>
+              <Row label="Gateway address" stacked>
+                <OneLine value={r.public_url} copyLabel="Copy gateway address" />
               </Row>
-              <Row label="UI address">
-                <code className="[overflow-wrap:anywhere] font-mono text-[12.5px]">{r.ui_url}</code>
+              <Row label="UI address" stacked>
+                <OneLine value={r.ui_url} copyLabel="Copy UI address" />
               </Row>
-              <Row label="Token audience">
-                <code className="[overflow-wrap:anywhere] font-mono text-[12.5px]">{r.audience}</code>
+              <Row label="Token audience" stacked>
+                <OneLine value={r.audience} copyLabel="Copy token audience" />
               </Row>
               <Row label="Runs without database for">{r.max_stale}</Row>
               <Row label="Logs kept">{r.log_days} days</Row>
@@ -185,9 +185,10 @@ export function SettingsPage() {
   );
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+/** `stacked`: the label sits above the value, so a long address gets the full width. */
+function Row({ label, children, stacked }: { label: string; children: React.ReactNode; stacked?: boolean }) {
   return (
-    <div className="grid grid-cols-[150px_minmax(0,1fr)] gap-2">
+    <div className={stacked ? "grid gap-1" : "grid grid-cols-[150px_minmax(0,1fr)] gap-2"}>
       <dt className="text-muted">{label}</dt>
       <dd className="text-ink">{children}</dd>
     </div>

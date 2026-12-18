@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.helpers import SAMPLE_DOCS_KEY, docs_body
+from tests.helpers import SAMPLE_DOCS_KEY, docs_body, eventually
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -91,3 +91,52 @@ async def test_changes_have_ids_and_bare_api_path_is_json(stack):
     r = stack.api("GET", "/api")
     assert r.status_code == 404
     assert r.headers["content-type"].startswith("application/json")
+
+
+async def test_tools_waiting_for_review_show_the_pending_definition(stack, samples):
+    """The Tools page showed no description or marks for a tool nobody approved yet."""
+    stack.add_server(docs_body(samples, name="docs-waiting"), approve=False, on=True)
+
+    async def listed():
+        rows = [t for t in stack.api("GET", "/api/tools").json() if t["server"] == "docs-waiting"]
+        return rows if len(rows) == 2 else None
+
+    rows = {t["tool"]: t for t in await eventually(listed)}
+    page = rows["get_page"]
+    assert page["state"] == "needs_review"
+    assert page["description"] == "Read one documentation page."
+    assert page["may_change_data"] is False  # readOnlyHint, read from the pending definition
+    assert page["destructive"] is False
+    assert page["definition_pending"] is True
+    # Approved tools still show their approved definition.
+    approved = next(t for t in stack.api("GET", "/api/tools").json() if t["server"] == "docs")
+    assert approved["definition_pending"] is False
+    assert approved["description"]
+
+    # A rejected definition is not waiting for anyone: it isn't shown as pending.
+    pending = stack.api("GET", "/api/approvals").json()
+    search = next(p for p in pending if p["server"] == "docs-waiting" and p["tool"] != "get_page")
+    assert stack.api("POST", f"/api/approvals/{search['id']}/reject").status_code == 200
+
+    async def rejected():
+        rows = {
+            t["tool"]: t
+            for t in stack.api("GET", "/api/tools").json()
+            if t["server"] == "docs-waiting"
+        }
+        row = rows[search["tool"]]
+        return row if not row["definition_pending"] else None
+
+    row = await eventually(rejected)
+    assert row["description"] == "" and row["may_change_data"] is None, row
+    stack.api("DELETE", "/api/servers/docs-waiting")
+
+
+async def test_a_key_name_longer_than_the_column_is_a_422_not_a_500(stack):
+    """The UI caps key names at 100 characters; the API must refuse longer ones itself."""
+    stack.add_app("named-keys", [])
+    r = stack.api("POST", "/api/apps/named-keys/keys", json={"name": "k" * 101, "days": 30})
+    assert r.status_code == 422, r.text
+    r = stack.api("POST", "/api/apps/named-keys/keys", json={"name": "k" * 100, "days": 30})
+    assert r.status_code == 201, r.text
+    stack.api("DELETE", "/api/apps/named-keys")

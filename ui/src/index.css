@@ -510,7 +510,10 @@ dialog {
   padding: 0;
   border: none;
   background: transparent;
+  /* Tailwind's preflight sets margin: 0, which drops the browser's centring of modal dialogs. */
+  margin: auto;
   max-width: min(640px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
   width: 100%;
 }
 dialog[open] {

@@ -6,7 +6,8 @@ import { ApiError, del, enc, get, patch, post } from "../api/client";
 import type { ChangeRow, ServerDetail, SignInRow, SignInTypes, TestOut } from "../api/types";
 import { SecretInput } from "../components/SignInForm";
 import { Table, Td, Th } from "../components/Table";
-import { ChangesData, Empty, ErrorBox, Notice, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
+import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
+import { ChangesData, Empty, ErrorBox, Notice, OneLine, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Checkbox, Field, Input, LoadingRows, Panel, Select, Switch } from "../components/ui/primitives";
 import { ago, dateTime, hostOf, until } from "../lib/format";
@@ -240,8 +241,8 @@ export function ServerDetailPage() {
           <Panel className="p-5">
             <Accordion heading="h2" region defaultOpen summary={<Heading title="Connection" />} bodyClassName="pt-3">
               <dl className="grid gap-3 text-[13px]">
-                <Item label="Address">
-                  <code className="[overflow-wrap:anywhere] font-mono text-[12.5px] text-ink">{s.url ?? "–"}</code>
+                <Item label="Address" stacked>
+                  <OneLine value={s.url} copyLabel="Copy address" />
                 </Item>
                 <Item label="Copies">1 (one address per server in this release)</Item>
                 <Item label="Protocol">{s.protocol ?? "not known yet"}</Item>
@@ -333,9 +334,10 @@ function Heading({ title, sub }: { title: string; sub?: string }) {
   );
 }
 
-function Item({ label, children }: { label: string; children: React.ReactNode }) {
+/** `stacked`: the label sits above the value, so a long address gets the full width. */
+function Item({ label, children, stacked }: { label: string; children: React.ReactNode; stacked?: boolean }) {
   return (
-    <div className="grid grid-cols-[120px_minmax(0,1fr)] gap-2">
+    <div className={stacked ? "grid gap-1" : "grid grid-cols-[120px_minmax(0,1fr)] gap-2"}>
       <dt className="text-muted">{label}</dt>
       <dd className="text-ink">{children}</dd>
     </div>
@@ -370,7 +372,7 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
   const toast = useToast();
   const types = useQuery({ queryKey: ["sign-in-types"], queryFn: () => get<SignInTypes>("/api/sign-ins/types"), staleTime: Infinity });
   const signIns = useQuery({ queryKey: ["sign-ins"], queryFn: () => get<SignInRow[]>("/api/sign-ins"), enabled: !!server.sign_in });
-  const [v, setV] = useState({
+  const [initial] = useState(() => ({
     title: server.title,
     description: server.description,
     owner: server.owner,
@@ -379,9 +381,15 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
     max_in_flight: server.max_in_flight,
     hide_errors: server.hide_errors,
     on_change: server.on_change,
-  });
+  }));
+  const [v, setV] = useState(initial);
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [allowHttp, setAllowHttp] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const dirty = JSON.stringify(v) !== JSON.stringify(initial) || Object.values(secrets).some(Boolean) || allowHttp;
+  const guard = useUnsavedGuard(dirty);
+  // Esc or a click beside the dialog asks first when there are edits; Cancel discards.
+  const requestClose = () => (dirty ? setDiscarding(true) : onClose());
   const urlChanged = v.url.trim() !== (server.url ?? "");
   const row = signIns.data?.find((s) => s.name === server.sign_in?.name);
   const headerSecrets = ((row?.settings.extra_headers as { name: string; secret: boolean }[] | undefined) ?? []).filter((h) => h.secret).map((h) => `header:${h.name}`);
@@ -406,6 +414,7 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
       });
     },
     onSuccess: () => {
+      guard.allowLeave();
       toast(urlChanged && needsConfirm ? `${server.name} is saved. Confirm the new address so the sign-in may send its token there.` : `${server.name} is saved.`);
       onSaved();
       onClose();
@@ -415,64 +424,81 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
     e.preventDefault();
     save.mutate();
   };
+  // The confirmations are siblings, not children, of the edit dialog: React passes a
+  // nested <dialog>'s close and cancel events up to its parent's handlers.
   return (
-    <Dialog open onClose={onClose} title={`Edit ${server.name}`} wide>
-      <form onSubmit={submit} className="grid gap-4">
-        <div className="grid grid-cols-2 gap-4">
-          <Field label="Title">{(p) => <Input {...p} value={v.title} onChange={(e) => setV({ ...v, title: e.target.value })} />}</Field>
-          <Field label="Owner">{(p) => <Input {...p} value={v.owner} onChange={(e) => setV({ ...v, owner: e.target.value })} />}</Field>
-        </div>
-        <Field label="Description" optional>
-          {(p) => <Input {...p} value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} />}
-        </Field>
-        <Field label="Address" error={urlError} help={urlChanged && needsConfirm ? "After saving, confirm the new address on this page. Until then the sign-in sends no token there." : undefined}>
-          {(p) => <Input {...p} mono value={v.url} onChange={(e) => setV({ ...v, url: e.target.value })} />}
-        </Field>
-        {newIsHttp && !urlError && (
-          <Checkbox
-            label={`Allow plain HTTP for ${newHost}`}
-            help="The connection isn't encrypted. Fine on a laptop or inside one cluster."
-            checked={allowHttp}
-            onChange={(e) => setAllowHttp(e.target.checked)}
-          />
-        )}
-        {needsSecret && (
-          <Notice tone="warn" title="Enter the secret again">
-            This sign-in sends its secret to the server as it is, so a new address needs it again. It must match the stored one.
-            <div className="mt-3 grid gap-3">
-              {secretNames.map((k) => (
-                <SecretInput key={k} name={k} value={secrets[k] ?? ""} onChange={(val) => setSecrets({ ...secrets, [k]: val })} />
-              ))}
-            </div>
-          </Notice>
-        )}
-        <div className="grid grid-cols-2 gap-4">
-          <Field label="Time limit per call (seconds)">
-            {(p) => <Input {...p} type="number" min={1} max={600} value={v.timeout_s} onChange={(e) => setV({ ...v, timeout_s: Number(e.target.value) })} />}
+    <>
+      <Dialog open onClose={requestClose} title={`Edit ${server.name}`} wide>
+        <form onSubmit={submit} className="grid gap-4">
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Title">{(p) => <Input {...p} value={v.title} onChange={(e) => setV({ ...v, title: e.target.value })} />}</Field>
+            <Field label="Owner">{(p) => <Input {...p} value={v.owner} onChange={(e) => setV({ ...v, owner: e.target.value })} />}</Field>
+          </div>
+          <Field label="Description" optional>
+            {(p) => <Input {...p} value={v.description} onChange={(e) => setV({ ...v, description: e.target.value })} />}
           </Field>
-          <Field label="Most calls in progress">
-            {(p) => <Input {...p} type="number" min={1} max={10000} value={v.max_in_flight} onChange={(e) => setV({ ...v, max_in_flight: Number(e.target.value) })} />}
+          <Field label="Address" error={urlError} help={urlChanged && needsConfirm ? "After saving, confirm the new address on this page. Until then the sign-in sends no token there." : undefined}>
+            {(p) => <Input {...p} mono value={v.url} onChange={(e) => setV({ ...v, url: e.target.value })} />}
           </Field>
-        </div>
-        <Field label="When a tool changes">
-          {(p) => (
-            <Select {...p} value={v.on_change} onChange={(e) => setV({ ...v, on_change: e.target.value as "review" | "accept" })}>
-              <option value="review">Hide it until someone reviews it</option>
-              <option value="accept">Approve it automatically (laptops and test servers only)</option>
-            </Select>
+          {newIsHttp && !urlError && (
+            <Checkbox
+              label={`Allow plain HTTP for ${newHost}`}
+              help="The connection isn't encrypted. Fine on a laptop or inside one cluster."
+              checked={allowHttp}
+              onChange={(e) => setAllowHttp(e.target.checked)}
+            />
           )}
-        </Field>
-        <Checkbox label="Hide the server's error texts from apps" help="Apps get a generic message; the log keeps the real one." checked={v.hide_errors} onChange={(e) => setV({ ...v, hide_errors: e.target.checked })} />
-        <ErrorBox error={save.error} what="Saving the server" />
-        <div className="flex justify-end gap-2 pt-2">
-          <Button variant="quiet" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="submit" busy={save.isPending} disabled={!!urlError}>
-            Save changes
-          </Button>
-        </div>
-      </form>
-    </Dialog>
+          {needsSecret && (
+            <Notice tone="warn" title="Enter the secret again">
+              This sign-in sends its secret to the server as it is, so a new address needs it again. It must match the stored one.
+              <div className="mt-3 grid gap-3">
+                {secretNames.map((k) => (
+                  <SecretInput key={k} name={k} value={secrets[k] ?? ""} onChange={(val) => setSecrets({ ...secrets, [k]: val })} />
+                ))}
+              </div>
+            </Notice>
+          )}
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="Time limit per call (seconds)">
+              {(p) => <Input {...p} type="number" min={1} max={600} value={v.timeout_s} onChange={(e) => setV({ ...v, timeout_s: Number(e.target.value) })} />}
+            </Field>
+            <Field label="Most calls in progress">
+              {(p) => <Input {...p} type="number" min={1} max={10000} value={v.max_in_flight} onChange={(e) => setV({ ...v, max_in_flight: Number(e.target.value) })} />}
+            </Field>
+          </div>
+          <Field label="When a tool changes">
+            {(p) => (
+              <Select {...p} value={v.on_change} onChange={(e) => setV({ ...v, on_change: e.target.value as "review" | "accept" })}>
+                <option value="review">Hide it until someone reviews it</option>
+                <option value="accept">Approve it automatically (laptops and test servers only)</option>
+              </Select>
+            )}
+          </Field>
+          <Checkbox label="Hide the server's error texts from apps" help="Apps get a generic message; the log keeps the real one." checked={v.hide_errors} onChange={(e) => setV({ ...v, hide_errors: e.target.checked })} />
+          <ErrorBox error={save.error} what="Saving the server" />
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+            <span className="mr-auto">
+              <UnsavedHint show={dirty} />
+            </span>
+            <Button variant="quiet" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" busy={save.isPending} disabled={!!urlError}>
+              Save changes
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+      {guard.dialog}
+      <ConfirmDialog
+        open={discarding}
+        onClose={() => setDiscarding(false)}
+        onConfirm={onClose}
+        title="Discard your changes?"
+        confirmLabel="Discard changes"
+      >
+        <p>The changes to {server.name} aren't saved yet.</p>
+      </ConfirmDialog>
+    </>
   );
 }

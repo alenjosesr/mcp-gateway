@@ -1,0 +1,115 @@
+// @vitest-environment jsdom
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AppDetail } from "../api/types";
+import { fakeBackend, renderPage } from "../test/render";
+import { AppDetailPage } from "./AppDetail";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const connect = { claude_code: "claude mcp add", claude_code_project: "{}", cursor: "{}", vscode: "{}", python: "print()" };
+const APP: AppDetail = {
+  name: "support-assistant",
+  title: "Support assistant",
+  owner: "support",
+  state: "on",
+  calls_per_minute: 60,
+  source: "ui",
+  last_used_at: null,
+  rules: [],
+  keys: [{ id: "k1", name: "first key", prefix: "mgw_abc", expires_at: "2027-03-01T00:00:00Z", last_used_at: null, expires_soon: false }],
+  connected: false,
+  connect,
+  connect_servers: {},
+};
+
+function open() {
+  const backend = fakeBackend({
+    "GET /api/apps/support-assistant": APP,
+    "GET /api/servers": [],
+    "POST /api/apps/support-assistant/keys": () => ({ key: "mgw_new_secret_key", key_prefix: "mgw_new", expires_at: "2027-06-01T00:00:00Z", connect, connect_servers: {} }),
+  });
+  const page = renderPage(<AppDetailPage />, { path: "/apps/:name", url: "/apps/support-assistant" });
+  return { backend, ...page };
+}
+
+describe("adding a second key", () => {
+  it("asks for a name and expiry first, then shows the key once", async () => {
+    const { backend } = open();
+    fireEvent.click(await screen.findByRole("button", { name: "Add a second key" }));
+
+    // Nothing is created by the click itself.
+    expect(backend.calls.filter((c) => c.method === "POST")).toEqual([]);
+    const dialog = screen.getByRole("dialog", { name: /Add a key/ });
+    const name = within(dialog).getByLabelText("Name") as HTMLInputElement;
+    expect(name.value).toBe("second key");
+    expect((within(dialog).getByRole("radio", { name: "90 days" }) as HTMLInputElement).checked).toBe(true);
+    expect(within(dialog).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["30", "90", "180", "365"]);
+
+    fireEvent.change(name, { target: { value: "laptop" } });
+    fireEvent.click(within(dialog).getByRole("radio", { name: "180 days" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create key" }));
+
+    await waitFor(() => expect(screen.getByText("mgw_new_secret_key")).toBeTruthy());
+    expect(backend.calls.filter((c) => c.method === "POST")).toEqual([{ method: "POST", path: "/api/apps/support-assistant/keys", body: { name: "laptop", days: 180 } }]);
+  });
+
+  it("creates nothing when cancelled", async () => {
+    const { backend } = open();
+    fireEvent.click(await screen.findByRole("button", { name: "Add a second key" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /Add a key/ })).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a key/ })).toBeNull());
+    expect(backend.calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+});
+
+describe("unsaved changes", () => {
+  it("shows a hint and asks before leaving the page", async () => {
+    const { router } = open();
+    const title = (await screen.findByLabelText("Title")) as HTMLInputElement;
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+
+    fireEvent.change(title, { target: { value: "Support bot" } });
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+
+    // Leaving is blocked and asks first; staying keeps the edit.
+    fireEvent.click(screen.getByRole("link", { name: "Go elsewhere" }));
+    const ask = await screen.findByRole("dialog", { name: "Leave without saving?" });
+    expect(router.state.location.pathname).toBe("/apps/support-assistant");
+    fireEvent.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Leave without saving?" })).toBeNull());
+    expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Support bot");
+
+    // Leaving on purpose works.
+    fireEvent.click(screen.getByRole("link", { name: "Go elsewhere" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Leave without saving?" })).getByRole("button", { name: "Leave and discard" }));
+    await screen.findByRole("heading", { name: "Elsewhere" });
+  });
+
+  it("warns when the tab is closed with edits, and not without", async () => {
+    open();
+    const title = (await screen.findByLabelText("Title")) as HTMLInputElement;
+    const clean = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(clean);
+    expect(clean.defaultPrevented).toBe(false);
+
+    fireEvent.change(title, { target: { value: "Support bot" } });
+    const dirty = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(dirty);
+    expect(dirty.defaultPrevented).toBe(true);
+  });
+
+  it("lets you leave freely when nothing changed", async () => {
+    open();
+    await screen.findByLabelText("Title");
+    fireEvent.click(screen.getByRole("link", { name: "Go elsewhere" }));
+    await screen.findByRole("heading", { name: "Elsewhere" });
+  });
+});
+
+it("draws the key's Delete button in the same danger style as the app's", async () => {
+  open();
+  const buttons = await screen.findAllByRole("button", { name: "Delete" });
+  expect(buttons).toHaveLength(2); // the app, and its one key
+  for (const b of buttons) expect(b.className).toContain("border-bad");
+});

@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { get } from "../api/client";
 import type { NeedsYou, Overview, Stats } from "../api/types";
-import { Bars, WindowPicker, type Window } from "../components/Charts";
+import { Bars, CallsLegend, WindowPicker, type Window } from "../components/Charts";
 
 const CallsChart = lazy(() => import("../components/CallsChart"));
 import { CountUp, ErrorBox, PageHeader, SectionTitle } from "../components/ui/feedback";
@@ -64,7 +64,7 @@ export function OverviewPage() {
 
       <section aria-label="Numbers" className="mb-6 grid grid-cols-3 gap-4">
         <Stat label="Calls" value={stats.data?.calls} />
-        <Stat label="Errors" value={stats.data?.error_rate} format={percent} tone={stats.data && stats.data.error_rate > 0.05 ? "bad" : undefined} sub={stats.data ? `${stats.data.errors.toLocaleString()} calls failed` : undefined} />
+        <Stat label="Errors" value={stats.data?.error_rate} format={percent} tone={stats.data && stats.data.error_rate > 0.05 ? "bad" : undefined} sub={stats.data ? `${stats.data.errors.toLocaleString()} ${stats.data.errors === 1 ? "call" : "calls"} failed` : undefined} />
         <Stat
           label="Slowest 5%"
           value={stats.data?.p95_ms ?? undefined}
@@ -76,7 +76,7 @@ export function OverviewPage() {
 
       <div className="mb-6 grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-4">
         <Panel className="p-5">
-          <SectionTitle>Calls</SectionTitle>
+          <SectionTitle aside={<CallsLegend />}>Calls</SectionTitle>
           <ErrorBox error={stats.error} what="Loading the numbers" />
           {stats.data ? (
             <Suspense fallback={<Skeleton className="h-[200px]" />}>
@@ -88,10 +88,10 @@ export function OverviewPage() {
         </Panel>
         <Panel className="p-5">
           <SectionTitle>By server</SectionTitle>
-          <Bars items={stats.data?.by_server ?? []} label="Calls by server" />
+          <Bars items={stats.data?.by_server ?? []} label="Calls by server" blank="unknown tool" />
           <div className="mt-5">
             <SectionTitle>By app</SectionTitle>
-            <Bars items={stats.data?.by_app ?? []} label="Calls by app" />
+            <Bars items={stats.data?.by_app ?? []} label="Calls by app" blank="no app" />
           </div>
         </Panel>
       </div>
@@ -180,9 +180,10 @@ function Stat({
   return (
     <Panel className="p-5" lift>
       <p className="text-[13px] text-muted">{label}</p>
-      <p className={cx("mt-1 font-display text-[34px] font-extrabold tracking-[-0.03em] tabular-nums", tone === "bad" ? "text-bad" : "text-ink")}>
+      {/* A div, not a p: the loading skeleton inside it is a div. */}
+      <div className={cx("mt-1 font-display text-[34px] font-extrabold tracking-[-0.03em] tabular-nums", tone === "bad" ? "text-bad" : "text-ink")}>
         {empty ?? (value === undefined ? <Skeleton className="mt-2 h-8 w-24" /> : <CountUp value={value} format={format} />)}
-      </p>
+      </div>
       {sub && <p className="text-[12.5px] text-faint">{sub}</p>}
     </Panel>
   );

@@ -197,6 +197,15 @@ test("every page loads in both themes without errors", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+/** Tailwind's preflight once removed the browser's centring, so dialogs sat in the top-left corner. */
+async function expectCentred(page: Page, dialog: ReturnType<Page["getByRole"]>) {
+  const box = (await dialog.boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(Math.abs(box.x + box.width / 2 - view.width / 2), "dialog centred horizontally").toBeLessThanOrEqual(2);
+  expect(Math.abs(box.y + box.height / 2 - view.height / 2), "dialog centred vertically").toBeLessThanOrEqual(2);
+  expect(box.x, "dialog inside the window").toBeGreaterThanOrEqual(0);
+}
+
 test("keyboard: skip link, focus ring, dialog traps focus and closes on Esc", async ({ page }) => {
   const link = adminLink().replace(/^https?:\/\/[^/]+/, BASE);
   await page.goto(link);
@@ -224,6 +233,11 @@ test("keyboard: skip link, focus ring, dialog traps focus and closes on Esc", as
     expect(await dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
   }
   await shot(page, "kbd-delete-dialog");
+  await expectCentred(page, dialog);
+  // Also on a phone-sized window.
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expectCentred(page, dialog);
+  await page.setViewportSize({ width: 1280, height: 860 });
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("button", { name: "Delete" })).toBeFocused();

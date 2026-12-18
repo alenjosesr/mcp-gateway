@@ -100,6 +100,9 @@ export interface ToolRow {
   apps: string[];
   description: string;
   may_change_data: boolean | null;
+  destructive: boolean | null;
+  /** No approved definition yet: description and marks come from the one waiting for review. */
+  definition_pending: boolean;
 }
 
 export interface Rule {

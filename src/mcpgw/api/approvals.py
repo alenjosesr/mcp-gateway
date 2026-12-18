@@ -154,16 +154,47 @@ async def withdraw(definition_id: str, session: Session, user: Admin) -> dict:
     return await _decide(session, definition_id, "rejected", user, Decision())
 
 
+async def _waiting_definitions(session, keys: set[tuple]) -> dict[tuple, dict]:
+    """The definition each tool without an approved one would show: the newest pending one."""
+    if not keys:
+        return {}
+    rows = (
+        await session.scalars(
+            select(ToolDefinition).where(ToolDefinition.server_id.in_({s for s, _ in keys}))
+        )
+    ).all()
+    best: dict[tuple, ToolDefinition] = {}
+    for d in rows:
+        key = (d.server_id, d.original_name)
+        # A rejected or withdrawn definition waits for no one; showing it would
+        # label it pending.
+        if key not in keys or d.state != "pending":
+            continue
+        old = best.get(key)
+        if old is None or d.first_seen_at > old.first_seen_at:
+            best[key] = d
+    return {k: d.definition or {} for k, d in best.items()}
+
+
 @router.get("/tools")
-async def list_tools(state: State, _: Admin) -> list[dict]:
-    """Every tool apps might see, and which apps can call it ("who can call delete_ticket?")."""
+async def list_tools(state: State, session: Session, _: Admin) -> list[dict]:
+    """Every tool apps might see, and which apps can call it ("who can call delete_ticket?").
+
+    A tool waiting for review has no approved definition yet; it shows the pending one,
+    so its description and "may change data" marks are there before anyone approves it.
+    """
     snapshot = state.holder.current
     if snapshot is None:
         return []
+    tools = sorted(snapshot.tools.values(), key=lambda t: t.exposed_name)
+    waiting = await _waiting_definitions(
+        session, {(t.server_id, t.original_name) for t in tools if not t.definition}
+    )
     out = []
-    for tool in sorted(snapshot.tools.values(), key=lambda t: t.exposed_name):
+    for tool in tools:
         apps = sorted(a.name for a in snapshot.apps.values() if rule_matches(a, tool))
-        definition = tool.definition or {}
+        pending = not tool.definition
+        definition = tool.definition or waiting.get((tool.server_id, tool.original_name)) or {}
         out.append(
             {
                 "name": tool.exposed_name,
@@ -173,6 +204,8 @@ async def list_tools(state: State, _: Admin) -> list[dict]:
                 "apps": apps,
                 "description": definition.get("description", ""),
                 "may_change_data": approvals.may_change_data(definition) if definition else None,
+                "destructive": approvals.is_destructive(definition) if definition else None,
+                "definition_pending": pending and bool(definition),
             }
         )
     return out

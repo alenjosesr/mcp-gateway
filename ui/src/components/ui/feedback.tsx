@@ -177,7 +177,7 @@ export function StepList({ steps, animate = true }: { steps: { ok: boolean; text
 }
 
 /** Copy to clipboard; the icon morphs into a tick for a moment. */
-export function CopyButton({ text, label = "Copy", className }: { text: string; label?: string; className?: string }) {
+export function CopyButton({ text, label = "Copy", className, iconOnly }: { text: string; label?: string; className?: string; iconOnly?: boolean }) {
   const [done, setDone] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -198,7 +198,7 @@ export function CopyButton({ text, label = "Copy", className }: { text: string; 
     timer.current = window.setTimeout(() => setDone(false), 1600);
   };
   return (
-    <Button variant="quiet" size="sm" onClick={copy} className={className} aria-label={done ? "Copied" : label}>
+    <Button variant="quiet" size="sm" onClick={copy} className={cx(iconOnly && "w-8 px-0", className)} aria-label={done ? "Copied" : label} title={iconOnly ? label : undefined}>
       <svg viewBox="0 0 16 16" className="size-4" aria-hidden="true">
         <g style={{ transition: "opacity .2s, transform .25s", opacity: done ? 0 : 1, transform: done ? "scale(.6)" : "none", transformOrigin: "center" }}>
           <rect x="5" y="5" width="8" height="9" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
@@ -214,8 +214,24 @@ export function CopyButton({ text, label = "Copy", className }: { text: string; 
           style={{ strokeDasharray: 14, strokeDashoffset: done ? 0 : 14, transition: "stroke-dashoffset .3s ease-out" }}
         />
       </svg>
-      <span aria-hidden="true">{done ? "Copied" : label}</span>
+      {!iconOnly && <span aria-hidden="true">{done ? "Copied" : label}</span>}
     </Button>
+  );
+}
+
+/**
+ * An address or other long value on one line: it never breaks mid-word, a long
+ * one is cut with "…", the whole value is in the tooltip, and Copy takes all of it.
+ */
+export function OneLine({ value, copyLabel = "Copy" }: { value: string | null | undefined; copyLabel?: string }) {
+  if (!value) return <span className="text-muted">–</span>;
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <code title={value} className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">
+        {value}
+      </code>
+      <CopyButton text={value} label={copyLabel} iconOnly className="h-7 w-7 flex-none" />
+    </span>
   );
 }
 
@@ -282,26 +298,38 @@ export function ServerStatus({ status, state }: { status: string; state?: string
   );
 }
 
-export const RESULTS: Record<string, { tone: Tone; label: string }> = {
-  ok: { tone: "ok", label: "ok" },
-  tool_error: { tone: "warn", label: "tool error" },
-  not_allowed: { tone: "neutral", label: "not allowed" },
-  unknown_tool: { tone: "neutral", label: "unknown tool" },
-  needs_review: { tone: "info", label: "needs review" },
-  server_down: { tone: "bad", label: "server down" },
-  sign_in_failed: { tone: "bad", label: "sign-in failed" },
-  limited: { tone: "warn", label: "limited" },
-  stale: { tone: "bad", label: "stale" },
-  timeout: { tone: "bad", label: "timeout" },
-  blocked: { tone: "bad", label: "blocked" },
-  upstream_error: { tone: "bad", label: "upstream error" },
-  too_large: { tone: "warn", label: "result too large" },
-  bad_encoding: { tone: "bad", label: "compressed answer" },
+/**
+ * Call results in three groups: ok (green), refused by the gateway (amber) and
+ * errors (red). The errors are the ones the stats count as errors
+ * (src/mcpgw/api/activity.py, _ERRORS).
+ */
+export type ResultKind = "ok" | "refused" | "error";
+const KIND_TONE: Record<ResultKind, Tone> = { ok: "ok", refused: "warn", error: "bad" };
+
+export const RESULTS: Record<string, { kind: ResultKind; label: string }> = {
+  ok: { kind: "ok", label: "ok" },
+  not_allowed: { kind: "refused", label: "not allowed" },
+  unknown_tool: { kind: "refused", label: "unknown tool" },
+  needs_review: { kind: "refused", label: "needs review" },
+  limited: { kind: "refused", label: "limited" },
+  tool_error: { kind: "error", label: "tool error" },
+  server_down: { kind: "error", label: "server down" },
+  sign_in_failed: { kind: "error", label: "sign-in failed" },
+  stale: { kind: "error", label: "stale" },
+  timeout: { kind: "error", label: "timeout" },
+  blocked: { kind: "error", label: "blocked" },
+  upstream_error: { kind: "error", label: "upstream error" },
+  too_large: { kind: "error", label: "result too large" },
+  bad_encoding: { kind: "error", label: "compressed answer" },
 };
 
+export function resultKind(result: string): ResultKind | null {
+  return RESULTS[result]?.kind ?? null;
+}
+
 export function ResultBadge({ result }: { result: string }) {
-  const r = RESULTS[result] ?? { tone: "neutral" as Tone, label: result };
-  return <Badge tone={r.tone}>{r.label}</Badge>;
+  const r = RESULTS[result];
+  return <Badge tone={r ? KIND_TONE[r.kind] : "neutral"}>{r?.label ?? result}</Badge>;
 }
 
 export function ToolState({ state }: { state: string }) {
