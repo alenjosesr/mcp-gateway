@@ -138,6 +138,7 @@ export interface AppDetail extends AppSummary {
   keys: AppKey[];
   connected: boolean;
   connect: ConnectSnippets;
+  connect_servers: Record<string, ConnectSnippets>;
 }
 
 export interface NewKey {
@@ -145,6 +146,7 @@ export interface NewKey {
   key_prefix: string;
   expires_at: ISODate;
   connect: ConnectSnippets;
+  connect_servers: Record<string, ConnectSnippets>;
 }
 
 export interface AppCreated extends NewKey {
