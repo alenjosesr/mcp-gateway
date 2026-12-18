@@ -9,7 +9,12 @@ always empty, and a client like Claude Code shows them as features the
 gateway doesn't have. This middleware rewrites the answer to ``initialize``
 (older protocol) and ``server/discover`` (2026-07-28) through FastMCP's
 documented ``on_initialize`` and ``on_discover`` hooks, so both eras say the
-same thing. ``tools`` stays exactly as the SDK derives it.
+same thing.
+
+``tools.listChanged`` is only true where a notification can reach the app.
+The gateway runs without sessions (``stateless_http``), so on the older
+protocol there is no stream to send it on: the GET stream answers 405. Apps
+on 2026-07-28 get it on their listen stream.
 """
 
 from __future__ import annotations
@@ -32,10 +37,17 @@ class HonestCapabilities(Middleware):
     """Removes prompts, resources, logging and extensions from the capabilities apps see."""
 
     async def on_initialize(self, context, call_next):
-        """Older protocol: the capabilities come in the ``initialize`` result."""
+        """Older protocol: the capabilities come in the ``initialize`` result.
+
+        No ``listChanged`` here: without sessions there is nothing to send it on.
+        """
         result = await call_next(context)
         if isinstance(result, mcp_types.InitializeResult):
-            result = result.model_copy(update={"capabilities": honest(result.capabilities)})
+            capabilities = honest(result.capabilities)
+            if capabilities.tools is not None:
+                tools = capabilities.tools.model_copy(update={"list_changed": False})
+                capabilities = capabilities.model_copy(update={"tools": tools})
+            result = result.model_copy(update={"capabilities": capabilities})
         return result
 
     async def on_discover(self, context, call_next) -> Any:

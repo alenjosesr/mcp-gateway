@@ -80,6 +80,9 @@ async def test_only_tools_are_advertised(stack, key, version):
     caps = capabilities(stack.mcp(1), key, version)
     assert set(caps) == {"tools"}, caps
     assert "extensions" not in caps  # no io.modelcontextprotocol/ui
+    # Only the 2026 listen stream can carry list_changed; without sessions the
+    # older protocol has no stream for it (the GET stream answers 405).
+    assert caps["tools"].get("listChanged", False) is (version == MODERN), caps
 
 
 @pytest.mark.parametrize("version", [LEGACY, MODERN])
