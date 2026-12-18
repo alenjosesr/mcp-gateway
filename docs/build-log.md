@@ -661,6 +661,53 @@ the right moment.
 refusal costs a query. New test:
 `test_a_host_allowed_after_the_last_snapshot_is_read_from_the_database`.
 
+## 33. Company tokens for apps (release 2, PR C)
+
+**What.** `/mcp` accepts a token from the company login as well as an app key
+(`src/mcpgw/oidc.py`, `CallerVerifier` in `gateway/server.py`). Client IDs
+belong to apps (`app_client`, migration 0005), refused clients show up under
+Apps as *unknown apps*, rules can name groups, and the call log names people
+with a keyed hash by default. Tested against a real Keycloak 26.8.3 in a
+container (`tests/keycloak.py`), with two realms.
+
+**FastMCP's `JWTVerifier` was not enough.** It accepts a token without `exp`
+(the ADR requires one), has no leeway on `exp`, checks a single algorithm and
+has no discovery. We check tokens with joserfc, which FastMCP already depends
+on, so no new dependency. The claim rules are ours, never FastMCP's
+`client_id`, which falls back to `sub`.
+
+**A real service-account token had no `client_id` claim.** The Keycloak
+docs say the realm's `service_account` scope adds `client_id` to
+client-credentials tokens. In our imported realm, where the service-account
+user is defined in the realm file (to put it into a group), the token had no
+`client_id`, `clientHost` or roles at all. The `service-account-` user name
+caught it. Without the real container, a person test built on the docs alone
+would have read that token as a person who is in `/support-leads`.
+
+**The first person tests failed open (found by a security review).** The
+`generic` preset, which was also the default, called a token a person when
+`sub` wasn't the client ID (RFC 9068 says it SHOULD be the client for client
+credentials). But a Keycloak service account's `sub` is its user's UUID, and
+an Entra app-only token's `sub` is the service principal's object ID, so a
+client-credentials token would have counted as a person and matched group
+rules. Fix: every preset needs a positive, documented sign of a person
+(Keycloak: a login session `sid` and no service-account sign; Entra: `idtyp`
+or `scp`; Okta: `uid`; Auth0: a `provider|id` user ID and no
+client-credentials grant). `generic` has none unless
+`MCPGW_OIDC_PERSON_CLAIM` names one, and warns at start. There is no default
+preset: `MCPGW_OIDC_PRESET` is required with the issuer. The integration test
+decodes a real client-credentials token from a service account that is in the
+group and checks it is no person under both presets.
+
+**Shared sample state.** The first full run failed seven tests in other
+modules with "No ticket 2": the new test deleted ticket 2 on the sample
+server that every module shares. It now deletes a ticket nobody has.
+
+**Mutation checks.** Every new test was run against a deliberately broken
+copy of the code it guards. Two checks were already done by joserfc (a
+`crit` header, a key published for encryption), so our own copies of them
+were removed; the tests stay as guards on the library.
+
 ## Where the test suite stands
 
 `uv run pytest tests/unit tests/integration`: 242 tests in about two and a half minutes,
@@ -676,6 +723,9 @@ instructions per app on both eras, `/mcp/{server}` narrowing, capabilities per
 era, list-change notices across copies, result size and encoding limits,
 SIGTERM during a slow call and a listening client (real processes),
 connection pools against real sockets and TLS, and p95 buckets.
+Release 2 adds a real Keycloak container (`tests/keycloak.py`, two realms,
+removed with its volume even when a test fails) for company tokens on `/mcp`
+and groups in rules (entry 33).
 
 `make e2e`: builds both images, starts the compose stack (Postgres, two gateway
 copies, three samples) and runs `tests/e2e`: the section 5 path through both

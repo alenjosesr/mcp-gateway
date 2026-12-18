@@ -58,6 +58,7 @@ from mcpgw.identity import admin, new_admin_link
 from mcpgw.logs import setup_logging
 from mcpgw.maintenance import Housekeeper, ensure_partitions
 from mcpgw.notify.delivery import Notifier
+from mcpgw.oidc import verifier_from_settings
 from mcpgw.registry.holder import SnapshotHolder
 from mcpgw.settings import Settings
 from mcpgw.sign_in.renewal import TokenKeeper
@@ -242,7 +243,12 @@ def create_app(settings: Settings) -> FastAPI:
     gateway_state = mcp_app = None
     close_listen_streams = lambda: None  # noqa: E731
     if settings.runs_gateway:
-        gateway_state = GatewayState(settings, holder, keeper, Limits(), CallLogWriter(db), copy_id)
+        calllog = CallLogWriter(
+            db, people=settings.log_people, people_key=vault.derive("log-people")[0]
+        )
+        gateway_state = GatewayState(
+            settings, holder, keeper, Limits(), calllog, copy_id, verifier_from_settings(settings)
+        )
         mcp, provider = build_mcp(gateway_state)
         holder.on_change(snapshot_listener(gateway_state, mcp, provider))
         close_listen_streams = listen_stream_closer(mcp)
@@ -381,6 +387,7 @@ def create_app(settings: Settings) -> FastAPI:
         app.state.control = ControlState(settings, db, vault, keeper, holder, checker)
         for module in (auth, servers, sign_ins, approvals, apps, activity, system, notifications):
             app.include_router(module.router)
+        app.include_router(apps.unknown_router)
         _mount_ui(app, settings.ui_dir or UI_DIR)
     return app
 

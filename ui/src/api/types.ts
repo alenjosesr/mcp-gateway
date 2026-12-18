@@ -108,6 +108,8 @@ export interface ToolRow {
 export interface Rule {
   server: string;
   tools: string[] | "all-approved";
+  /** Only for people in one of these groups (IDs as the company login sends them). Absent or null: everyone using the app. */
+  groups?: string[] | null;
 }
 
 export interface AppSummary {
@@ -184,8 +186,25 @@ export interface AppKey {
   expires_soon: boolean;
 }
 
+/** A client ID of the company login that belongs to an app (src/mcpgw/api/apps.py). */
+export interface AppClient {
+  id: string;
+  issuer: string;
+  client_id: string;
+  last_seen_at: ISODate | null;
+}
+
+/** GET /api/unknown-clients: valid company tokens refused because no app has their client ID. */
+export interface UnknownClient extends AppClient {
+  first_seen_at: ISODate;
+}
+
 export interface AppDetail extends Omit<AppSummary, "budget"> {
   keys: AppKey[];
+  /** Company token clients of this app. */
+  clients: AppClient[];
+  /** MCPGW_OIDC_ISSUER; null when company tokens are off. */
+  oidc_issuer: string | null;
   connected: boolean;
   connect: ConnectSnippets;
   connect_servers: Record<string, ConnectSnippets>;
