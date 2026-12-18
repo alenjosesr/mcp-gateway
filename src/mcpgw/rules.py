@@ -22,7 +22,11 @@ class Decision:
 
 
 def rule_matches(app: AppSnap, tool: ToolSnap, groups: frozenset[str] | None = None) -> bool:
-    """True if any of the app's rules covers this tool."""
+    """True if any of the app's rules covers this tool.
+
+    ``groups`` are the groups of the person behind a company token, ``None``
+    when there is no person (an app key, a client-credentials token).
+    """
     for rule in app.rules:
         if rule.server_id != tool.server_id:
             continue
@@ -36,14 +40,19 @@ def rule_matches(app: AppSnap, tool: ToolSnap, groups: frozenset[str] | None = N
     return False
 
 
-def decide(snapshot: Snapshot, app: AppSnap | None, tool_name: str) -> Decision:
-    """May ``app`` use the tool that apps see as ``tool_name``?"""
+def decide(
+    snapshot: Snapshot,
+    app: AppSnap | None,
+    tool_name: str,
+    groups: frozenset[str] | None = None,
+) -> Decision:
+    """May ``app`` (for a person in ``groups``) use the tool that apps see as ``tool_name``?"""
     tool = snapshot.tools.get(tool_name)
     if tool is None:
         return Decision(False, "unknown_tool")
     if app is None:
         return Decision(False, "not_allowed: unknown app")
-    if not rule_matches(app, tool):
+    if not rule_matches(app, tool, groups):
         return Decision(
             False, f"not_allowed: no rule gives {app.name} {tool.original_name} on {tool.server}"
         )

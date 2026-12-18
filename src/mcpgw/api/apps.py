@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -10,15 +11,19 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from mcpgw import budget, identity
 from mcpgw.api.deps import Admin, Session, State
-from mcpgw.db.models import ApiKey, App, CallStats, Rule, Server
+from mcpgw.db.models import GROUPS_FORMAT, ApiKey, App, AppClient, CallStats, Rule, Server
 from mcpgw.names import check_name
 from mcpgw.registry.changes import record
 
 router = APIRouter(prefix="/api/apps", tags=["apps"])
+#: Separate prefix: an app may well be called "unknown-clients".
+unknown_router = APIRouter(prefix="/api/unknown-clients", tags=["apps"])
 MAX_KEYS = 2
+MAX_GROUPS = 50
 
 
 def _no_store(response: Response) -> None:
@@ -27,10 +32,43 @@ def _no_store(response: Response) -> None:
 
 
 class RuleIn(BaseModel):
-    """App may use ``tools`` (original names) on ``server``, or ``all-approved``."""
+    """App may use ``tools`` (original names) on ``server``, or ``all-approved``.
+
+    ``groups``: only for people in one of these groups, by the ID the company
+    login sends. Such a rule never matches an app key or a token without a person.
+    """
 
     server: str
     tools: list[str] | Literal["all-approved"] = "all-approved"
+    groups: list[str] | None = None
+
+    @field_validator("groups")
+    @classmethod
+    def _groups(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        groups = sorted({g.strip() for g in value if g.strip()})
+        if not groups:
+            # An empty list must not quietly become "everyone".
+            raise ValueError("name at least one group, or leave groups out for everyone")
+        if len(groups) > MAX_GROUPS:
+            raise ValueError(f"a rule can name at most {MAX_GROUPS} groups")
+        if any(len(g) > 200 for g in groups):
+            raise ValueError("a group ID can have at most 200 characters")
+        return groups
+
+
+class ClientIn(BaseModel):
+    """A client ID of the company login (``MCPGW_OIDC_ISSUER``) that belongs to this app."""
+
+    client_id: str = Field(min_length=1, max_length=200)
+
+    @field_validator("client_id")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        if value != value.strip() or any(ord(ch) < 32 for ch in value):
+            raise ValueError("a client ID has no spaces around it and no control characters")
+        return value
 
 
 class AppIn(BaseModel):
@@ -141,6 +179,10 @@ async def _replace_rules(session, app: App, rules: list[RuleIn]) -> None:
                 app_id=app.id,
                 server_id=server.id,
                 tools=None if r.tools == "all-approved" else sorted(set(r.tools)),
+                groups=r.groups,
+                # Older copies would ignore the groups and give the tool to
+                # everyone, so they must leave this rule out (ADR section 17).
+                min_format=GROUPS_FORMAT if r.groups else 1,
             )
         )
 
@@ -148,12 +190,37 @@ async def _replace_rules(session, app: App, rules: list[RuleIn]) -> None:
 async def _rules_out(session, app: App) -> list[dict]:
     rows = (
         await session.execute(
-            select(Server.name, Rule.tools)
+            select(Server.name, Rule.tools, Rule.groups)
             .join(Server, Server.id == Rule.server_id)
             .where(Rule.app_id == app.id)
         )
     ).all()
-    return [{"server": s, "tools": t if t is not None else "all-approved"} for s, t in rows]
+    # ``groups`` only on rules that have them, so a rule for everyone reads as before.
+    return [
+        {
+            "server": s,
+            "tools": t if t is not None else "all-approved",
+            **({"groups": g} if g else {}),
+        }
+        for s, t, g in rows
+    ]
+
+
+async def _clients_out(session, app: App) -> list[dict]:
+    rows = (
+        await session.scalars(
+            select(AppClient).where(AppClient.app_id == app.id).order_by(AppClient.client_id)
+        )
+    ).all()
+    return [
+        {
+            "id": str(c.id),
+            "issuer": c.issuer,
+            "client_id": c.client_id,
+            "last_seen_at": c.last_seen_at,
+        }
+        for c in rows
+    ]
 
 
 @router.get("")
@@ -169,6 +236,16 @@ async def list_apps(session: Session, state: State, _: Admin) -> list[dict]:
             )
         ).all()
     )
+    seen = (
+        await session.execute(
+            select(AppClient.app_id, func.max(AppClient.last_seen_at))
+            .where(AppClient.app_id.is_not(None))
+            .group_by(AppClient.app_id)
+        )
+    ).all()
+    for app_id, last in seen:  # a company token counts as connecting too
+        if last and (used.get(app_id) is None or last > used[app_id]):
+            used[app_id] = last
     return [
         {
             "name": a.name,
@@ -208,7 +285,7 @@ async def add_app(
         action="create",
         kind="app",
         name=app.name,
-        after={"rules": [r.model_dump() for r in body.rules]},
+        after={"rules": [r.model_dump(exclude_none=True) for r in body.rules]},
     )
     await session.commit()
     _no_store(response)
@@ -235,6 +312,7 @@ async def app_detail(name: str, session: Session, state: State, _: Admin) -> dic
     ).all()
     now = datetime.now(UTC)
     rules = await _rules_out(session, app)
+    clients = await _clients_out(session, app)
     return {
         "name": app.name,
         "title": app.title,
@@ -254,7 +332,9 @@ async def app_detail(name: str, session: Session, state: State, _: Admin) -> dic
             }
             for k in keys
         ],
-        "connected": any(k.last_used_at for k in keys),
+        "clients": clients,
+        "oidc_issuer": state.settings.oidc_issuer,
+        "connected": any(k.last_used_at for k in keys) or any(c["last_seen_at"] for c in clients),
         "connect": connect_snippets(state.settings.public_url, "<your key>"),
         "connect_servers": connect_by_server(
             state.settings.public_url, "<your key>", (r["server"] for r in rules)
@@ -371,7 +451,7 @@ async def set_rules(name: str, rules: list[RuleIn], session: Session, user: Admi
         action="set-rules",
         kind="app",
         name=name,
-        after={"rules": [r.model_dump() for r in rules]},
+        after={"rules": [r.model_dump(exclude_none=True) for r in rules]},
     )
     await session.commit()
     return {"ok": True}
@@ -434,3 +514,94 @@ async def delete_app(name: str, session: Session, user: Admin) -> dict:
     await record(session, actor=user, action="delete", kind="app", name=name)
     await session.commit()
     return {"ok": True}
+
+
+@router.post("/{name}/clients", status_code=201)
+async def add_client(
+    name: str, body: ClientIn, session: Session, state: State, user: Admin
+) -> dict:
+    """Let this app call ``/mcp`` with company tokens issued to this client ID.
+
+    A client that was refused before (listed under unknown apps) is taken over.
+    """
+    issuer = state.settings.oidc_issuer
+    if not issuer:
+        raise HTTPException(400, "Set MCPGW_OIDC_ISSUER first: there is no company login.")
+    app = await _get(session, name)
+    row = await session.scalar(
+        select(AppClient).where(AppClient.issuer == issuer, AppClient.client_id == body.client_id)
+    )
+    if row is not None and row.app_id is not None:
+        owner = await session.get(App, row.app_id)
+        raise HTTPException(
+            409, f"The client ID {body.client_id} already belongs to the app {owner.name}."
+        )
+    if row is None:
+        row = AppClient(issuer=issuer, client_id=body.client_id)
+        session.add(row)
+    row.app_id = app.id
+    await record(
+        session,
+        actor=user,
+        action="add-client",
+        kind="app",
+        name=name,
+        after={"issuer": issuer, "client_id": body.client_id},
+    )
+    try:
+        await session.commit()
+    except IntegrityError:
+        raise HTTPException(409, f"The client ID {body.client_id} was just added.") from None
+    return {"id": str(row.id), "issuer": issuer, "client_id": body.client_id}
+
+
+@router.delete("/{name}/clients/{client_row}")
+async def delete_client(name: str, client_row: str, session: Session, user: Admin) -> dict:
+    """Stop accepting this client ID's company tokens for the app. Takes seconds."""
+    app = await _get(session, name)
+    try:
+        row = await session.get(AppClient, uuid.UUID(client_row))
+    except ValueError:
+        row = None
+    if row is None or row.app_id != app.id:
+        raise HTTPException(404, "No such client ID.")
+    await session.delete(row)
+    await record(
+        session,
+        actor=user,
+        action="delete-client",
+        kind="app",
+        name=name,
+        after={"issuer": row.issuer, "client_id": row.client_id},
+    )
+    await session.commit()
+    return {"ok": True}
+
+
+@unknown_router.get("")
+async def unknown_clients(session: Session, state: State, _: Admin) -> list[dict]:
+    """Client IDs whose valid company tokens were refused because no app has them.
+
+    Only the current company login's, newest first. Gateway copies keep at
+    most ``calllog.MAX_UNKNOWN_CLIENTS``.
+    """
+    issuer = state.settings.oidc_issuer
+    if not issuer:
+        return []
+    rows = (
+        await session.scalars(
+            select(AppClient)
+            .where(AppClient.app_id.is_(None), AppClient.issuer == issuer)
+            .order_by(AppClient.last_seen_at.desc().nulls_last())
+        )
+    ).all()
+    return [
+        {
+            "id": str(c.id),
+            "issuer": c.issuer,
+            "client_id": c.client_id,
+            "first_seen_at": c.created_at,
+            "last_seen_at": c.last_seen_at,
+        }
+        for c in rows
+    ]

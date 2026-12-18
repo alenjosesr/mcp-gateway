@@ -238,23 +238,31 @@ def test_what_apps_see_matches_checking_every_app_against_every_tool():
         tools={t.exposed_name: t for t in tools},
         apps={a.id: a for a in apps},  # a switched-off app is not in the snapshot
     )
+    # Every caller view: without a person, and for each group set a rule names.
     brute_force = frozenset(
-        (a.id, t.exposed_name, t.definition_id)
+        (a.id, g, t.exposed_name, t.definition_id)
         for a in snap.apps.values()
+        for g in (None, frozenset({"leads"}))
         for t in snap.tools.values()
-        if t.state == "ok" and rule_matches(a, t)
+        if t.state == "ok"
+        and rule_matches(a, t, g)
+        and (g is None or g in {r.groups for r in a.rules})
     )
     seen = what_apps_see(snap)
     assert seen == brute_force
-    assert {(a, n) for a, n, _ in seen} == {
-        (apps[0].id, "s_get_ticket"),
-        (apps[1].id, "s_new_ticket"),
-        (apps[1].id, "s_get_page"),
-        (apps[1].id, "s_edit_page"),
-        (apps[2].id, "s_get_ticket"),
-        (apps[2].id, "s_search_tickets"),
+    leads = frozenset({"leads"})
+    assert {(a, g, n) for a, g, n, _ in seen} == {
+        (apps[0].id, None, "s_get_ticket"),
+        (apps[1].id, None, "s_new_ticket"),
+        (apps[1].id, None, "s_get_page"),
+        (apps[1].id, None, "s_edit_page"),
+        (apps[2].id, None, "s_get_ticket"),
+        (apps[2].id, None, "s_search_tickets"),
+        # the groups rule is seen, so changing it tells the people it covers
+        (apps[3].id, leads, "s_get_page"),
+        (apps[3].id, leads, "s_edit_page"),
     }
-    assert all(a != switched_off.id for a, _, _ in seen)
+    assert all(a != switched_off.id for a, _, _, _ in seen)
 
 
 # -- redaction and secrets ---------------------------------------------------------------
