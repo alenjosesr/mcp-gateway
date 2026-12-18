@@ -17,7 +17,7 @@ COPY ui/ ./
 RUN npm run build -- --outDir /ui_dist --emptyOutDir
 
 # python:3.13-slim
-FROM docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
+FROM docker.io/library/python@sha256:d7b6a37ac99f6b70421289ab39653d5afa3442dbf8da38fe9da1faed005561d8 AS build
 # ghcr.io/astral-sh/uv:0.12
 COPY --from=ghcr.io/astral-sh/uv@sha256:3af4716e991d6956a41e573eab705d0ee08500cd829ed30293eb8472f372c65a /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
@@ -28,7 +28,7 @@ COPY src/ src/
 RUN uv sync --frozen --no-dev --no-editable
 
 # python:3.13-slim
-FROM docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
+FROM docker.io/library/python@sha256:d7b6a37ac99f6b70421289ab39653d5afa3442dbf8da38fe9da1faed005561d8 AS runtime
 LABEL org.opencontainers.image.title="mcp-gateway" \
       org.opencontainers.image.description="MCP registry and gateway" \
       org.opencontainers.image.licenses="Apache-2.0"
