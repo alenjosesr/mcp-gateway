@@ -16,6 +16,7 @@ from mcpgw.crypto import (
     token_hash,
     verify_password,
 )
+from mcpgw.gateway.server import what_apps_see
 from mcpgw.redact import Redactor
 from mcpgw.registry.snapshot import AppSnap, RuleSnap, Snapshot, ToolSnap
 from mcpgw.rules import decide, explain, rule_matches
@@ -151,6 +152,66 @@ def test_explain_says_why():
     )
     steps = explain(snap, app.id, "tickets_get_ticket")
     assert steps[-1] == {"ok": False, "text": "The tool is waiting for approval"}
+
+
+def test_what_apps_see_matches_checking_every_app_against_every_tool():
+    def tool(server, name, state="ok", ever=True):
+        return ToolSnap(
+            server,
+            "s",
+            name,
+            f"s_{name}",
+            state,
+            uuid.uuid4() if state == "ok" else None,
+            ever_approved=ever,
+        )
+
+    tools = [
+        tool(SERVER, "get_ticket"),
+        tool(SERVER, "search_tickets"),
+        tool(SERVER, "new_ticket", ever=False),  # never approved: "all approved" leaves it out
+        tool(SERVER, "close_ticket", state="needs_review"),  # not listed
+        tool(OTHER, "get_page"),
+        tool(OTHER, "edit_page"),
+    ]
+    apps = [
+        AppSnap(uuid.uuid4(), "named", 60, (RuleSnap(SERVER, frozenset({"get_ticket"}), None),)),
+        AppSnap(
+            uuid.uuid4(),
+            "both",
+            60,
+            (
+                RuleSnap(SERVER, frozenset({"new_ticket", "close_ticket"}), None),
+                RuleSnap(OTHER, None, None),
+            ),
+        ),
+        AppSnap(uuid.uuid4(), "all", 60, (RuleSnap(SERVER, None, None),)),
+        AppSnap(uuid.uuid4(), "group", 60, (RuleSnap(OTHER, None, frozenset({"leads"})),)),
+        AppSnap(uuid.uuid4(), "none", 60, ()),
+    ]
+    switched_off = AppSnap(uuid.uuid4(), "off", 60, (RuleSnap(SERVER, None, None),))
+    snap = Snapshot(
+        datetime.now(UTC),
+        tools={t.exposed_name: t for t in tools},
+        apps={a.id: a for a in apps},  # a switched-off app is not in the snapshot
+    )
+    brute_force = frozenset(
+        (a.id, t.exposed_name, t.definition_id)
+        for a in snap.apps.values()
+        for t in snap.tools.values()
+        if t.state == "ok" and rule_matches(a, t)
+    )
+    seen = what_apps_see(snap)
+    assert seen == brute_force
+    assert {(a, n) for a, n, _ in seen} == {
+        (apps[0].id, "s_get_ticket"),
+        (apps[1].id, "s_new_ticket"),
+        (apps[1].id, "s_get_page"),
+        (apps[1].id, "s_edit_page"),
+        (apps[2].id, "s_get_ticket"),
+        (apps[2].id, "s_search_tickets"),
+    }
+    assert all(a != switched_off.id for a, _, _ in seen)
 
 
 # -- redaction and secrets ---------------------------------------------------------------
