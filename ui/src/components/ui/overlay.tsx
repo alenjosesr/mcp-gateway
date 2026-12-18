@@ -20,6 +20,25 @@ import { Button, cx } from "./primitives";
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
+/**
+ * The browser keeps focus out of the page behind a modal dialog, but Tab can
+ * still leave for the address bar; keep it cycling inside the dialog instead.
+ */
+function trapTab(e: KeyboardEvent<HTMLDialogElement>, dialog: HTMLDialogElement | null) {
+  if (e.key !== "Tab" || !dialog) return;
+  const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.hasAttribute("disabled") && el.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 export function Dialog({
   open,
   onClose,
@@ -58,22 +77,7 @@ export function Dialog({
       onClick={(e) => {
         if (dismissible && e.target === ref.current) onClose(); // click on the backdrop
       }}
-      onKeyDown={(e) => {
-        // The browser keeps focus out of the page behind, but Tab can still leave
-        // for the address bar; keep it cycling inside the dialog instead.
-        if (e.key !== "Tab" || !ref.current) return;
-        const items = [...ref.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.hasAttribute("disabled") && el.offsetParent !== null);
-        if (!items.length) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }}
+      onKeyDown={(e) => trapTab(e, ref.current)}
       style={wide ? { maxWidth: "min(860px, calc(100vw - 2rem))" } : undefined}
     >
       {open && (
@@ -85,6 +89,39 @@ export function Dialog({
           {footer && <div className="mt-6 flex flex-wrap justify-end gap-2">{footer}</div>}
         </div>
       )}
+    </dialog>
+  );
+}
+
+/**
+ * A panel that slides in from the left (the menu on narrow screens). Same rules
+ * as Dialog: a native modal <dialog>, so the page behind is inert, focus stays
+ * inside, Esc and a click beside it close it, and focus returns to the opener.
+ */
+export function Drawer({ open, onClose, label, children }: { open: boolean; onClose: () => void; label: string; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (open && !el.open) el.showModal();
+    if (!open && el.open) el.close();
+  }, [open]);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={label}
+      className="drawer"
+      onClose={onClose}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) onClose(); // the backdrop
+      }}
+      onKeyDown={(e) => trapTab(e, ref.current)}
+    >
+      {open && <div className="glass glass-strong flex h-full flex-col p-3">{children}</div>}
     </dialog>
   );
 }

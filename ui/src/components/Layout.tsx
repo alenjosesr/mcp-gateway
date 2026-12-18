@@ -1,9 +1,10 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { get, post } from "../api/client";
 import type { Approval, AuthState } from "../api/types";
 import { useTheme, type ThemeChoice } from "../lib/theme";
+import { Drawer } from "./ui/overlay";
 import { cx } from "./ui/primitives";
 import { LIVE } from "../lib/live";
 
@@ -50,6 +51,8 @@ export function Layout({ user, children }: { user: string; children: ReactNode }
   const main = useRef<HTMLElement>(null);
   const approvals = useQuery({ queryKey: ["approvals"], queryFn: () => get<Approval[]>("/api/approvals"), refetchInterval: LIVE });
   const pending = approvals.data?.length ?? 0;
+  // Below lg the sidebar is a menu in a drawer, opened from the top bar.
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // Move focus to the page heading after navigation, so keyboard and screen reader users land on the new page.
   const first = useRef(true);
@@ -58,12 +61,17 @@ export function Layout({ user, children }: { user: string; children: ReactNode }
       first.current = false;
       return;
     }
-    const h1 = main.current?.querySelector("h1");
-    if (h1) {
-      h1.setAttribute("tabindex", "-1");
-      h1.focus({ preventScroll: true });
-    }
+    setMenuOpen(false); // e.g. Back while the menu is open
+    // After the drawer (if open) has closed and handed focus back to its opener.
+    const frame = requestAnimationFrame(() => {
+      const h1 = main.current?.querySelector("h1");
+      if (h1) {
+        h1.setAttribute("tabindex", "-1");
+        h1.focus({ preventScroll: true });
+      }
+    });
     window.scrollTo({ top: 0 });
+    return () => cancelAnimationFrame(frame);
   }, [location.pathname]);
 
   const logout = async () => {
@@ -86,69 +94,45 @@ export function Layout({ user, children }: { user: string; children: ReactNode }
       <a href="#main" className="skip-link">
         Skip to content
       </a>
-      <div className="relative z-10 flex min-h-screen">
-        <aside className="glass sticky top-3 m-3 flex h-[calc(100vh-1.5rem)] w-[228px] flex-none flex-col p-3" aria-label="Main">
-          <div className="flex items-center gap-2.5 px-2 pb-5 pt-2">
-            <Mark />
-            <div className="leading-tight">
-              <div className="font-display text-[17px] font-extrabold tracking-[-0.03em] text-ink">mcp-gateway</div>
-              <div className="font-mono text-[11px] text-faint">registry + gateway</div>
-            </div>
-          </div>
-          <nav aria-label="Pages" className="flex-1 overflow-y-auto">
-            <ul className="grid gap-0.5">
-              {NAV.map((item) => (
-                <li key={item.to}>
-                  <NavLink
-                    to={item.to}
-                    end={item.end}
-                    className={({ isActive }) =>
-                      cx(
-                        "group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[14px] transition-colors",
-                        isActive ? "bg-accent-soft text-ink font-medium" : "text-muted hover:text-ink hover:bg-[var(--row-hover)]",
-                      )
-                    }
-                  >
-                    {({ isActive }) => (
-                      <>
-                        {isActive && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full bg-accent" aria-hidden="true" />}
-                        <span className={isActive ? "text-accent-ink" : ""}>
-                          <Icon name={item.icon} />
-                        </span>
-                        <span className="flex-1">{item.label}</span>
-                        {item.icon === "approvals" && pending > 0 && (
-                          <span className="rounded-full bg-accent px-1.5 text-[11px] font-semibold text-on-accent" aria-label={`${pending} waiting`}>
-                            {pending}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </NavLink>
-                </li>
-              ))}
-            </ul>
-          </nav>
-          <div className="mt-3 grid gap-1 border-t border-rule pt-3">
+      <div className="relative z-10 flex min-h-screen flex-col lg:flex-row">
+        {/* Narrow screens: a slim top bar with the logo and the menu button. */}
+        <header className="glass sticky top-2 z-30 mx-3 mt-3 flex items-center justify-between gap-3 py-2 pl-3 pr-2 lg:hidden">
+          <Brand compact />
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            aria-label={pending > 0 ? `Open menu, ${pending} approvals waiting` : "Open menu"}
+            aria-expanded={menuOpen}
+            aria-haspopup="dialog"
+            className="relative grid size-10 place-items-center rounded-lg text-ink hover:bg-[var(--row-hover)]"
+          >
+            <svg viewBox="0 0 20 20" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <path d="M3 5.5h14M3 10h14M3 14.5h14" />
+            </svg>
+            {pending > 0 && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-accent" aria-hidden="true" />}
+          </button>
+        </header>
+        <aside className="glass sticky top-3 m-3 hidden h-[calc(100vh-1.5rem)] w-[228px] flex-none flex-col p-3 lg:flex" aria-label="Main">
+          <Brand />
+          <Sidebar pending={pending} user={user} theme={theme} setTheme={setTheme} logout={logout} />
+        </aside>
+        <Drawer open={menuOpen} onClose={() => setMenuOpen(false)} label="Menu">
+          <div className="flex items-start justify-between gap-2">
+            <Brand />
             <button
               type="button"
-              onClick={() => setTheme(THEME_NEXT[theme])}
-              className="flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] text-muted hover:text-ink hover:bg-[var(--row-hover)]"
-              aria-label={`${THEME_LABEL[theme]}. Switch to ${THEME_NEXT[theme]}.`}
+              onClick={() => setMenuOpen(false)}
+              aria-label="Close menu"
+              className="grid size-10 flex-none place-items-center rounded-lg text-muted hover:bg-[var(--row-hover)] hover:text-ink"
             >
-              <ThemeIcon choice={theme} />
-              {THEME_LABEL[theme]}
+              <svg viewBox="0 0 20 20" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                <path d="M5 5l10 10M15 5 5 15" />
+              </svg>
             </button>
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px]">
-              <span className="min-w-0 truncate text-muted" title={`Signed in as ${user}`}>
-                <span className="font-mono text-ink">{user}</span>
-              </span>
-              <button type="button" onClick={logout} className="whitespace-nowrap rounded px-1 text-muted underline-offset-2 hover:text-ink hover:underline">
-                Log out
-              </button>
-            </div>
           </div>
-        </aside>
-        <main id="main" ref={main} className="min-w-0 flex-1 px-8 py-8 xl:px-12">
+          <Sidebar pending={pending} user={user} theme={theme} setTheme={setTheme} logout={logout} onNavigate={() => setMenuOpen(false)} />
+        </Drawer>
+        <main id="main" ref={main} className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8 xl:px-12">
           <div key={location.pathname} className="page-enter mx-auto max-w-[1240px]">
             {children}
           </div>
@@ -158,10 +142,98 @@ export function Layout({ user, children }: { user: string; children: ReactNode }
   );
 }
 
-function Mark() {
+/** The logo and name; `compact` for the top bar on narrow screens. */
+function Brand({ compact }: { compact?: boolean }) {
+  return (
+    <div className={cx("flex items-center gap-2.5", compact ? "" : "px-2 pb-5 pt-2")}>
+      <Mark small={compact} />
+      <div className="leading-tight">
+        <div className="font-display text-[17px] font-extrabold tracking-[-0.03em] text-ink">mcp-gateway</div>
+        {!compact && <div className="font-mono text-[11px] text-faint">registry + gateway</div>}
+      </div>
+    </div>
+  );
+}
+
+/** The page list, theme switch and user: in the sidebar on wide screens, in the drawer on narrow ones. */
+function Sidebar({
+  pending,
+  user,
+  theme,
+  setTheme,
+  logout,
+  onNavigate,
+}: {
+  pending: number;
+  user: string;
+  theme: ThemeChoice;
+  setTheme: (t: ThemeChoice) => void;
+  logout: () => void;
+  onNavigate?: () => void;
+}) {
+  return (
+    <>
+      <nav aria-label="Pages" className="flex-1 overflow-y-auto">
+        <ul className="grid gap-0.5">
+          {NAV.map((item) => (
+            <li key={item.to}>
+              <NavLink
+                to={item.to}
+                end={item.end}
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  cx(
+                    "group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[14px] transition-colors",
+                    isActive ? "bg-accent-soft text-ink font-medium" : "text-muted hover:text-ink hover:bg-[var(--row-hover)]",
+                  )
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    {isActive && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full bg-accent" aria-hidden="true" />}
+                    <span className={isActive ? "text-accent-ink" : ""}>
+                      <Icon name={item.icon} />
+                    </span>
+                    <span className="flex-1">{item.label}</span>
+                    {item.icon === "approvals" && pending > 0 && (
+                      <span className="rounded-full bg-accent px-1.5 text-[11px] font-semibold text-on-accent" aria-label={`${pending} waiting`}>
+                        {pending}
+                      </span>
+                    )}
+                  </>
+                )}
+              </NavLink>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <div className="mt-3 grid gap-1 border-t border-rule pt-3">
+        <button
+          type="button"
+          onClick={() => setTheme(THEME_NEXT[theme])}
+          className="flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] text-muted hover:text-ink hover:bg-[var(--row-hover)]"
+          aria-label={`${THEME_LABEL[theme]}. Switch to ${THEME_NEXT[theme]}.`}
+        >
+          <ThemeIcon choice={theme} />
+          {THEME_LABEL[theme]}
+        </button>
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px]">
+          <span className="min-w-0 truncate text-muted" title={`Signed in as ${user}`}>
+            <span className="font-mono text-ink">{user}</span>
+          </span>
+          <button type="button" onClick={logout} className="whitespace-nowrap rounded px-1 text-muted underline-offset-2 hover:text-ink hover:underline">
+            Log out
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Mark({ small }: { small?: boolean }) {
   return (
     // The repository logo (docs/images/logo.svg), also used as the favicon.
-    <img src="/favicon.svg" className="size-9 flex-none" alt="" />
+    <img src="/favicon.svg" className={cx(small ? "size-8" : "size-9", "flex-none")} alt="" />
   );
 }
 
