@@ -1,0 +1,173 @@
+<p align="center">
+  <img src="docs/images/logo.svg" width="112" alt="mcp-gateway logo: many servers through one gate to one app">
+</p>
+
+<h1 align="center">mcp-gateway</h1>
+
+<p align="center">
+  One address for all your MCP servers.<br>
+  Approved tools only, signed in for every app.
+</p>
+
+AI apps connect to the gateway with one key. The gateway signs in to each
+server for them, shows each app only the tools it may use, and only tool
+descriptions an admin approved.
+
+![Overview: what needs you, calls, errors, slowest calls, servers and gateway copies](docs/images/screens/overview.png)
+
+The design and every decision behind it are in
+[ADR 0001](docs/adr/0001-mcp-gateway-and-registry.md). The idea comes from the
+article [An MCP registry and gateway](https://alenjoses.com/blog/mcp-registry-and-gateway/).
+This is **release 1 (Core)**.
+
+## What it does
+
+- **Registry.** Add a server by its address. The gateway reads its tools, and
+  each tool waits for an admin's approval. Apps only ever see approved
+  definitions. A changed description goes back to review before it reaches a
+  model.
+- **Sign-in to servers.** `none`, a fixed header, Basic, or a *service token*:
+  client ID and secret swapped for a short-lived token, renewed in the
+  background. Copies share one token through a Postgres lock, so a renewal
+  never cancels another copy's token. Secrets are encrypted and tied to the
+  addresses they may be sent to.
+- **Rules.** App → server → tools. A tool an app may not use is hidden, and
+  calling it by name gets the same answer as a tool that doesn't exist.
+- **Health checks and a call log.** Who called what, the result and how long
+  it took. Arguments and results are never logged.
+- **Admin UI** with the whole path: add a server, approve its tools, create an
+  app, copy the connect command.
+
+Postgres is the only dependency. One image runs as `gateway` (calls), `control`
+(UI, registry, checks) or `all`.
+
+## See it in one command
+
+You need Podman (or Docker) with compose, and [uv](https://docs.astral.sh/uv/).
+
+```sh
+make demo                  # port 8080; if it's taken: make demo DEMO_PORT=8090
+```
+
+This starts the gateway, Postgres and the sample servers, then fills them the
+way a person would: both sample servers added and tested, their read-only
+tools approved, `delete_ticket` left waiting for review, three apps, and real
+calls through `/mcp`, some of them refused. A small traffic service keeps the
+apps calling, so the charts move. Open the address it prints and log in as
+`admin` / `mcp-gateway-demo`. `make down` stops everything.
+
+| | |
+|---|---|
+| ![Servers](docs/images/screens/servers.png) | ![A server: tools, approvals, connection and sign-in](docs/images/screens/server-detail.png) |
+| **Servers**: does it work, who owns it | **A server**: each tool's approval, the sign-in and its token |
+| ![Approvals](docs/images/screens/approvals.png) | ![An app's rules](docs/images/screens/app-detail.png) |
+| **Approvals**: new and changed definitions, word by word | **An app**: which tools it may use, its keys, how to connect |
+| ![Activity](docs/images/screens/activity.png) | ![Try it](docs/images/screens/try-it.png) |
+| **Activity**: every call and change; never arguments or results | **Try it**: why an app can or can't call a tool |
+| ![Add a server](docs/images/screens/add-server.png) | ![Tools](docs/images/screens/tools.png) |
+| **Add a server**: address, sign-in, test, tools, apps | **Tools**: who can call what |
+
+## Run it on your laptop
+
+To start empty and add things yourself:
+
+```sh
+make up            # or: podman compose up -d --build
+```
+
+The command prints a one-time admin link. Open it, set a password, and follow
+*Getting started*. The local setup includes two sample servers that the add
+form offers: `tickets` (signs in with a client ID and secret against a sample
+token service) and `docs` (a fixed API key).
+
+| Port (localhost only) | What |
+|---|---|
+| 8080 | Gateway and UI. Apps connect to `http://localhost:8080/mcp` |
+| 9000 / 9001 | Sample token service and tickets server |
+
+Port 8080 taken? `MCPGW_HTTP_PORT=8090 make up`.
+
+Connect Claude Code with the key from the *Apps* page:
+
+```sh
+claude mcp add --transport http gateway http://localhost:8080/mcp \
+  --header "Authorization: Bearer mgw_..."
+```
+
+Other commands: `make logs`, `make admin-link` (a new link, for example after
+losing the password), `make down`.
+
+## Settings
+
+Everything is an environment variable starting with `MCPGW_`. The program
+checks them at start and explains any it can't use. `mcpgw check-config`
+checks without starting.
+
+| Variable | Default | What |
+|---|---|---|
+| `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN` |
+| `MCPGW_ENCRYPTION_KEYS_FILE` | required | One Fernet key per line, newest first. `mcpgw keygen` makes one |
+| `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use. Must be HTTPS unless it is `localhost` |
+| `MCPGW_ROLE` | `all` | `gateway`, `control` or `all` |
+| `MCPGW_MAX_STALE` | `5m` | How long a copy keeps serving without reaching Postgres. After that it refuses calls with a clear message |
+| `MCPGW_LOG_DAYS` | `7` | How long the call log is kept |
+| `MCPGW_LOCAL_SETUP` | `false` | Laptop mode: allows `host.containers.internal` |
+| `MCPGW_ALLOWED_HOSTS` | | Extra `Host` header values to accept, comma separated |
+| `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`) |
+| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+
+To change the encryption key: add the new key at the top of the file and
+restart the copies (they decrypt with either key, and encrypt with the first).
+Then run `mcpgw rotate-key` to re-encrypt every stored secret with it, and
+remove the old key.
+
+## Develop
+
+You need [uv](https://docs.astral.sh/uv/), Node 24 and Podman.
+
+```sh
+make install       # Python and UI dependencies
+make lint
+make test          # unit + integration: real Postgres in Podman, real sample servers, two gateway copies
+make e2e           # builds the images, starts the compose stack, runs tests/e2e
+make ui-e2e        # browser tests (Playwright, installed Chrome) on a fresh stack
+make help          # everything else
+```
+
+The integration tests start their own Postgres container (in memory, removed
+afterwards) and run two gateway copies as separate processes. Each of the
+seven rules in ADR section 22 has its own test.
+
+What failed while building this, why, and what we changed is in the
+[build log](docs/build-log.md). Read it before changing renewal, health checks
+or the compose setup.
+
+## Layout
+
+```
+src/mcpgw/
+  app.py, cli.py, settings.py   starting the program, its commands and settings
+  gateway/                      /mcp: tools from the snapshot, rules, calls, limits, call log
+  registry/                     the in-memory snapshot and change notices (LISTEN/NOTIFY)
+  sign_in/                      sign-in types, token renewal, headers
+  api/                          the admin API behind the UI
+  db/                           models and migrations
+  health.py, approvals.py, rules.py, egress.py, crypto.py, ...
+ui/                             the React admin UI (built into the image)
+samples/                        sample token service, MCP servers and demo traffic (local setup and tests only)
+scripts/seed_demo.py            fills a running local setup for `make demo`
+tests/                          unit, integration (Podman), e2e (compose)
+docs/adr/                       the design
+docs/build-log.md               what broke and how it was fixed
+docs/images/                    logo, social preview, screenshots (ui/scripts/ renders them)
+```
+
+## Status
+
+Release 1 of the ADR. Company login, files in Git, Kubernetes manifests and
+metrics come in release 2; self-registration and several copies per server in
+release 3. See the ADR's build order (section 23).
+
+## License
+
+[Apache-2.0](LICENSE)
