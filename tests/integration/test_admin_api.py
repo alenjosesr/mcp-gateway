@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 from tests.helpers import SAMPLE_DOCS_KEY, docs_body, eventually
 
@@ -130,6 +132,54 @@ async def test_tools_waiting_for_review_show_the_pending_definition(stack, sampl
     row = await eventually(rejected)
     assert row["description"] == "" and row["may_change_data"] is None, row
     stack.api("DELETE", "/api/servers/docs-waiting")
+
+
+async def test_a_rejected_tool_says_rejected_and_stays_hidden(stack, samples):
+    """A tool whose only definition was rejected said "waiting for review" on the Tools page."""
+    stack.add_server(docs_body(samples, name="docs-rejected"), approve=False, on=True)
+    pending = [
+        p for p in stack.api("GET", "/api/approvals").json() if p["server"] == "docs-rejected"
+    ]
+    page = next(p for p in pending if p["tool"] == "get_page")
+    other = next(p for p in pending if p["tool"] != "get_page")
+    assert stack.api("POST", f"/api/approvals/{page['id']}/approve", json={}).status_code == 200
+    assert stack.api("POST", f"/api/approvals/{other['id']}/reject").status_code == 200
+    every = stack.add_app("rejected-all", [{"server": "docs-rejected", "tools": "all-approved"}])
+    named = stack.add_app("rejected-named", [{"server": "docs-rejected", "tools": [other["tool"]]}])
+
+    want = {"get_page": "ok", other["tool"]: "rejected"}
+
+    async def states():
+        rows = [t for t in stack.api("GET", "/api/tools").json() if t["server"] == "docs-rejected"]
+        return rows if {t["tool"]: t["state"] for t in rows} == want else None
+
+    rows = {t["tool"]: t for t in await eventually(states)}
+    hidden = rows[other["tool"]]["name"]
+    assert rows[other["tool"]]["apps"] == ["rejected-named"]  # only a named rule covers it
+
+    async def listed(copy: int, key: str) -> set[str]:
+        async with Client(stack.mcp(copy), auth=key) as c:
+            return {t.name for t in await c.list_tools()}
+
+    for copy in (0, 1):
+
+        async def sees_the_approved_tool(copy=copy):
+            return "docs-rejected_get_page" in await listed(copy, every)
+
+        await eventually(sees_the_approved_tool)  # the copy has the new rules and approvals
+        assert hidden not in await listed(copy, every)
+        assert hidden not in await listed(copy, named)
+        # Apps are refused exactly as before: unknown without a rule, unavailable with one.
+        async with Client(stack.mcp(copy), auth=every) as c:
+            with pytest.raises(ToolError, match="Unknown tool"):
+                await c.call_tool(hidden, {})
+        async with Client(stack.mcp(copy), auth=named) as c:
+            with pytest.raises(ToolError, match="not available right now"):
+                await c.call_tool(hidden, {})
+
+    for app in ("rejected-all", "rejected-named"):
+        stack.api("DELETE", f"/api/apps/{app}")
+    stack.api("DELETE", "/api/servers/docs-rejected")
 
 
 async def test_a_key_name_longer_than_the_column_is_a_422_not_a_500(stack):
