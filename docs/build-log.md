@@ -527,7 +527,10 @@ slow call ended the copy with exit 137, and the call failed.
 Compose waits 10 s by default before SIGKILL.
 
 **Fix.** `stop_grace_period: 45s` on the gateway copies in
-`compose.yaml`. Rerun: the call finished and the copy exited 0. Kubernetes
+`compose.yaml`. Rerun: the call finished and the copy exited 0. The review in
+entry 31 then noticed that 45 s only covers a drain of 0 s, the compose
+default. With the production drain of 10 s, the kill would land before the
+last call log rows are written, so it is 50 s now. Kubernetes
 needs the same: `terminationGracePeriodSeconds` of drain + 35 s or more (ADR
 section 19 says 60 s).
 
