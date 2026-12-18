@@ -326,7 +326,14 @@ def cmd_propose(args) -> int:
 
 
 class _Dumper(yaml.SafeDumper):
-    """Multi-line text as ``|`` blocks, so a changed description is a readable diff."""
+    """Multi-line text as ``|`` blocks, so a changed description is a readable diff.
+
+    Never ``&id001`` anchors: two equal values would otherwise be written once
+    or twice depending on whether they happen to be one object in memory.
+    """
+
+    def ignore_aliases(self, data: Any) -> bool:
+        return True
 
 
 def _text(dumper: yaml.SafeDumper, value: str) -> yaml.Node:

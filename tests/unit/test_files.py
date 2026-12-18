@@ -358,7 +358,16 @@ def export_data(shuffle: bool) -> dict:
         servers = dict(items)
         for entry in servers.values():
             for name in entry["tools"]:
-                entry["tools"][name] = rng.sample(entry["tools"][name], len(entry["tools"][name]))
+                picked = rng.sample(entry["tools"][name], len(entry["tools"][name]))
+                # Keys in another order too, as another JSON parser might give them.
+                entry["tools"][name] = [
+                    dict(
+                        reversed(
+                            {**d, "definition": dict(reversed(d["definition"].items()))}.items()
+                        )
+                    )
+                    for d in picked
+                ]
     return {"source": "team-a", "servers": servers}
 
 

@@ -725,6 +725,21 @@ async def test_propose_puts_new_definitions_up_for_review_before_the_rollout(gst
 
 
 async def test_export_writes_the_approved_state_the_same_way_every_time(gstack, key, pg, tmp_path):
+    # A definition that waits for review is not part of the approved state.
+    r = httpx2.post(
+        gstack.url() + "/api/propose",
+        json={
+            "server": "tickets",
+            "url": "https://staging.invalid/mcp",
+            "tools": [{"name": "get_ticket", "description": "Not reviewed.", "inputSchema": {}}],
+        },
+        headers={"Authorization": f"Bearer {admin_key(gstack, permissions=['propose'])}"},
+    )
+    assert r.status_code == 200, r.text
+    pending = db(
+        gstack, pg, "SELECT fingerprint FROM tool_definition WHERE state = 'pending'"
+    ).split()
+    assert pending
     first, second = tmp_path / "one.yaml", tmp_path / "two.yaml"
     assert mcpgw(gstack, key, "export", "-o", str(first)).returncode == 0
     assert mcpgw(gstack, key, "export", "--source", SOURCE, "-o", str(second)).returncode == 0
@@ -744,6 +759,7 @@ async def test_export_writes_the_approved_state_the_same_way_every_time(gstack, 
         "WHERE s.source = 'support-platform' AND d.state = 'approved'",
     )
     assert exported == {tuple(line.split("|")) for line in rows.splitlines()}
+    assert not {fp for _, _, fp in exported} & set(pending)
     assert {"tickets", "docs"} <= set(data["servers"])
     assert "made-in-ui" not in first.read_text()
     run = mcpgw(gstack, key, "export", "--source", "team-b")
