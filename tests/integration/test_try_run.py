@@ -49,7 +49,7 @@ def run(stack: Stack, app: str, tool: str, arguments: dict | None = None, **kw):
 
 async def logged(stack: Stack, call_id: str) -> dict:
     async def row():
-        rows = stack.api("GET", f"/api/activity/calls?call={call_id}").json()
+        rows = stack.api("GET", f"/api/activity/calls?call={call_id}").json()["items"]
         return rows[0] if rows else None
 
     return await eventually(row)
@@ -157,7 +157,9 @@ async def test_cancelling_ends_the_call_and_the_log_says_so(stack):
             )
 
     async def cancelled():
-        rows = stack.api("GET", "/api/activity/calls?app=slow-helper&tool=slow_report").json()
+        rows = stack.api("GET", "/api/activity/calls?app=slow-helper&tool=slow_report").json()[
+            "items"
+        ]
         return rows and rows[0]
 
     row = await eventually(cancelled, timeout=5)
@@ -294,5 +296,5 @@ async def test_a_tool_behind_a_per_person_sign_in_is_refused(control_only):
     assert "never uses another person's account" in r.json()["detail"]
     # Refused before anything was sent or recorded.
     assert len(control_only.api("GET", "/api/activity/changes").json()) == before
-    calls = control_only.api("GET", "/api/activity/calls?server=docs").json()
+    calls = control_only.api("GET", "/api/activity/calls?server=docs").json()["items"]
     assert calls == []

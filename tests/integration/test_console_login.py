@@ -193,7 +193,7 @@ async def test_only_company_admins_run_tools_and_the_log_names_them(gw):
     call_id = r.json()["call_id"]
 
     async def row():
-        rows = carol.get(f"/api/activity/calls?call={call_id}").json()
+        rows = carol.get(f"/api/activity/calls?call={call_id}").json()["items"]
         return rows[0] if rows else None
 
     logged = await eventually(row)
