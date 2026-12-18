@@ -295,6 +295,7 @@ export const RESULTS: Record<string, { tone: Tone; label: string }> = {
   timeout: { tone: "bad", label: "timeout" },
   blocked: { tone: "bad", label: "blocked" },
   upstream_error: { tone: "bad", label: "upstream error" },
+  too_large: { tone: "warn", label: "result too large" },
 };
 
 export function ResultBadge({ result }: { result: string }) {

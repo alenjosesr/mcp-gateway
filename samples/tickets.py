@@ -8,7 +8,8 @@ Test hooks (only for this sample, switched on with ``SAMPLE_TEST_HOOKS=1``):
 and ``seen_headers`` shows which headers reached the server (to prove app keys
 never do). ``seen_meta``, ``ask_app``, ``fail_with_text`` and
 ``echo_auth_resource`` act like a careless or hostile server, for the tests in
-``tests/integration/test_call_path.py``.
+``tests/integration/test_call_path.py``. ``big_result`` answers with as many
+kilobytes as asked (``tests/integration/test_result_size.py``).
 """
 
 from __future__ import annotations
@@ -162,6 +163,11 @@ if HOOKS:
                 ),
             )
         ]
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def big_result(kilobytes: int = 1024) -> str:
+        """Return a result of about this many kilobytes (test hook)."""
+        return "x" * (kilobytes * 1024)
 
     @mcp.custom_route("/control", methods=["POST"])
     async def control(request: Request) -> JSONResponse:

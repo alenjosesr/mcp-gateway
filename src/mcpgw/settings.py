@@ -61,6 +61,11 @@ class Settings(BaseSettings):
         description="Extra Host header values accepted on /mcp and the UI, comma separated",
     )
     copy_id: str | None = Field(default=None, description="Name of this copy, default hostname")
+    max_result_bytes: int = Field(
+        default=1024 * 1024,
+        ge=1024,
+        description="Largest tool result the gateway passes on, in bytes (ADR section 6)",
+    )
     reload_interval: timedelta = timedelta(seconds=10)
     health_interval: timedelta = timedelta(seconds=30)
     tools_interval: timedelta = timedelta(minutes=5)

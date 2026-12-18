@@ -61,3 +61,20 @@ def timeout(server: str) -> Refused:
         f"{server} did not answer in time. The action may have happened. "
         "Check before repeating it.",
     )
+
+
+def size_text(size: int) -> str:
+    """A byte count as people read it: ``1 MB``, ``64 KB``."""
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.3g} MB"
+    return f"{size / 1024:.3g} KB"
+
+
+def too_large(server: str, limit: int) -> Refused:
+    """The server's result passed ``MCPGW_MAX_RESULT_BYTES``. Never retried: the work is done."""
+    return Refused(
+        "too_large",
+        f"{server}'s result was larger than the gateway allows ({size_text(limit)}). "
+        "Ask for less, e.g. a narrower search.",
+        f"more than {limit} bytes",
+    )

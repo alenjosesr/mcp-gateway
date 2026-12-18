@@ -37,6 +37,7 @@ _ERRORS = (
     "upstream_error",
     "blocked",
     "stale",
+    "too_large",
 )
 
 
