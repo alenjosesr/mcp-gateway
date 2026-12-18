@@ -1,8 +1,9 @@
-"""The ADR's section 5 path through the API, against the compose stack and both copies.
+"""The ADR's section 5 path through the API, against the stack and both gateway copies.
 
 This proves the parts unit and integration tests can't: the built image, the
 read-only file system, the key volume, container networking with service names,
-and the sample servers inside their own containers.
+and the sample servers inside their own containers. The stack is compose
+(``make e2e``) or Kubernetes (deploy/overlays/dev, see conftest.py).
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from tests.e2e.conftest import BASE, BASE_2, TOKENS, compose
+from tests.e2e.conftest import BASE, BASE_2, COPIES, TOKENS, compose, compose_only, exec_in_stack
 from tests.helpers import eventually
 
 pytestmark = pytest.mark.e2e
@@ -78,14 +79,14 @@ async def test_section_5_path(e2e_admin):
 
     async def in_activity():
         rows = admin.get("/api/activity/calls", params={"app": app_name}).json()
-        return {r["gateway_copy"] for r in rows} >= {"gateway-1", "gateway-2"}
+        return {r["gateway_copy"] for r in rows} >= COPIES
 
     await eventually(in_activity, timeout=10)
     async with Client(f"{BASE_2}/mcp", auth=key) as c:
         with pytest.raises(ToolError, match="Unknown tool"):
             await c.call_tool("tickets_delete_ticket", {"number": 1})
     overview = admin.get("/api/overview").json()
-    assert {g["id"] for g in overview["gateways"]} >= {"gateway-1", "gateway-2"}
+    assert {g["id"] for g in overview["gateways"]} >= COPIES
     assert all(overview["checklist"].values())
 
 
@@ -119,16 +120,17 @@ async def test_token_renewal_in_containers(e2e_admin):
 
 
 def test_image_runs_read_only_as_non_root():
-    out = compose("exec", "-T", "gateway", "sh", "-c", "id -u; touch /app/x 2>&1 || echo read-only")
+    out = exec_in_stack("sh", "-c", "id -u; touch /app/x 2>&1 || echo read-only")
     lines = out.split()
     assert lines[0] != "0"
     assert "read-only" in out or "Read-only" in out
 
 
 def test_admin_link_command_works():
-    assert "/setup#token=" in compose("exec", "-T", "gateway", "mcpgw", "admin-link")
+    assert "/setup#token=" in exec_in_stack("mcpgw", "admin-link")
 
 
+@compose_only
 @pytest.mark.parametrize(
     ("service", "variable"),
     [("gateway", "MCPGW_IMAGE"), ("gateway-2", "MCPGW_IMAGE"), ("tickets", "MCPGW_SAMPLES_IMAGE")],

@@ -384,6 +384,24 @@ def test_settings_errors_show_the_scheme_only():
     assert "found no scheme" in explain(caught.value)
 
 
+def test_database_url_from_a_file(monkeypatch, tmp_path):
+    """MCPGW_DATABASE_URL_FILE: the address comes from a mounted Secret, not the environment."""
+    url_file = tmp_path / "url"
+    url_file.write_text("postgresql://u:p@db/x\n")
+    monkeypatch.delenv("MCPGW_DATABASE_URL", raising=False)
+    monkeypatch.setenv("MCPGW_DATABASE_URL_FILE", str(url_file))
+    monkeypatch.setenv("MCPGW_ENCRYPTION_KEYS_FILE", "/tmp/k")
+    assert Settings().database_url == "postgresql://u:p@db/x"
+
+    monkeypatch.setenv("MCPGW_DATABASE_URL", "postgresql://u:p@other/x")
+    with pytest.raises(ValueError, match="not both"):
+        Settings()
+    monkeypatch.delenv("MCPGW_DATABASE_URL")
+    monkeypatch.setenv("MCPGW_DATABASE_URL_FILE", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="can't read"):
+        Settings()
+
+
 # -- egress: hidden IPv4 and pinned addresses ---------------------------------------------
 
 
