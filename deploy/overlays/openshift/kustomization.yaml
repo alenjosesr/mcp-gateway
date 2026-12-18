@@ -1,0 +1,17 @@
+# OpenShift: the base plus Routes. The pods set no user ID, so the random user
+# OpenShift assigns (restricted-v2 SCC) is used, and the image allows it.
+#   oc apply -n mcp-gateway -k deploy/overlays/openshift
+# Change mcp.apps.example.com here and in routes.yaml to your host first, and
+# set your image (see deploy/README.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - routes.yaml
+
+configMapGenerator:
+  - name: mcp-gateway
+    behavior: merge
+    literals:
+      - MCPGW_PUBLIC_URL=https://mcp.apps.example.com

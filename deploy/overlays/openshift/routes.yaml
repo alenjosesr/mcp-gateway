@@ -1,0 +1,39 @@
+# Two Routes on one host: /mcp to the gateway copies, the rest (UI, admin API)
+# to control. Both need the same host, because MCPGW_PUBLIC_URL names one.
+# TLS ends at the router with its default certificate; add your own under
+# spec.tls if the host isn't under the cluster's apps domain.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: gateway
+  annotations:
+    # The router ends a request after 30 s by default, and a call may take
+    # 35 s (ADR section 19). 60 s leaves room.
+    haproxy.router.openshift.io/timeout: 60s
+spec:
+  host: mcp.apps.example.com
+  path: /mcp
+  to:
+    kind: Service
+    name: gateway
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: control
+spec:
+  host: mcp.apps.example.com
+  path: /
+  to:
+    kind: Service
+    name: control
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

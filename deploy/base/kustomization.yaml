@@ -1,0 +1,39 @@
+# The parts every installation needs (ADR section 19). Don't apply this
+# directly: use an overlay (kubernetes, openshift or dev). See deploy/README.md.
+#
+# Not included on purpose, because they hold your secrets and an apply must
+# never overwrite them. Create them once before the first apply:
+#   Secret mcp-gateway-db   key "url": postgresql://user:password@host:5432/db
+#   Secret mcp-gateway-key  key "encryption.key": output of `mcpgw keygen`
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: mcp-gateway
+
+resources:
+  - gateway.yaml
+  - control.yaml
+  - networkpolicy.yaml
+
+# Settings that aren't secret (ADR section 18). The name gets a hash suffix,
+# so changing a value here rolls out new pods.
+configMapGenerator:
+  - name: mcp-gateway
+    literals:
+      # The address apps and people use. Overlays set your real host.
+      - MCPGW_PUBLIC_URL=https://mcp.example.com
+      # Report "not ready" for 10 s on SIGTERM while still taking calls, so
+      # Services and the Ingress or Route stop sending new ones first.
+      - MCPGW_DRAIN=10s
+      # Where the key Secret is mounted (the image's default, written out).
+      - MCPGW_ENCRYPTION_KEYS_FILE=/var/lib/mcpgw/keys/encryption.key
+
+# Built from this repo's Containerfile (target "runtime"). Point it at your
+# registry and an exact tag in your overlay, e.g.
+#   kustomize edit set image ghcr.io/alenjosesr/mcp-gateway=registry.example.com/mcp-gateway:0.1.0
+images:
+  - name: mcp-gateway
+    newName: ghcr.io/alenjosesr/mcp-gateway
+    newTag: 0.1.0
