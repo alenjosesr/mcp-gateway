@@ -36,6 +36,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import TextContent
 from opentelemetry import trace
 
+from mcpgw import telemetry
 from mcpgw.egress import EgressDenied, check_url, forget_address
 from mcpgw.gateway import errors
 from mcpgw.gateway.calllog import CallRecord
@@ -189,6 +190,8 @@ class GatewayTool(ProxyTool):
 
     async def _get_client(self):
         copy, server, headers, status, size_limit = _UPSTREAM.get()
+        # FastMCP calls this inside its span for the request to the server.
+        telemetry.label_span(server.name, self.exposed)
         return proxy_client(
             copy.url,
             headers,
@@ -223,6 +226,8 @@ class GatewayTool(ProxyTool):
             trace_id(),
         )
         redactor = Redactor()
+        waited = [0.0]  # seconds spent waiting for the server, for the gateway's own time
+        telemetry.call_started()
         try:
             if state.holder.is_stale():
                 raise errors.stale()
@@ -239,7 +244,7 @@ class GatewayTool(ProxyTool):
             except LimitReached as limit:
                 raise errors.limited(limit.retry_after) from None
             _filter_meta(context)
-            result, redactor = await self._call(state, server, tool, arguments, context)
+            result, redactor = await self._call(state, server, tool, arguments, context, waited)
             if isinstance(result, InputRequiredToolResult):
                 return self._screen_asks(result, server, redactor)
             if result_size(result) > state.settings.max_result_bytes:
@@ -261,8 +266,11 @@ class GatewayTool(ProxyTool):
 
             raise ToolError(refused.text) from None
         finally:
+            telemetry.call_ended()
             record.duration_ms = round((time.perf_counter() - started) * 1000, 2)
-            state.calllog.write(record)
+            state.calllog.write(
+                record, exposed=tool.exposed_name if tool else None, upstream_s=waited[0]
+            )
 
     @staticmethod
     def _screen_asks(
@@ -314,6 +322,7 @@ class GatewayTool(ProxyTool):
         tool: ToolSnap,
         arguments: dict[str, Any],
         context: Context | None,
+        waited: list[float],
     ):
         try:
             signed: SignedRequest = await sign(server.sign_in, state.keeper)
@@ -337,8 +346,12 @@ class GatewayTool(ProxyTool):
             _UPSTREAM.set((copy, server, signed.headers, status, size_limit))
             try:
                 async with state.limits.slot(copy.id, server.max_in_flight):
-                    with anyio.fail_after(server.timeout_s):
-                        result = await ProxyTool.run(self, arguments, context)
+                    asked = time.perf_counter()
+                    try:
+                        with anyio.fail_after(server.timeout_s):
+                            result = await ProxyTool.run(self, arguments, context)
+                    finally:
+                        waited[0] += time.perf_counter() - asked
                 state.limits.succeeded(copy.id)
                 if signed.token is not None:
                     state.keeper.worked(server.sign_in.id, signed.token)
