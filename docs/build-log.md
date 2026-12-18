@@ -661,6 +661,50 @@ the right moment.
 refusal costs a query. New test:
 `test_a_host_allowed_after_the_last_snapshot_is_read_from_the_database`.
 
+## 33. Configuration in Git: four things that would have gone wrong
+
+Release 2's files, `mcpgw apply`, `propose` and `export` were built on their
+own branch. Four surprises, each with a test now:
+
+- **A second apply would have thrown tokens away.** Saving a sign-in drops
+  its stored token on purpose (section 8), so "apply writes everything again"
+  would have made every pipeline run fetch new tokens, and cancelled the old
+  ones on services with `new_token_cancels_old`. Apply now compares each
+  sign-in (type, settings, resolved secrets, servers) and saves only one that
+  differs. Test: `test_a_second_apply_changes_nothing_and_keeps_the_token`
+  checks `updated_at` and the change log.
+- **Apply could open the egress boundary.** The first version created an
+  allowed host for every host the files named, with the kind and plain-HTTP
+  choice the file asked for. A security review pointed out that any team with
+  an apply key could then point a server at an internal address or the
+  metadata service. Allowed hosts are the admin's boundary: apply now adds a
+  host only if it is a DNS name (no address in any form), public, HTTPS, and
+  resolves to public addresses at that moment; anything else needs an admin
+  to allow the host for that source first, and `--prune` only takes the
+  source off a host. The cost: "everything from files in Git" now has one
+  admin step per internal host. The same review found that the "address
+  already registered" check compared raw strings, so `//mcp/` or a default
+  port slipped past it; it compares `egress.normalise_url()` now, and
+  addresses with a user name or password are refused.
+- **The lockfile wasn't always the same text.** PyYAML writes `&id001` and
+  `*id001` when two values are one object in memory, so equal approvals could
+  give different files. The dumper never writes aliases now. Mutation testing
+  found it: removing `sort_keys` didn't fail the determinism test, because the
+  test only shuffled list order, not key order. Making the test shuffle keys
+  showed the aliases.
+- **"Off" needed two meanings.** An admin's off must stick through every
+  apply, but an entry removed from the files and later restored should come
+  back on. One state can't do both, so there is a second one, `pruned`. Older
+  copies load only servers and apps that are `on`, so they treat `pruned` as
+  off, and the schema format didn't need a bump.
+
+Mutation testing (break the code, see a test fail, restore) also found that
+the export test never had a pending definition in the database, so dropping
+the "approved only" filter passed. Two mutants survive on purpose: the `kind`
+filters on admin-key lookup and in the snapshot's key list can't be reached,
+because the `mgwa_` and `mgw_` prefix checks run first. They stay as a
+second lock.
+
 ## Where the test suite stands
 
 `uv run pytest tests/unit tests/integration`: 242 tests in about two and a half minutes,

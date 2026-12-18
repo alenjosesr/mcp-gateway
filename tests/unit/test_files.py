@@ -71,6 +71,17 @@ def test_a_folder_becomes_one_document_and_problems_point_at_file_and_line(tmp_p
     assert loaded.where(["source"]).endswith("a-apps.yml:2")
 
 
+def test_the_example_folder_is_valid_and_its_workflow_runs_the_plan_and_apply():
+    examples = Path(__file__).parents[2] / "examples" / "gitops"
+    doc = files.parse(load(examples / "support-platform").doc)
+    assert files.check(doc) == []
+    assert {s.name for s in doc.servers} == {"tickets", "docs"}
+    workflow = yaml.safe_load((examples / "github-actions.yaml").read_text())
+    steps = {s.get("name"): s for s in workflow["jobs"]["apply"]["steps"]}
+    assert steps["Plan"]["run"].endswith("apply -f gateway/ --prune --dry-run")
+    assert steps["Apply"]["run"].endswith("apply -f gateway/ --prune")
+
+
 def test_files_of_two_sources_are_refused_with_both_names(tmp_path):
     write(tmp_path, "one.yaml", "source: team-a\n")
     write(tmp_path, "two.yaml", "\n\nsource: team-b\n")

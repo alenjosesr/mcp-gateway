@@ -1,0 +1,36 @@
+# .github/workflows/mcp-gateway.yaml in the team's repository.
+# A pull request shows the plan; a push to main applies it.
+# Secrets of the repository: MCPGW_ADMIN_KEY (an admin key for
+# support-platform, made in Settings > Admin keys). Variables: MCPGW_URL.
+name: mcp-gateway
+on:
+  pull_request:
+    paths: ["gateway/**"]
+  push:
+    branches: [main]
+    paths: ["gateway/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-gateway
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    env:
+      MCPGW_URL: ${{ vars.MCPGW_URL }}
+      MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_ADMIN_KEY }}
+      # Pin a release tag or commit of mcp-gateway.
+      MCPGW: uvx --from git+https://github.com/alenjosesr/mcp-gateway@main mcpgw
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Plan
+        if: github.event_name == 'pull_request'
+        run: $MCPGW apply -f gateway/ --prune --dry-run
+      - name: Apply
+        if: github.event_name == 'push'
+        run: $MCPGW apply -f gateway/ --prune

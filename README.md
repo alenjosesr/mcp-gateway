@@ -164,6 +164,66 @@ next time they list; the gateway doesn't advertise a notice it can't send.
 Other commands: `make logs`, `make admin-link` (a new link, for example after
 losing the password), `make down`.
 
+## Configuration in Git
+
+Servers, sign-ins, apps and rules can live in a team's repository instead of
+the UI. A pipeline sends them to the gateway with `mcpgw apply`, and the UI
+shows each entry with a **Git: source** badge, read-only. Tool approval stays
+in the UI.
+
+```yaml
+source: support-platform          # every file names its source
+servers:
+  - name: tickets
+    url: https://tickets.internal.example.com/mcp
+    sign_in: company-token
+apps:
+  - name: support-assistant
+    rules:
+      - server: tickets
+        tools: [get_ticket, search_tickets]
+```
+
+[`examples/gitops/`](examples/gitops/) has a complete folder (sign-ins,
+servers, apps) and a [GitHub Actions workflow](examples/gitops/github-actions.yaml)
+that shows the plan on a pull request and applies it on `main`:
+
+```sh
+export MCPGW_URL=https://mcp.example.com MCPGW_ADMIN_KEY=mgwa_...
+mcpgw apply -f gateway/ --dry-run     # the plan: what would be created, changed, switched off
+mcpgw apply -f gateway/ --prune       # apply; entries missing from the files are switched off
+mcpgw propose tickets --url https://tickets.staging.example.com/mcp   # review tools before a rollout
+mcpgw export -o approved.lock.yaml    # the approved tool definitions, the same text every time
+```
+
+`mcpgw` comes with the gateway's Python package; in a pipeline,
+`uvx --from git+https://github.com/alenjosesr/mcp-gateway mcpgw ...` runs it
+without installing anything (pin a tag or commit). Exit codes: 0 done, 1 the files or the key are wrong
+(each problem names the file and line, and nothing is changed), 2 wrong
+command line, 3 the gateway can't be reached, 4 `propose --fail-if-pending`
+while definitions wait for review.
+
+- **Admin keys** (`mgwa_…`) are made under Settings › Admin keys, shown once,
+  stored as a hash, and expire. Each belongs to one source and may `apply`,
+  `propose` or both. A key changes only its own source's entries, its rules
+  may name only its own servers (plus servers an admin adds to the key), and
+  it never works on `/mcp` or the rest of the admin API. App keys and company
+  tokens never work on these endpoints.
+- **Secrets are references**, never values: `${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}`
+  from control's environment, or `${file:support-platform/docs-key}` from
+  `MCPGW_SECRETS_DIR`. They must start with the file's source. Control stores
+  them encrypted and reads them again every minute (`MCPGW_SECRET_REFRESH`).
+- **Allowed hosts stay the admin's.** Files may add a public HTTPS host whose
+  addresses are public. An internal host, an IP address or plain HTTP needs an
+  admin to allow that host for the source first (Settings › Allowed hosts,
+  *Sources*). An address another source registered can't be registered again.
+- **An admin can switch any entry off**, and `apply` never switches it back
+  on. `--prune` switches entries that left the files to *pruned* (never
+  deletes them), and `apply` switches them on again when they return. Pruned
+  entries can be deleted in the UI.
+- Apply is idempotent: a second run changes nothing, and an unchanged sign-in
+  keeps its token.
+
 ## Settings
 
 Everything is an environment variable starting with `MCPGW_`. The program
@@ -187,11 +247,16 @@ checks without starting.
 | `MCPGW_TRACE_LINK` | | Address of a trace in your tracing tool, with `{trace_id}` in it. Activity then links each call's trace ID there |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Where traces and metrics go, over OTLP/HTTP (`http://collector:4318`). Nothing is sent without it. `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` and the other standard `OTEL_` variables work as usual |
 | `MCPGW_PROXY` | | Company HTTP(S) proxy, such as `http://proxy.example.com:3128`. Only hosts marked *public* go through it, token services included; internal hosts never do. The gateway refuses public names its own DNS resolves to private, loopback, link-local or metadata addresses, but the proxy resolves them itself, so **the proxy must block cloud metadata (169.254.169.254 and friends) and internal ranges** |
-| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files and client certificate files are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
+| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files, client certificate files and `${file:…}` references are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
+| `MCPGW_SECRET_REFRESH` | `1m` | How often control reads `${env:…}` and `${file:…}` references of sign-ins from files again, and stores a changed secret |
+| `MCPGW_SECRET_<SOURCE>__<NAME>` | | Secrets for `${env:…}` references in a source's files, in control's environment. `<SOURCE>` is the source in capitals with `-` as `_` |
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
 | `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+
+The `mcpgw apply`, `propose` and `export` commands read `MCPGW_URL` (the
+gateway's address) and `MCPGW_ADMIN_KEY` (or `--key-file`).
 
 **Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus
 metrics at `/metrics` (`mcpgw_calls_total`, `mcpgw_call_duration_seconds`,
@@ -257,6 +322,7 @@ scripts/seed_demo.py            fills a running local setup for `make demo`
 tests/                          unit, integration (Podman), e2e (compose or kind)
 deploy/                         Kustomize for Kubernetes and OpenShift, and a dev overlay for kind
 deploy/monitoring/              Grafana dashboard, Prometheus alert rules, collector config
+examples/gitops/                one team's configuration in Git, and a GitHub Actions workflow for it
 docs/adr/                       the design
 docs/build-log.md               what broke and how it was fixed
 docs/images/                    logo, social preview, screenshots (ui/scripts/ renders them)
