@@ -74,6 +74,7 @@ class ServerSnap:
     sign_in: SignInSnap | None
     copies: tuple[CopySnap, ...]
     problem: str | None = None  # why calls can't go through, even though it is on
+    description: str = ""  # written by an admin; apps' instructions quote its first line
 
 
 @dataclass(frozen=True)
@@ -130,12 +131,6 @@ class Snapshot:
     keys: dict[str, KeySnap] = field(default_factory=dict)
     hosts: dict[str, HostRule] = field(default_factory=dict)
     left_out: tuple[tuple[str, str, str], ...] = ()
-
-    def tool_signature(self) -> frozenset:
-        """What apps can see; when it changes, connected apps are told."""
-        return frozenset(
-            (t.exposed_name, t.definition_id) for t in self.tools.values() if t.state == "ok"
-        )
 
 
 def binding_problem(sign_in: SignInSnap, server: str, url: str) -> str | None:
@@ -279,6 +274,7 @@ async def load(conn: AsyncConnection, vault: Vault, code_format: int = m.CODE_FO
             sign_in,
             server_copies,
             problem,
+            s.description or "",
         )
         servers[s.name] = snap
         for t in _tools_for(snap, defs.get(s.id, []), offered):

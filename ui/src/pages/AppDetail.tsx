@@ -4,11 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { ApiError, del, enc, get, patch, post, put } from "../api/client";
 import type { AppDetail, NewKey, Rule } from "../api/types";
-import { ClaudeCodeConnect } from "../components/ClaudeCodeConnect";
+import { ConnectTabs } from "../components/ConnectTabs";
 import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
-import { CodeBlock, CopyButton, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
-import { Accordion, ConfirmDialog, Dialog, Tabs, useToast } from "../components/ui/overlay";
+import { CopyButton, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
+import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Dot, Field, Input, LoadingRows, Panel, Switch } from "../components/ui/primitives";
 import { ago, dateTime, until } from "../lib/format";
 import { LIVE } from "../lib/live";
@@ -227,15 +227,7 @@ export function AppDetailPage() {
           <Panel className="p-5">
             <Accordion summary={<span className="font-display text-[17px] font-extrabold tracking-[-0.02em] text-ink">How to connect</span>} bodyClassName="pt-3">
               <p className="mb-2 text-[13px] text-muted">Replace &lt;your key&gt; with the key you copied when it was made.</p>
-              <Tabs
-                label="Client"
-                tabs={[
-                  { id: "claude", label: "Claude Code", content: <ClaudeCodeConnect connect={a.connect} /> },
-                  { id: "cursor", label: "Cursor", content: <CodeBlock code={a.connect.cursor} label="Cursor settings" /> },
-                  { id: "vscode", label: "VS Code", content: <CodeBlock code={a.connect.vscode} label="VS Code settings" /> },
-                  { id: "python", label: "Python", content: <CodeBlock code={a.connect.python} label="Python code" /> },
-                ]}
-              />
+              <ConnectTabs connect={a.connect} servers={a.connect_servers} />
             </Accordion>
           </Panel>
         </div>
@@ -250,15 +242,7 @@ export function AppDetailPage() {
               <CopyButton text={newKey.key} label="Copy key" />
             </div>
             <div className="mt-4">
-              <Tabs
-                label="Client"
-                tabs={[
-                  { id: "claude", label: "Claude Code", content: <ClaudeCodeConnect connect={newKey.connect} appKey={newKey.key} /> },
-                  { id: "cursor", label: "Cursor", content: <CodeBlock code={newKey.connect.cursor} label="Cursor settings" /> },
-                  { id: "vscode", label: "VS Code", content: <CodeBlock code={newKey.connect.vscode} label="VS Code settings" /> },
-                  { id: "python", label: "Python", content: <CodeBlock code={newKey.connect.python} label="Python code" /> },
-                ]}
-              />
+              <ConnectTabs connect={newKey.connect} servers={newKey.connect_servers} appKey={newKey.key} />
             </div>
           </>
         )}

@@ -6,9 +6,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { enc, get } from "../api/client";
 import type { AppDetail, NewKey } from "../api/types";
-import { ClaudeCodeConnect } from "./ClaudeCodeConnect";
-import { CodeBlock, CopyButton, Notice } from "./ui/feedback";
-import { Tabs } from "./ui/overlay";
+import { ConnectTabs } from "./ConnectTabs";
+import { CopyButton, Notice } from "./ui/feedback";
 import { Dot, Panel } from "./ui/primitives";
 import { dateTime } from "../lib/format";
 
@@ -19,7 +18,6 @@ export function KeyReveal({ app, created }: { app: string; created: NewKey }) {
     refetchInterval: (q) => (q.state.data?.connected ? false : 2000),
   });
   const connected = detail.data?.connected ?? false;
-  const c = created.connect;
   return (
     <div className="grid gap-5">
       <Panel strong className="p-6">
@@ -38,15 +36,7 @@ export function KeyReveal({ app, created }: { app: string; created: NewKey }) {
       <Panel className="p-6">
         <h2 className="text-[20px]">Connect an app</h2>
         <p className="mt-1 mb-4 text-muted">Paste one of these. The key is already in them, except in the project <code>.mcp.json</code>, which reads it from the <code>MCPGW_KEY</code> environment variable.</p>
-        <Tabs
-          label="Client"
-          tabs={[
-            { id: "claude", label: "Claude Code", content: <ClaudeCodeConnect connect={c} appKey={created.key} /> },
-            { id: "cursor", label: "Cursor", content: <><p className="mb-2 text-[13px] text-muted">In <code>~/.cursor/mcp.json</code>:</p><CodeBlock code={c.cursor} label="Cursor settings" /></> },
-            { id: "vscode", label: "VS Code", content: <><p className="mb-2 text-[13px] text-muted">In <code>.vscode/mcp.json</code>:</p><CodeBlock code={c.vscode} label="VS Code settings" /></> },
-            { id: "python", label: "Python", content: <><p className="mb-2 text-[13px] text-muted">With <code>pip install fastmcp</code>:</p><CodeBlock code={c.python} label="Python code" /></> },
-          ]}
-        />
+        <ConnectTabs connect={created.connect} servers={created.connect_servers} appKey={created.key} />
       </Panel>
 
       <div aria-live="polite">

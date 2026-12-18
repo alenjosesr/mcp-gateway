@@ -2,6 +2,9 @@
 SHELL := /bin/bash
 CONTAINER ?= podman
 COMPOSE ?= $(CONTAINER) compose
+# Image names; change them to build and test two versions side by side.
+export MCPGW_IMAGE ?= localhost/mcp-gateway:dev
+export MCPGW_SAMPLES_IMAGE ?= localhost/mcp-gateway-samples:dev
 DEMO_PORT ?= 8080
 E2E_ENV := MCPGW_HTTP_PORT=18080 MCPGW_HTTP_PORT_2=18082 SAMPLE_TOKENS_PORT=19000 \
            SAMPLE_TICKETS_PORT=19001 SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-e2e
@@ -28,8 +31,8 @@ ui:  ## Build the UI into src/mcpgw/ui_dist
 	cd ui && npm run build
 
 image:  ## Build the gateway and samples images
-	$(CONTAINER) build -f Containerfile -t localhost/mcp-gateway:dev --target runtime .
-	$(CONTAINER) build -f Containerfile -t localhost/mcp-gateway-samples:dev --target samples .
+	$(CONTAINER) build -f Containerfile -t $(MCPGW_IMAGE) --target runtime .
+	$(CONTAINER) build -f Containerfile -t $(MCPGW_SAMPLES_IMAGE) --target samples .
 
 up:  ## Start the local setup (gateway, Postgres, two sample servers)
 	$(COMPOSE) up -d --build

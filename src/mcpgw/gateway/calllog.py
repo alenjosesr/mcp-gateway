@@ -15,13 +15,14 @@ import hashlib
 import logging
 import uuid
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import func, update
+from sqlalchemy import func, literal_column, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
+from mcpgw import latency
 from mcpgw.db.engine import Database
 from mcpgw.db.models import ApiKey, CallLog, CallStats
 
@@ -64,6 +65,31 @@ def person_label(person: str | None, mode: str) -> str | None:
     if mode == "hash":
         return hashlib.sha256(person.encode()).hexdigest()[:16]
     return person
+
+
+# Adds the new bucket counts to the stored ones, element by element. A row from
+# before migration 0003 has NULL there, which counts as zeros.
+_ADD_BUCKETS = literal_column(
+    "ARRAY(SELECT coalesce(old, 0) + coalesce(new, 0) "
+    "FROM unnest(call_stats.buckets, excluded.buckets) WITH ORDINALITY AS t(old, new, i) "
+    "ORDER BY i)"
+)
+
+
+@dataclass
+class _Minute:
+    """One minute's totals for one (app, server, tool, result)."""
+
+    count: int = 0
+    total: float = 0.0
+    peak: float = 0.0
+    buckets: list[int] = field(default_factory=lambda: [0] * latency.SIZE)
+
+    def add(self, duration_ms: float) -> None:
+        self.count += 1
+        self.total += duration_ms
+        self.peak = max(self.peak, duration_ms)
+        self.buckets[latency.bucket_of(duration_ms)] += 1
 
 
 class CallLogWriter:
@@ -161,32 +187,31 @@ class CallLogWriter:
         async with self.db.session() as session, session.begin():
             if batch:
                 await session.execute(insert(CallLog), [asdict(r) for r in batch])
-                stats: dict[tuple, list[float]] = {}
+                stats: dict[tuple, _Minute] = {}
                 for r in batch:
                     minute = r.ts.replace(second=0, microsecond=0)
                     k = (minute, r.app or "", r.server or "", r.tool or "", r.result)
-                    entry = stats.setdefault(k, [0, 0.0, 0.0])
-                    entry[0] += 1
-                    entry[1] += r.duration_ms
-                    entry[2] = max(entry[2], r.duration_ms)
-                for (minute, app, server, tool, result), (count, total, peak) in stats.items():
+                    stats.setdefault(k, _Minute()).add(r.duration_ms)
+                for (minute, app, server, tool, result), m in stats.items():
                     stmt = insert(CallStats).values(
                         minute=minute,
                         app=app,
                         server=server,
                         tool=tool,
                         result=result,
-                        count=count,
-                        total_ms=total,
-                        max_ms=peak,
+                        count=m.count,
+                        total_ms=m.total,
+                        max_ms=m.peak,
+                        buckets=m.buckets,
                     )
                     await session.execute(
                         stmt.on_conflict_do_update(
                             index_elements=["minute", "app", "server", "tool", "result"],
                             set_={
-                                "count": CallStats.count + count,
-                                "total_ms": CallStats.total_ms + total,
-                                "max_ms": func.greatest(CallStats.max_ms, peak),
+                                "count": CallStats.count + m.count,
+                                "total_ms": CallStats.total_ms + m.total,
+                                "max_ms": func.greatest(CallStats.max_ms, m.peak),
+                                "buckets": _ADD_BUCKETS,
                             },
                         )
                     )
