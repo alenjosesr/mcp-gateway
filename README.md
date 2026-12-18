@@ -55,6 +55,12 @@ Claude Code to it.
   (with a link to Approvals), when a server goes down or comes back, when a
   sign-in keeps being refused, and when an app key is about to expire. Set up
   under Settings, with a test button and each channel's delivery status.
+- **Try it.** Why an app can or can't call a tool, step by step. When it may,
+  an admin can run the tool as that app, through the same checks as the app's
+  own calls (rules, limits, result cap, sign-in). It always asks first and
+  shows exactly what is sent; a tool not marked read-only needs its name
+  typed. It never runs a tool whose server signs in as the calling person,
+  and the call log names the admin who ran it.
 - **Admin UI** with the whole path: add a server, approve its tools, create an
   app, copy the connect command.
 
@@ -84,7 +90,7 @@ apps calling, so the charts move. Open the address it prints and log in as
 | ![Approvals](docs/images/screens/approvals.png) | ![An app's rules](docs/images/screens/app-detail.png) |
 | **Approvals**: new and changed definitions, word by word | **An app**: which tools it may use, its keys, how to connect |
 | ![Activity](docs/images/screens/activity.png) | ![Try it](docs/images/screens/try-it.png) |
-| **Activity**: every call and change; never arguments or results | **Try it**: why an app can or can't call a tool |
+| **Activity**: every call and change; never arguments or results | **Try it**: why an app can or can't call a tool, and running it as that app |
 | ![Add a server](docs/images/screens/add-server.png) | ![Tools](docs/images/screens/tools.png) |
 | **Add a server**: address, sign-in, test, tools, apps | **Tools**: who can call what |
 
@@ -181,6 +187,7 @@ checks without starting.
 | `MCPGW_LOCAL_SETUP` | `false` | Laptop mode: allows `host.containers.internal` |
 | `MCPGW_ALLOWED_HOSTS` | | Extra `Host` header values to accept, comma separated |
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB) | Largest tool result passed on, at least 1024. Larger results, and compressed ones, are refused with a clear message |
+| `MCPGW_TRY_IT_RUNS_PER_MINUTE` | `10` | Tools each admin may run from Try it per minute, per control copy. `0` switches running from Try it off; explaining still works |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls. Then running calls get 35 s, so allow drain + 35 s and a margin to stop (compose sets `stop_grace_period: 50s`) |
 | `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`). Links in notifications point here |
 | `MCPGW_METRICS_TOKEN` | | Bearer token Prometheus must send for `/metrics`, at least 16 characters. Unset, `/metrics` is off (404). `MCPGW_METRICS_TOKEN_FILE` reads it from a file, such as a mounted secret |
@@ -194,7 +201,7 @@ checks without starting.
 | `MCPGW_OIDC_PERSON_CLAIM` | | `generic` only: the claim that marks a person, as `claim` or `claim=value` (for example `uid` or `idtyp=user`). Without it, no `generic` token is a person, so rules with groups match nobody |
 | `MCPGW_OIDC_CLIENT_ID_CLAIMS` | from the preset | Claims holding the client ID, comma separated, first found wins. Never `sub` |
 | `MCPGW_OIDC_GROUPS_CLAIM` | `groups` | Claim holding a person's groups. A namespaced name like `https://example.com/groups` works |
-| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names the person behind a company token: `hash` (a keyed hash: the same person gets the same label on every copy, but it can't be turned back into a name), `id` (their `sub`) or `none` |
+| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names the person behind a company token, and the admin behind a Try it run: `hash` (a keyed hash: the same person gets the same label on every copy, but it can't be turned back into a name), `id` (their `sub`, or the admin's name) or `none` |
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
