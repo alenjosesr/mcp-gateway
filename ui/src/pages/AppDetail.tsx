@@ -4,13 +4,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams } from "react-router-dom";
 import { ApiError, del, enc, get, patch, post, put } from "../api/client";
 import type { AppDetail, NewKey, Rule } from "../api/types";
+import { AddKeyDialog } from "../components/AddKeyDialog";
 import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
+import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
 import { CodeBlock, CopyButton, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
 import { Accordion, ConfirmDialog, Dialog, Tabs, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Dot, Field, Input, LoadingRows, Panel, Switch } from "../components/ui/primitives";
 import { ago, dateTime, until } from "../lib/format";
 import { LIVE } from "../lib/live";
+
+/** Rules in a stable order, so "changed?" ignores the order tools were ticked in. */
+const norm = (rs: Rule[]) =>
+  JSON.stringify(rs.map((r) => ({ server: r.server, tools: r.tools === "all-approved" ? r.tools : [...r.tools].sort() })).sort((x, y) => x.server.localeCompare(y.server)));
 
 export function AppDetailPage() {
   const { name = "" } = useParams();
@@ -21,6 +27,7 @@ export function AppDetailPage() {
   const [rules, setRules] = useState<Rule[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [addingKey, setAddingKey] = useState(false);
   const [newKey, setNewKey] = useState<NewKey | null>(null);
   const [limits, setLimits] = useState<{ title: string; owner: string; calls_per_minute: number } | null>(null);
 
@@ -28,6 +35,12 @@ export function AppDetailPage() {
     if (app.data && rules === null) setRules(app.data.rules);
     if (app.data && limits === null) setLimits({ title: app.data.title, owner: app.data.owner, calls_per_minute: app.data.calls_per_minute });
   }, [app.data, rules, limits]);
+
+  const loaded = app.data;
+  const dirty = !!loaded && rules !== null && norm(rules) !== norm(loaded.rules);
+  const limitsDirty =
+    !!loaded && limits !== null && (limits.title !== loaded.title || limits.owner !== loaded.owner || limits.calls_per_minute !== loaded.calls_per_minute);
+  const guard = useUnsavedGuard(dirty || limitsDirty);
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["app", name] });
@@ -59,8 +72,9 @@ export function AppDetailPage() {
     },
   });
   const addKey = useMutation({
-    mutationFn: () => post<NewKey>(`/api/apps/${enc(name)}/keys`, { days: 90, name: "second key" }),
+    mutationFn: (body: { name: string; days: number }) => post<NewKey>(`/api/apps/${enc(name)}/keys`, body),
     onSuccess: (k) => {
+      setAddingKey(false);
       setNewKey(k);
       refresh();
     },
@@ -78,6 +92,7 @@ export function AppDetailPage() {
     onSuccess: () => {
       toast(`${name} is deleted.`);
       queryClient.invalidateQueries({ queryKey: ["apps"] });
+      guard.allowLeave(); // the app is gone; there is nothing left to save
       navigate("/apps");
     },
   });
@@ -94,8 +109,6 @@ export function AppDetailPage() {
       </>
     );
   const a = app.data;
-  const norm = (rs: Rule[]) => JSON.stringify(rs.map((r) => ({ server: r.server, tools: r.tools === "all-approved" ? r.tools : [...r.tools].sort() })).sort((x, y) => x.server.localeCompare(y.server)));
-  const dirty = rules !== null && norm(rules) !== norm(a.rules);
   const empty = rules ? emptyRules(rules) : [];
   const keyToDelete = a.keys.find((k) => k.id === deletingKey);
 
@@ -140,7 +153,8 @@ export function AppDetailPage() {
             <p className="mb-4 mt-1 text-muted">Saving replaces all rules of this app.</p>
             {rules && <RulesEditor rules={rules} onChange={setRules} />}
             <ErrorBox error={saveRules.error} what="Saving the rules" className="mt-4" />
-            <div className="mt-4 flex items-center justify-end gap-3">
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+              <UnsavedHint show={dirty} />
               {empty.length > 0 && <span className="text-[13px] text-warn">Choose at least one tool of {empty.join(", ")}, or remove it.</span>}
               {dirty && (
                 <Button variant="ghost" onClick={() => setRules(a.rules)}>
@@ -156,12 +170,19 @@ export function AppDetailPage() {
           <Panel className="p-6">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[20px]">Keys</h2>
-              <Button variant="quiet" size="sm" onClick={() => addKey.mutate()} busy={addKey.isPending} disabled={a.keys.length >= 2}>
-                Add a second key
+              <Button
+                variant="quiet"
+                size="sm"
+                onClick={() => {
+                  addKey.reset();
+                  setAddingKey(true);
+                }}
+                disabled={a.keys.length >= 2}
+              >
+                {a.keys.length === 0 ? "Add a key" : "Add a second key"}
               </Button>
             </div>
             <p className="mb-3 text-[13px] text-muted">An app can have two keys, so you can switch keys without a gap: add a new one, update the app, delete the old one.</p>
-            <ErrorBox error={addKey.error} what="Adding a key" className="mb-3" />
             {a.keys.length === 0 ? (
               <Notice tone="warn">This app has no key, so nothing can call as it. Add a key.</Notice>
             ) : (
@@ -214,7 +235,8 @@ export function AppDetailPage() {
                     {(p) => <Input {...p} type="number" min={1} max={100000} value={limits.calls_per_minute} onChange={(e) => setLimits({ ...limits, calls_per_minute: Number(e.target.value) })} />}
                   </Field>
                   <ErrorBox error={saveLimits.error} what="Saving" />
-                  <div className="flex justify-end">
+                  <div className="flex items-center justify-end gap-3">
+                    <UnsavedHint show={limitsDirty} />
                     <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending}>
                       Save
                     </Button>
@@ -240,6 +262,7 @@ export function AppDetailPage() {
         </div>
       </div>
 
+      <AddKeyDialog open={addingKey} app={a.name} onClose={() => setAddingKey(false)} onCreate={(body) => addKey.mutate(body)} busy={addKey.isPending} error={addKey.error} />
       <Dialog open={!!newKey} onClose={() => setNewKey(null)} dismissible={false} title="The new key" wide footer={<Button onClick={() => setNewKey(null)}>I copied it</Button>}>
         {newKey && (
           <>
@@ -273,6 +296,7 @@ export function AppDetailPage() {
         <p>Anything that uses this key gets 401 within seconds.{keyToDelete?.last_used_at && <> It was last used {ago(keyToDelete.last_used_at)}.</>}</p>
         <ErrorBox error={removeKey.error} what="Deleting the key" className="mt-3" />
       </ConfirmDialog>
+      {guard.dialog}
       <ConfirmDialog open={deleting} onClose={() => setDeleting(false)} onConfirm={() => remove.mutate()} busy={remove.isPending} title={`Delete ${a.name}?`} confirmLabel={`Delete ${a.name}`}>
         <p>Its rules and keys are deleted. Anything using its keys gets 401 within seconds.</p>
         <ErrorBox error={remove.error} what="Deleting the app" className="mt-3" />
