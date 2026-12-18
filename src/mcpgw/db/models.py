@@ -294,11 +294,22 @@ class AdminUser(Base):
 
 
 class UiSession(Base):
-    """A UI login. Stored as a hash, lasts 8 hours, can be ended from the UI."""
+    """A UI login. Stored as a hash, lasts 8 hours, can be ended from the UI.
+
+    ``role`` is decided once, at login: ``admin`` (may change things) or
+    ``viewer``. ``method`` is ``password`` (the local admin) or ``oidc`` (the
+    company login). A company login also keeps ``roles_digest``, a digest of
+    ``MCPGW_ADMIN_GROUPS`` and ``MCPGW_VIEWER_GROUPS`` at login, so changing
+    those settings ends the sessions they made.
+    """
 
     __tablename__ = "ui_session"
     id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    username: Mapped[str] = mapped_column(String(100))
+    username: Mapped[str] = mapped_column(String(200))
+    role: Mapped[str] = mapped_column(String(20), default="admin", server_default="admin")
+    method: Mapped[str] = mapped_column(String(20), default="password", server_default="password")
+    display_name: Mapped[str | None] = mapped_column(String(200))
+    roles_digest: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _now()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = _now()
