@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Company tokens in the UI: client IDs on an app, unknown apps, and groups on rules. */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppClient, Rule, UnknownClient } from "../api/types";
@@ -62,6 +62,7 @@ describe("unknown apps", () => {
     const backend = fakeBackend({ "GET /api/unknown-clients": [] });
     const { container } = renderPage(<UnknownClients apps={["bot"]} />, { path: "/", url: "/" });
     await waitFor(() => expect(backend.calls.length).toBe(1));
+    await act(() => new Promise((done) => setTimeout(done, 30))); // let the answer render
     expect(container.textContent).not.toContain("Unknown apps");
   });
 });
