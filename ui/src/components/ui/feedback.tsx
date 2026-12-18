@@ -298,24 +298,36 @@ export function ServerStatus({ status, state }: { status: string; state?: string
   );
 }
 
-export const RESULTS: Record<string, { tone: Tone; label: string }> = {
-  ok: { tone: "ok", label: "ok" },
-  tool_error: { tone: "warn", label: "tool error" },
-  not_allowed: { tone: "neutral", label: "not allowed" },
-  unknown_tool: { tone: "neutral", label: "unknown tool" },
-  needs_review: { tone: "info", label: "needs review" },
-  server_down: { tone: "bad", label: "server down" },
-  sign_in_failed: { tone: "bad", label: "sign-in failed" },
-  limited: { tone: "warn", label: "limited" },
-  stale: { tone: "bad", label: "stale" },
-  timeout: { tone: "bad", label: "timeout" },
-  blocked: { tone: "bad", label: "blocked" },
-  upstream_error: { tone: "bad", label: "upstream error" },
+/**
+ * Call results in three groups: ok (green), refused by the gateway (amber) and
+ * errors (red). The errors are the ones the stats count as errors
+ * (src/mcpgw/api/activity.py, _ERRORS).
+ */
+export type ResultKind = "ok" | "refused" | "error";
+const KIND_TONE: Record<ResultKind, Tone> = { ok: "ok", refused: "warn", error: "bad" };
+
+export const RESULTS: Record<string, { kind: ResultKind; label: string }> = {
+  ok: { kind: "ok", label: "ok" },
+  not_allowed: { kind: "refused", label: "not allowed" },
+  unknown_tool: { kind: "refused", label: "unknown tool" },
+  needs_review: { kind: "refused", label: "needs review" },
+  limited: { kind: "refused", label: "limited" },
+  tool_error: { kind: "error", label: "tool error" },
+  server_down: { kind: "error", label: "server down" },
+  sign_in_failed: { kind: "error", label: "sign-in failed" },
+  stale: { kind: "error", label: "stale" },
+  timeout: { kind: "error", label: "timeout" },
+  blocked: { kind: "error", label: "blocked" },
+  upstream_error: { kind: "error", label: "upstream error" },
 };
 
+export function resultKind(result: string): ResultKind | null {
+  return RESULTS[result]?.kind ?? null;
+}
+
 export function ResultBadge({ result }: { result: string }) {
-  const r = RESULTS[result] ?? { tone: "neutral" as Tone, label: result };
-  return <Badge tone={r.tone}>{r.label}</Badge>;
+  const r = RESULTS[result];
+  return <Badge tone={r ? KIND_TONE[r.kind] : "neutral"}>{r?.label ?? result}</Badge>;
 }
 
 export function ToolState({ state }: { state: string }) {

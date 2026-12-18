@@ -1,12 +1,12 @@
 /** Activity: every call and every settings change, live, with filters. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { get } from "../api/client";
 import type { AppSummary, CallRow, ChangeRow, ServerSummary } from "../api/types";
-import { CopyButton, Empty, ErrorBox, PageHeader, RESULTS, ResultBadge } from "../components/ui/feedback";
+import { CopyButton, Empty, ErrorBox, PageHeader, RESULTS, ResultBadge, resultKind } from "../components/ui/feedback";
 import { Accordion, Tabs } from "../components/ui/overlay";
-import { Button, Dot, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
+import { Button, cx, Dot, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
 import { dateTime, time } from "../lib/format";
 import { LIVE } from "../lib/live";
 
@@ -35,23 +35,49 @@ export function ActivityPage() {
   );
 }
 
+/** The newest calls the page asks for; more than this needs a narrower filter. */
+export const CALL_LIMIT = 200;
+/** The tool filter waits this long after the last key press before it reloads. */
+export const TYPING_DELAY = 300;
+
+const ROW_TINT = {
+  ok: "",
+  refused: "bg-[color-mix(in_srgb,var(--warn)_6%,transparent)]",
+  error: "bg-[color-mix(in_srgb,var(--bad)_7%,transparent)]",
+};
+
 function Calls({ live }: { live: boolean }) {
   const [params, setParams] = useSearchParams();
   const filters = { app: params.get("app") ?? "", server: params.get("server") ?? "", tool: params.get("tool") ?? "", result: params.get("result") ?? "" };
   const qs = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
   const calls = useQuery({
     queryKey: ["calls", qs],
-    queryFn: () => get<CallRow[]>(`/api/activity/calls?limit=200${qs ? `&${qs}` : ""}`),
+    queryFn: () => get<CallRow[]>(`/api/activity/calls?limit=${CALL_LIMIT}${qs ? `&${qs}` : ""}`),
     refetchInterval: live ? LIVE : false,
   });
   const apps = useQuery({ queryKey: ["apps"], queryFn: () => get<AppSummary[]>("/api/apps") });
   const servers = useQuery({ queryKey: ["servers"], queryFn: () => get<ServerSummary[]>("/api/servers") });
-  const setFilter = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    setParams(next, { replace: true });
-  };
+  const setFilter = (key: string, value: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (value) next.set(key, value);
+        else next.delete(key);
+        return next;
+      },
+      { replace: true },
+    );
+  // The tool box updates the URL (and so reloads) only after a pause in typing.
+  const [tool, setTool] = useState(filters.tool);
+  useEffect(() => {
+    setTool((typed) => (typed.trim() === filters.tool ? typed : filters.tool)); // e.g. Clear
+  }, [filters.tool]);
+  useEffect(() => {
+    if (tool.trim() === filters.tool) return;
+    const timer = window.setTimeout(() => setFilter("tool", tool.trim()), TYPING_DELAY);
+    return () => window.clearTimeout(timer);
+    // Only a new key press restarts the wait.
+  }, [tool]);
   const anyFilter = Object.values(filters).some(Boolean);
 
   return (
@@ -63,7 +89,7 @@ function Calls({ live }: { live: boolean }) {
           <label htmlFor="f-tool" className="text-[12.5px] text-muted">
             Tool (server's own name)
           </label>
-          <Input id="f-tool" mono placeholder="get_ticket" value={filters.tool} onChange={(e) => setFilter("tool", e.target.value.trim())} />
+          <Input id="f-tool" mono placeholder="get_ticket" value={tool} onChange={(e) => setTool(e.target.value)} />
         </div>
         <FilterSelect label="Result" value={filters.result} onChange={(v) => setFilter("result", v)} options={Object.keys(RESULTS)} labels={Object.fromEntries(Object.entries(RESULTS).map(([k, v]) => [k, v.label]))} />
         <Button variant="ghost" onClick={() => setParams(new URLSearchParams(), { replace: true })} disabled={!anyFilter}>
@@ -93,7 +119,7 @@ function Calls({ live }: { live: boolean }) {
             </div>
             <ul className="stagger divide-y divide-rule">
               {calls.data?.map((c, i) => (
-                <li key={c.id} style={{ ["--i" as string]: i }} className="px-4 py-1.5 hover:bg-[var(--row-hover)]">
+                <li key={c.id} style={{ ["--i" as string]: i }} data-result={resultKind(c.result) ?? undefined} className={cx("px-4 py-1.5 hover:bg-[var(--row-hover)]", ROW_TINT[resultKind(c.result) ?? "ok"])}>
                   <Accordion
                     summary={
                       <span className="grid grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] items-center gap-3">
@@ -140,6 +166,11 @@ function Calls({ live }: { live: boolean }) {
                 </li>
               ))}
             </ul>
+            {calls.data && calls.data.length >= CALL_LIMIT && (
+              <p className="border-t border-rule px-4 py-2.5 text-[12.5px] text-muted">
+                Showing the latest {CALL_LIMIT} calls. Narrow the filters to find older ones.
+              </p>
+            )}
           </div>
         )}
       </Panel>

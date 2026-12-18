@@ -15,7 +15,8 @@ export function fakeBackend(routes: Record<string, unknown | Handler>) {
     const method = init.method ?? "GET";
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method, path, body });
-    const key = `${method} ${path}`;
+    // An exact match first, then the path without its query string.
+    const key = `${method} ${path}` in routes ? `${method} ${path}` : `${method} ${path.split("?")[0]}`;
     if (!(key in routes)) return new Response(JSON.stringify({ detail: `no fake for ${key}` }), { status: 404 });
     const value = routes[key];
     const out = typeof value === "function" ? (value as Handler)(body) : value;
