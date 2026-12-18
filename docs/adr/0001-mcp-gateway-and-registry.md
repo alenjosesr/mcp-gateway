@@ -785,7 +785,7 @@ There are two kinds, kept apart on purpose.
 | `MCPGW_LOG_PEOPLE` | `id` | How the call log names people: `id`, `hash` or `none` |
 | `MCPGW_TRACE_LINK` | empty | Address of a trace in your tool, with `{trace_id}` in it (release 2) |
 | `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names (release 2) |
-| `MCPGW_PROXY` | empty | Company proxy for public hosts, token services included. Internal hosts never use it. The gateway can't pin a public host's address behind it, because the proxy resolves the name: the host rules still apply, the address rules are the proxy's (release 2) |
+| `MCPGW_PROXY` | empty | Company proxy for public hosts, token services included. Internal hosts never use it. The gateway can't pin a public host's address behind it, because the proxy resolves the name. The host rules still apply, and a name our DNS resolves to an internal or metadata address is refused, but the proxy must block metadata and internal ranges itself (release 2) |
 | `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The folder for `${file:…}` references, token files and client certificate files (release 2) |
 | `MCPGW_OIDC_…`, `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Company login (release 2) |
 

@@ -23,12 +23,15 @@ through ``mcpgw.connections``, whose pools are bound to those addresses.
 marked *public*, and only those; internal hosts are always reached directly.
 For a proxied host the gateway can't pin an address: the proxy looks up the
 name and connects, and in many networks the gateway can't even resolve public
-names. So for those hosts ``check_url`` still applies every host rule (allowed
-host, HTTPS, an IP address in the URL must be public), but leaves the DNS
-answer to the proxy, as ADR section 21 says: "Public hosts behind a company
-proxy are checked by that proxy instead." The cost: a public name that
-resolves to an internal address is caught by the proxy's rules, not ours.
-Internal hosts keep the full check and the pinning, and never reach the proxy.
+names. So for those hosts ``check_url`` applies every host rule (allowed
+host, HTTPS, an address in the URL must be public, no addresses in disguise),
+and, when our DNS knows the name, refuses it if any address it gets is
+private, loopback, link-local or metadata. Then it leaves the connection to
+the proxy, as ADR section 21 says: "Public hosts behind a company proxy are
+checked by that proxy instead." The cost: the proxy may resolve the name
+differently from us (or we can't resolve it at all), so **the proxy itself
+must block metadata and internal ranges**. Internal hosts keep the full
+check and the pinning, and never reach the proxy.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import ipaddress
+import re
 import socket
 import time
 from collections.abc import Mapping
@@ -149,6 +153,48 @@ def _ip_literal(host: str) -> bool:
     return True
 
 
+#: One label of an address in a form ``inet_aton`` accepts but ``ipaddress``
+#: doesn't: decimal, hex (``0x7f``) or octal (``0177``).
+_NUMERIC_LABEL = re.compile(r"(0x[0-9a-f]*|[0-9]+)")
+
+
+async def _check_proxied(host: str, port: int, rule: HostRule, local_setup: bool) -> None:
+    """The checks we can still make for a public host the proxy will reach.
+
+    * An address in the URL is checked as it is.
+    * A name made only of numbers (``2130706433``, ``0x7f.1``, ``0177.0.0.1``,
+      ``127.1``) is an address in disguise: a proxy may read it as 127.0.0.1.
+      It is refused.
+    * If the gateway can resolve the name, every address must pass the same
+      rules as a direct call (public, never metadata or link-local). If it
+      can't, the proxy may be the only resolver, so we carry on: from there
+      the proxy's own rules must block metadata and internal ranges.
+
+    Answers, and failed lookups, are kept for ``DNS_CACHE_S`` like any other,
+    so a network without public DNS doesn't wait for a failed lookup on every
+    call.
+    """
+    if _ip_literal(host):
+        _approve(host, rule, [host], local_setup)
+        return
+    if all(_NUMERIC_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")):
+        raise EgressDenied(f"{host} looks like an address in an unusual form; write it plainly")
+    cached = _DNS.get((host, port))
+    if cached is not None and cached[0] > time.monotonic():
+        addresses = list(cached[1])
+    else:
+        try:
+            addresses = await _resolve(host, port)
+        except EgressDenied:
+            addresses = []  # not in our DNS: the proxy resolves it
+        _DNS[(host, port)] = (time.monotonic() + DNS_CACHE_S, tuple(addresses))
+    try:
+        _approve(host, rule, addresses, local_setup)
+    except EgressDenied:
+        _DNS.pop((host, port), None)
+        raise
+
+
 async def check_url(url: str, hosts: dict[str, HostRule], *, local_setup: bool) -> None:
     """Raise ``EgressDenied`` unless the gateway may connect to ``url`` right now."""
     parts = urlsplit(url)
@@ -160,14 +206,11 @@ async def check_url(url: str, hosts: dict[str, HostRule], *, local_setup: bool) 
         raise EgressDenied(f"{host} must use HTTPS, or an admin must accept HTTP for it.")
     if parts.scheme not in ("http", "https"):
         raise EgressDenied(f"{parts.scheme}:// addresses are not supported")
+    port = parts.port or (443 if parts.scheme == "https" else 80)
     if _PROXY and rule.kind == "public":
-        # The proxy resolves the name. An address written in the URL needs no
-        # DNS, so it is still checked here.
-        if _ip_literal(host):
-            _approve(host, rule, [host], local_setup)
+        await _check_proxied(host, port, rule, local_setup)
         _PINNED.set({**_PINNED.get(), host: ViaProxy(_PROXY)})
         return
-    port = parts.port or (443 if parts.scheme == "https" else 80)
     cached = _DNS.get((host, port))
     hit = cached is not None and cached[0] > time.monotonic()
     addresses = list(cached[1]) if hit else await _resolve(host, port)

@@ -80,7 +80,8 @@ class Settings(BaseSettings):
     )
     proxy: str | None = Field(
         default=None,
-        description="Company HTTP(S) proxy for hosts marked public; internal hosts never use it",
+        description="Company HTTP(S) proxy for hosts marked public; internal hosts never use it. "
+        "The proxy itself must block cloud metadata and internal ranges: it resolves the names",
     )
     secrets_dir: Path = Field(
         default=Path("/run/secrets/mcpgw"),

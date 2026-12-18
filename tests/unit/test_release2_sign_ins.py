@@ -327,6 +327,8 @@ async def test_the_proxy_carries_public_hosts_only(monkeypatch):
 
     async def fake(host, port):
         resolved.append(host)
+        if host == "public.example":  # unknown to our DNS: only the proxy can resolve it
+            raise EgressDenied(f"can't find the address of {host}")
         return ["127.0.0.1"]
 
     monkeypatch.setattr("mcpgw.egress._resolve", fake)
@@ -344,7 +346,7 @@ async def test_the_proxy_carries_public_hosts_only(monkeypatch):
     try:
         assert await asyncio.create_task(call(f"http://public.example:{port}/mcp")) == "via proxy"
         assert proxy.requests == [f"GET http://public.example:{port}/mcp HTTP/1.1"]
-        assert resolved == [], "the proxy resolves public names, not the gateway"
+        assert resolved == ["public.example"], "the gateway asks its own DNS first"
         assert await asyncio.create_task(call(f"http://internal.invalid:{port}/mcp")) == "direct"
         assert len(proxy.requests) == 1, "an internal host went through the proxy"
         # The host rules still apply to proxied hosts.
@@ -360,7 +362,45 @@ async def test_the_proxy_carries_public_hosts_only(monkeypatch):
         direct.close()
 
 
-async def test_token_fetches_to_public_token_urls_use_the_proxy():
+async def test_names_our_dns_resolves_to_internal_addresses_never_reach_the_proxy(monkeypatch):
+    """The proxy may resolve differently, but what we can see, we refuse."""
+    egress.use_proxy("http://127.0.0.1:9")
+    answers = {
+        "metadata.example": ["169.254.169.254"],
+        "mapped.example": ["93.184.216.34", "::ffff:169.254.169.254"],
+        "private.example": ["10.0.0.5"],
+        "loopback.example": ["127.0.0.1"],
+        "good.example": ["93.184.216.34"],
+    }
+
+    async def fake(host, port):
+        return answers[host]
+
+    monkeypatch.setattr("mcpgw.egress._resolve", fake)
+    names = [*answers, "2130706433", "0x7f.1", "0177.0.0.1", "127.1", "0x7f000001"]
+    hosts = {name: HostRule(name, "public", True) for name in names}
+    for name in ("metadata.example", "mapped.example"):
+        with pytest.raises(EgressDenied, match="metadata"):
+            await check_url(f"http://{name}/", hosts, local_setup=False)
+    for name in ("private.example", "loopback.example"):
+        with pytest.raises(EgressDenied, match="private address"):
+            await check_url(f"http://{name}/", hosts, local_setup=False)
+    for disguised in ("2130706433", "0x7f.1", "0177.0.0.1", "127.1", "0x7f000001"):
+        with pytest.raises(EgressDenied, match="unusual form"):
+            await check_url(f"http://{disguised}/", hosts, local_setup=False)
+
+    async def good():
+        await check_url("http://good.example/", hosts, local_setup=False)
+        return egress.approved_addresses("good.example")
+
+    assert isinstance(await asyncio.create_task(good()), ViaProxy)
+
+
+async def test_token_fetches_to_public_token_urls_use_the_proxy(monkeypatch):
+    async def unknown(host, port):
+        raise EgressDenied(f"can't find the address of {host}")
+
+    monkeypatch.setattr("mcpgw.egress._resolve", unknown)
     proxy = RecordingProxy(b'{"access_token": "from-proxy", "expires_in": 60}')
     egress.use_proxy(await proxy.start())
     hosts = {"tokens.example": HostRule("tokens.example", "public", True)}
