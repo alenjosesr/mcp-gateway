@@ -96,7 +96,7 @@ class Pools:
         """
         parsed = httpx2.URL(url)
         addresses = approved_addresses(parsed.host.lower())
-        if not addresses:
+        if addresses is None:
             return None
         return ((parsed.scheme, parsed.host.lower(), parsed.port, parsed.path), tls, addresses)
 

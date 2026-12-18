@@ -85,8 +85,12 @@ _PROXY: str | None = None
 #: How long an approved DNS answer is reused. Short, so a server that moves is
 #: followed soon; long enough that busy servers don't ask DNS on every call.
 DNS_CACHE_S = 30.0
-#: (host, port) -> (expires, addresses). Only answers ``check_url`` approved.
+#: (host, port) -> (expires, addresses). Only answers ``check_url`` approved,
+#: never empty: these are the addresses direct calls connect to.
 _DNS: dict[tuple[str, int], tuple[float, tuple[str, ...]]] = {}
+#: The same for public hosts behind the proxy, where an answer may be empty
+#: (our DNS doesn't know the name). Kept apart so it never reaches a direct call.
+_PROXIED_DNS: dict[tuple[str, int], tuple[float, tuple[str, ...]]] = {}
 
 
 class EgressDenied(Exception):
@@ -170,16 +174,17 @@ async def _check_proxied(host: str, port: int, rule: HostRule, local_setup: bool
       can't, the proxy may be the only resolver, so we carry on: from there
       the proxy's own rules must block metadata and internal ranges.
 
-    Answers, and failed lookups, are kept for ``DNS_CACHE_S`` like any other,
-    so a network without public DNS doesn't wait for a failed lookup on every
-    call.
+    Answers, and failed lookups, are kept for ``DNS_CACHE_S`` in a cache of
+    their own (``_PROXIED_DNS``), so a network without public DNS doesn't wait
+    for a failed lookup on every call. Never in ``_DNS``: an empty answer
+    there could later look approved to a direct call.
     """
     if _ip_literal(host):
         _approve(host, rule, [host], local_setup)
         return
     if all(_NUMERIC_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")):
         raise EgressDenied(f"{host} looks like an address in an unusual form; write it plainly")
-    cached = _DNS.get((host, port))
+    cached = _PROXIED_DNS.get((host, port))
     if cached is not None and cached[0] > time.monotonic():
         addresses = list(cached[1])
     else:
@@ -187,11 +192,11 @@ async def _check_proxied(host: str, port: int, rule: HostRule, local_setup: bool
             addresses = await _resolve(host, port)
         except EgressDenied:
             addresses = []  # not in our DNS: the proxy resolves it
-        _DNS[(host, port)] = (time.monotonic() + DNS_CACHE_S, tuple(addresses))
+        _PROXIED_DNS[(host, port)] = (time.monotonic() + DNS_CACHE_S, tuple(addresses))
     try:
         _approve(host, rule, addresses, local_setup)
     except EgressDenied:
-        _DNS.pop((host, port), None)
+        _PROXIED_DNS.pop((host, port), None)
         raise
 
 
@@ -215,6 +220,8 @@ async def check_url(url: str, hosts: dict[str, HostRule], *, local_setup: bool) 
     hit = cached is not None and cached[0] > time.monotonic()
     addresses = list(cached[1]) if hit else await _resolve(host, port)
     try:
+        if not addresses:
+            raise EgressDenied(f"can't find the address of {host}")
         _approve(host, rule, addresses, local_setup)
     except EgressDenied:
         _DNS.pop((host, port), None)
@@ -256,6 +263,7 @@ def forget_address(url: str) -> None:
 def forget_addresses() -> None:
     """Drop every remembered DNS answer (tests, and nothing else, need this)."""
     _DNS.clear()
+    _PROXIED_DNS.clear()
 
 
 class PinnedTransport(httpx2.AsyncHTTPTransport):
@@ -267,7 +275,8 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
     This is how FastMCP pins its own fetches (``fastmcp.server.auth.ssrf``).
     If an address refuses the connection, the next approved one is tried, like
     a normal connection would. Hosts that weren't checked in this task, and IP
-    addresses, connect as usual.
+    addresses, connect as usual. A checked host with no approved address is
+    refused; it never falls back to a fresh DNS answer.
 
     A transport made for a shared pool is bound to one host and its approved
     addresses instead (``host`` and ``addresses``): it connects only there,
@@ -286,7 +295,7 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
-        self.bound = (host, addresses) if host and addresses else None
+        self.bound = (host, addresses) if host and addresses is not None else None
         self._settings = kwargs
         self._via_proxy: httpx2.AsyncHTTPTransport | None = None
 
@@ -310,8 +319,11 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
             pinned = self.bound[1]
         else:
             pinned = _PINNED.get().get(host)
-        if not pinned:
+        if pinned is None:  # never checked in this task: an IP address, or not a server
             return await super().handle_async_request(request)
+        if not pinned:
+            # Checked, but nothing to connect to: refuse rather than ask DNS again.
+            raise EgressDenied(f"no approved address for {host}")
         if isinstance(pinned, ViaProxy):
             return await self._proxied(pinned.proxy).handle_async_request(request)
         original = request.url

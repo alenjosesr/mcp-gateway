@@ -451,3 +451,49 @@ def test_plain_sign_ins_stay_readable_for_release_1_copies():
     assert to_store(parse_settings({"type": "token_file", "path": "t"}))[1] == 2
     pem = Authority().issue("gw", client=True).cert
     assert to_store(parse_settings({"type": "none", "client_cert_pem": pem}))[1] == 2
+
+
+async def test_a_failed_lookup_behind_the_proxy_never_counts_for_a_direct_call(monkeypatch):
+    """Switching the proxy off must not turn a cached "unknown name" into an approval."""
+
+    async def unknown(host, port):
+        raise EgressDenied(f"can't find the address of {host}")
+
+    monkeypatch.setattr("mcpgw.egress._resolve", unknown)
+    hosts = {"far.example": HostRule("far.example", "public", True)}
+    egress.use_proxy("http://127.0.0.1:9")
+    await check_url("http://far.example/", hosts, local_setup=False)
+    assert ("far.example", 80) not in egress._DNS
+    egress.use_proxy(None)
+    with pytest.raises(EgressDenied, match="can't find the address"):
+        await check_url("http://far.example/", hosts, local_setup=False)
+
+
+async def test_an_empty_answer_is_a_denial_and_never_pinned(monkeypatch):
+    async def empty(host, port):
+        return []
+
+    monkeypatch.setattr("mcpgw.egress._resolve", empty)
+    hosts = {"empty.invalid": HostRule("empty.invalid", "internal", True)}
+    with pytest.raises(EgressDenied, match="can't find the address"):
+        await check_url("http://empty.invalid/", hosts, local_setup=False)
+    assert ("empty.invalid", 80) not in egress._DNS
+
+
+async def test_a_checked_host_without_addresses_is_refused_not_resolved_again():
+    """PinnedTransport never falls back to a fresh DNS answer for a checked host."""
+
+    async def call():
+        egress._PINNED.set({"pinned.invalid": ()})
+        async with http_client(timeout=2) as client:
+            await client.get("http://pinned.invalid/")
+
+    with pytest.raises(EgressDenied, match="no approved address"):
+        await asyncio.create_task(call())
+    import httpx2
+
+    from mcpgw.egress import PinnedTransport
+
+    bound = PinnedTransport(trust_env=False, host="pinned.invalid", addresses=())
+    with pytest.raises(EgressDenied, match="no approved address"):
+        await bound.handle_async_request(httpx2.Request("GET", "http://pinned.invalid/"))
