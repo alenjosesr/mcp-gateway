@@ -9,6 +9,11 @@
   Approved tools only, signed in for every app.
 </p>
 
+<p align="center">
+  <a href="https://github.com/alenjosesr/mcp-gateway/actions/workflows/ci.yml"><img src="https://github.com/alenjosesr/mcp-gateway/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+</p>
+
 AI apps connect to the gateway with one key. The gateway signs in to each
 server for them, shows each app only the tools it may use, and only tool
 descriptions an admin approved.
@@ -133,6 +138,10 @@ make e2e           # builds the images, starts the compose stack, runs tests/e2e
 make ui-e2e        # browser tests (Playwright, installed Chrome) on a fresh stack
 make help          # everything else
 ```
+
+With Docker instead of Podman, add `CONTAINER=docker` to the make commands.
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and
+[SECURITY.md](SECURITY.md) to report a security problem.
 
 The integration tests start their own Postgres container (in memory, removed
 afterwards) and run two gateway copies as separate processes. Each of the

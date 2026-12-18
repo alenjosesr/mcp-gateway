@@ -1,0 +1,29 @@
+name: Bug report
+description: Something doesn't work as the README or ADR says
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations: {required: true}
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Steps, ideally starting from `make demo`.
+    validations: {required: true}
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Gateway logs (`make logs`). Remove tokens and keys first.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+  - type: markdown
+    attributes:
+      value: "Security problem? Please don't file it here; see SECURITY.md."
