@@ -327,6 +327,8 @@ class Stack:
     ports: list[int] = field(default_factory=list)
     admin: httpx2.Client | None = None
     keys_file: Path | None = None
+    #: The program each copy runs, instead of ``python -m mcpgw.cli serve``.
+    command: list[str] | None = None
 
     def env(self, role: str, port: int, copy: str) -> dict[str, str]:
         """The environment of one gateway copy."""
@@ -366,7 +368,7 @@ class Stack:
             role = roles[i] if roles else ("all" if i == 0 else "gateway")
             proc = Proc(
                 f"gw{i + 1}",
-                [sys.executable, "-m", "mcpgw.cli", "serve"],
+                self.command or [sys.executable, "-m", "mcpgw.cli", "serve"],
                 self.env(role, port, f"gw{i + 1}"),
                 self.logs / f"gw{i + 1}.log",
             )

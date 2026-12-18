@@ -215,7 +215,7 @@ class GatewayTool(ProxyTool):
         server_name = tool.server if tool else None
         record = CallRecord(
             datetime.now(UTC),
-            uuid.uuid4(),
+            caller.call_id or uuid.uuid4(),
             app.name if app else None,
             server_name,
             tool.original_name if tool else self.name,
@@ -225,6 +225,7 @@ class GatewayTool(ProxyTool):
             state.copy_id,
             trace_id(),
             caller.person,
+            caller.via,
         )
         redactor = Redactor()
         waited = [0.0]  # seconds spent waiting for the server, for the gateway's own time
@@ -266,6 +267,11 @@ class GatewayTool(ProxyTool):
             from fastmcp.exceptions import ToolError
 
             raise ToolError(refused.text) from None
+        except anyio.get_cancelled_exc_class():
+            # The caller went away (an app disconnected, or Cancel on Try it).
+            # The server may still have done the work, so it is not "ok".
+            record.result = "cancelled"
+            raise
         finally:
             telemetry.call_ended()
             record.duration_ms = round((time.perf_counter() - started) * 1000, 2)

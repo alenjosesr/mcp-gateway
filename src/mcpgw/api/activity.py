@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -53,11 +54,17 @@ async def calls(
     server: str | None = None,
     tool: str | None = None,
     result: str | None = None,
+    call: uuid.UUID | None = None,
     before: datetime | None = None,
     limit: int = Query(default=100, le=500),
 ) -> list[dict]:
-    """The newest calls, with filters. Arguments and results are never stored."""
+    """The newest calls, with filters. Arguments and results are never stored.
+
+    ``call`` is one call's ID, for Try it's link to the row of the run it made.
+    """
     query = select(CallLog).order_by(CallLog.ts.desc()).limit(limit)
+    if call:
+        query = query.where(CallLog.id == call)
     for column, value in (
         (CallLog.app, app),
         (CallLog.server, server),
@@ -76,6 +83,8 @@ async def calls(
             "app": r.app,
             # The person behind a company token, as MCPGW_LOG_PEOPLE names them.
             "person": r.person,
+            # "try_it": an admin ran it from the console; then ``person`` is that admin.
+            "via": r.via,
             "server": r.server,
             "tool": r.tool,
             "result": r.result,

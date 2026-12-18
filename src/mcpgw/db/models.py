@@ -324,6 +324,8 @@ class CallLog(Base):
     gateway_copy: Mapped[str | None] = mapped_column(String(200))
     trace_id: Mapped[str | None] = mapped_column(String(32))
     person: Mapped[str | None] = mapped_column(String(200))
+    #: ``try_it`` when an admin ran the tool from the console (``person`` is the admin).
+    via: Mapped[str | None] = mapped_column(String(20))
 
 
 class CallStats(Base):
