@@ -41,11 +41,12 @@ import contextvars
 import ipaddress
 import re
 import socket
+import string
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
 from fastmcp.server.auth.ssrf import is_ip_allowed
@@ -112,6 +113,59 @@ class HostRule:
 def host_of(url: str) -> str:
     """The lowercase host name of a URL, without port."""
     return (urlsplit(url).hostname or "").lower()
+
+
+_DEFAULT_PORT = {"http": 80, "https": 443}
+
+
+def normalise_url(url: str) -> str:
+    """One spelling per address, to tell whether two addresses name the same server.
+
+    Lowercase scheme and host, no trailing dot on the host, no default port,
+    escapes of unreserved characters decoded (``%6D`` is ``m``) and the others
+    in lowercase, dot segments removed (``/a/../mcp`` is ``/mcp``, RFC 3986
+    section 5.2.4), ``//`` collapsed, no trailing ``/``, and no query or
+    fragment: ``/mcp?team=b`` is the same server as ``/mcp``. Store the
+    address as it was given; compare this. Raises ``ValueError`` for an
+    address with a user name or password in it (``https://user:pw@host``):
+    those belong in a sign-in, and ``@`` is a classic way to hide the real host.
+    """
+    parts = urlsplit(url.strip())
+    if "@" in parts.netloc:
+        raise ValueError("an address can't hold a user name or password; use a sign-in for that")
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").rstrip(".")
+    port = parts.port  # a port that isn't a number raises ValueError
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None and port != _DEFAULT_PORT.get(scheme):
+        netloc += f":{port}"
+    # Escapes first, so %2E%2E is a dot segment too; empty segments are "//".
+    path = _ESCAPE.sub(_unescape_unreserved, parts.path)
+    segments: list[str] = []
+    for segment in path.split("/"):
+        if segment == "..":
+            if segments:
+                segments.pop()
+        elif segment not in ("", "."):
+            segments.append(segment)
+    return urlunsplit((scheme, netloc, "/" + "/".join(segments) if segments else "", "", ""))
+
+
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
+
+
+def _unescape_unreserved(match: re.Match) -> str:
+    char = chr(int(match.group(1), 16))
+    return char if char in _UNRESERVED else match.group(0).lower()
+
+
+def address_in_disguise(host: str) -> bool:
+    """True for an IP address, plain or disguised: ``2130706433``, ``0x7f.1``, ``0177.0.0.1``."""
+    host = host.strip("[]")
+    return _ip_literal(host) or all(
+        _NUMERIC_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")
+    )
 
 
 async def _resolve(host: str, port: int) -> list[str]:
@@ -185,7 +239,7 @@ async def _check_proxied(host: str, port: int, rule: HostRule, local_setup: bool
     if _ip_literal(host):
         _approve(host, rule, [host], local_setup)
         return
-    if all(_NUMERIC_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")):
+    if address_in_disguise(host):
         raise EgressDenied(f"{host} looks like an address in an unusual form; write it plainly")
     cached = _PROXIED_DNS.get((host, port))
     if cached is not None and cached[0] > time.monotonic():

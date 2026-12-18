@@ -3,7 +3,9 @@
 Why this exists: everything an operator does outside the UI. ``serve`` runs a
 role, ``admin-link`` is the way back in when nobody can log in, ``keygen``
 creates an encryption key, and ``rotate-key`` re-encrypts every stored secret
-with the first key during a key change (ADR section 9).
+with the first key during a key change (ADR section 9). ``apply``,
+``propose`` and ``export`` run in a pipeline against control, with an admin
+key (``mcpgw.cli_files``).
 """
 
 from __future__ import annotations
@@ -204,7 +206,12 @@ def main(argv: list[str] | None = None) -> None:
         func=cmd_rotate_key
     )
     sub.add_parser("check-config", help="check the settings").set_defaults(func=cmd_check_config)
+    from mcpgw import cli_files
+
+    cli_files.add_commands(sub)
     args = parser.parse_args(argv)
+    if args.command in ("apply", "propose", "export"):
+        cli_files.run(args.func, args)
     try:
         args.func(args)
     except SystemExit:

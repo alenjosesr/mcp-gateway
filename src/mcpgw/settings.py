@@ -176,6 +176,10 @@ class Settings(BaseSettings):
         default=Path("/run/secrets/mcpgw"),
         description="The only folder token files and certificate files may come from",
     )
+    secret_refresh: timedelta = Field(
+        default=timedelta(minutes=1),
+        description="How often control reads the ${env:…} and ${file:…} secrets of files again",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -201,6 +205,7 @@ class Settings(BaseSettings):
         "drain",
         "notify_retry",
         "notify_repeat",
+        "secret_refresh",
         mode="before",
     )
     @classmethod

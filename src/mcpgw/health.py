@@ -273,6 +273,62 @@ async def probe(
     return result
 
 
+async def add_definition(
+    session, server: Server, tool_name: str, definition: dict, *, proposed_by: str | None = None
+) -> tuple[ToolDefinition, bool, bool]:
+    """Find or store one definition of a tool. New ones start ``pending`` (``approved`` on
+    ``on_change: accept``). Returns ``(row, created, replaces_an_approved_one)``.
+
+    Shared by the health checks and ``mcpgw propose``, so a definition proposed
+    before a rollout is the same row the server offers after it.
+    """
+    fp = approvals.fingerprint(definition)
+    existing = await session.scalar(
+        select(ToolDefinition).where(
+            ToolDefinition.server_id == server.id,
+            ToolDefinition.original_name == tool_name,
+            ToolDefinition.fingerprint == fp,
+        )
+    )
+    if existing is not None:
+        return existing, False, False
+    approved_name = await session.scalar(
+        select(ToolDefinition.exposed_name)
+        .where(
+            ToolDefinition.server_id == server.id,
+            ToolDefinition.original_name == tool_name,
+            ToolDefinition.state == "approved",
+        )
+        .limit(1)
+    )
+    # Only the newest pending definition per tool is kept, so a description
+    # with today's date in it can't fill the queue.
+    await session.execute(
+        delete(ToolDefinition).where(
+            ToolDefinition.server_id == server.id,
+            ToolDefinition.original_name == tool_name,
+            ToolDefinition.state == "pending",
+        )
+    )
+    auto = server.on_change == "accept"
+    row = ToolDefinition(
+        server_id=server.id,
+        original_name=tool_name,
+        exposed_name=approved_name or exposed_tool_name(server.name, tool_name),
+        fingerprint=fp,
+        fields=list(approvals.FINGERPRINT_FIELDS),
+        definition=definition,
+        hidden_chars=bool(approvals.hidden_characters(definition)),
+        state="approved" if auto else "pending",
+        decided_by="on_change: accept" if auto else None,
+        decided_at=datetime.now(UTC) if auto else None,
+        proposed_by=proposed_by,
+    )
+    session.add(row)
+    await session.flush()
+    return row, True, approved_name is not None
+
+
 async def record_tools(
     session,
     server: Server,
@@ -288,53 +344,11 @@ async def record_tools(
     offered: set[uuid.UUID] = set()
     for tool in tools:
         definition = approvals.definition_from_tool(tool)
-        fp = approvals.fingerprint(definition)
-        existing = await session.scalar(
-            select(ToolDefinition).where(
-                ToolDefinition.server_id == server.id,
-                ToolDefinition.original_name == tool.name,
-                ToolDefinition.fingerprint == fp,
-            )
-        )
-        if existing is None:
-            approved_name = await session.scalar(
-                select(ToolDefinition.exposed_name)
-                .where(
-                    ToolDefinition.server_id == server.id,
-                    ToolDefinition.original_name == tool.name,
-                    ToolDefinition.state == "approved",
-                )
-                .limit(1)
-            )
-            # Only the newest pending definition per tool is kept, so a description
-            # with today's date in it can't fill the queue.
-            await session.execute(
-                delete(ToolDefinition).where(
-                    ToolDefinition.server_id == server.id,
-                    ToolDefinition.original_name == tool.name,
-                    ToolDefinition.state == "pending",
-                )
-            )
-            auto = server.on_change == "accept"
-            existing = ToolDefinition(
-                server_id=server.id,
-                original_name=tool.name,
-                exposed_name=approved_name or exposed_tool_name(server.name, tool.name),
-                fingerprint=fp,
-                fields=list(approvals.FINGERPRINT_FIELDS),
-                definition=definition,
-                hidden_chars=bool(approvals.hidden_characters(definition)),
-                state="approved" if auto else "pending",
-                decided_by="on_change: accept" if auto else None,
-                decided_at=datetime.now(UTC) if auto else None,
-            )
-            session.add(existing)
-            await session.flush()
+        existing, created, replaces = await add_definition(session, server, tool.name, definition)
+        if created:
             changed = True
-            if waiting is not None and not auto:
-                waiting.append(
-                    messages.Reviewable(tool.name, approved_name is not None, existing.hidden_chars)
-                )
+            if waiting is not None and existing.state == "pending":
+                waiting.append(messages.Reviewable(tool.name, replaces, existing.hidden_chars))
         offered.add(existing.id)
     current = set(
         (

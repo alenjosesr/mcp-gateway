@@ -7,7 +7,8 @@ client address, so a stranger's wrong guesses never lock the admin out. UI login
 are stored as hashes, and can be ended. Each session has a role (``admin`` or
 ``viewer``) and the method it came from: the local admin's password, or the
 company login (``mcpgw.console_login``). The admin API never accepts anything
-made for ``/mcp``: it only reads the UI session cookie.
+made for ``/mcp``: it reads the UI session cookie, and the few endpoints for
+pipelines take an admin key (``mgwa_…``), which ``/mcp`` never accepts.
 """
 
 from __future__ import annotations
@@ -32,6 +33,13 @@ APP_KEY_PREFIX = "mgw_"
 #: row it finds as the admin, so it must never find a release 2 session (a
 #: company viewer's would be admin there). See docs/upgrading.md.
 SESSION_HASH_LABEL = b"mcpgw ui session v2"
+#: Admin keys look different, so neither kind can pass for the other, even by mistake.
+ADMIN_KEY_PREFIX = "mgwa_"
+#: What an admin key may do. ``plan``: only show what ``apply`` would change
+#: (``--dry-run``), for pull-request pipelines that run unreviewed code.
+#: ``apply``: change its source's entries from files (and show the plan).
+#: ``propose``: put tool definitions up for review before a rollout.
+PERMISSIONS = ("plan", "apply", "propose")
 SESSION_HOURS = 8
 LINK_MINUTES = 15
 MIN_PASSWORD = 12
@@ -62,6 +70,41 @@ async def create_app_key(
     )
     session.add(row)
     return row, key
+
+
+async def create_admin_key(
+    session: AsyncSession,
+    *,
+    name: str,
+    source: str,
+    permissions: list[str],
+    days: int,
+    servers: list[str] | None = None,
+) -> tuple[ApiKey, str]:
+    """Store a new admin key for one source. Returns the row and the key, which is never stored."""
+    key = new_token(ADMIN_KEY_PREFIX, 32)
+    row = ApiKey(
+        kind="admin",
+        app_id=None,
+        name=name,
+        prefix=key[:11],
+        hash=token_hash(key),
+        expires_at=datetime.now(UTC) + timedelta(days=days),
+        source=source,
+        permissions=sorted(set(permissions)),
+        servers=sorted(set(servers or [])),
+    )
+    session.add(row)
+    return row, key
+
+
+async def admin_key(session: AsyncSession, key: str) -> ApiKey | None:
+    """The admin key row for a presented key, or ``None``. Expiry is the caller's check."""
+    if not key.startswith(ADMIN_KEY_PREFIX):
+        return None
+    return await session.scalar(
+        select(ApiKey).where(ApiKey.hash == token_hash(key), ApiKey.kind == "admin")
+    )
 
 
 async def admin(session: AsyncSession) -> AdminUser:

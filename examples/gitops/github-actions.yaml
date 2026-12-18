@@ -1,0 +1,107 @@
+# .github/workflows/mcp-gateway.yaml in the team's repository.
+# A pull request shows the plan; a push to main applies it.
+#
+# Two admin keys, made in the gateway under Settings > Admin keys:
+#
+# * MCPGW_PLAN_KEY, permission "plan" only: a repository secret. Pull requests
+#   from branches of this repository run code nobody has reviewed yet, and
+#   they get repository secrets, so the key they see can only show the plan
+#   (`--dry-run`). The gateway refuses any real change with it (403).
+#   Pull requests from forks get no secrets at all and skip the plan.
+# * MCPGW_ADMIN_KEY, permission "apply": a secret of the `production`
+#   environment, never a repository secret. Configure the environment under
+#   Settings > Environments: "Deployment branches and tags" limited to `main`
+#   (so a workflow on any other branch can't read the key), and optionally
+#   required reviewers (so a person approves each apply).
+#
+# Variables: MCPGW_URL (the gateway's address) and MCPGW_REF (the full
+# 40-character commit of mcp-gateway to run; a tag or branch is refused, as
+# either can be moved). The jobs check out mcp-gateway at that commit and run
+# `mcpgw` from its uv.lock (`uv sync --locked`), so every dependency is the
+# reviewed version with its hash, never a newer release published since. The
+# admin key is in the environment only of the step that runs `mcpgw`, not of
+# the install. Once signed images are published, the alternative is the
+# image by digest, after `cosign verify`.
+#
+# Never use `pull_request_target` here: it runs with secrets in the context of
+# the base branch while checking out the pull request's files.
+name: mcp-gateway
+on:
+  pull_request:
+    paths: ["gateway/**"]
+  push:
+    branches: [main]
+    paths: ["gateway/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      MCPGW_URL: ${{ vars.MCPGW_URL }}
+      MCPGW_REF: ${{ vars.MCPGW_REF }}
+    steps:
+      - name: Check that MCPGW_REF is a full commit
+        run: |
+          if ! [[ "$MCPGW_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Set the variable MCPGW_REF to a full 40-character commit of mcp-gateway"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: alenjosesr/mcp-gateway
+          ref: ${{ vars.MCPGW_REF }}
+          path: .mcpgw
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install mcpgw from its lockfile
+        run: uv sync --locked --no-dev --project .mcpgw
+      - name: Plan
+        env:
+          MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_PLAN_KEY }}
+        run: uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --prune --dry-run
+
+  apply:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Holds MCPGW_ADMIN_KEY; restricted to main, optionally with reviewers.
+    environment: production
+    permissions:
+      contents: read
+    concurrency:
+      group: mcp-gateway-apply
+      cancel-in-progress: false
+    env:
+      MCPGW_URL: ${{ vars.MCPGW_URL }}
+      MCPGW_REF: ${{ vars.MCPGW_REF }}
+    steps:
+      - name: Check that MCPGW_REF is a full commit
+        run: |
+          if ! [[ "$MCPGW_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Set the variable MCPGW_REF to a full 40-character commit of mcp-gateway"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: alenjosesr/mcp-gateway
+          ref: ${{ vars.MCPGW_REF }}
+          path: .mcpgw
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install mcpgw from its lockfile
+        run: uv sync --locked --no-dev --project .mcpgw
+      - name: Apply
+        env:
+          MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_ADMIN_KEY }}
+        run: uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --prune
