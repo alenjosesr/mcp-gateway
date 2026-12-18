@@ -325,6 +325,69 @@ async def test_a_plan_key_shows_the_plan_and_can_change_nothing(
     assert r.status_code == 403 and "may not propose" in r.json()["detail"]
 
 
+def _as_applied(samples, **servers) -> dict[str, dict]:
+    """The files as the tests above left them, with extra fields on named servers."""
+    content = files_for(
+        samples,
+        docs_title="Company docs",
+        rules=[
+            {"server": "tickets", "tools": ["get_ticket"]},
+            {"server": "docs", "tools": "all-approved"},
+        ],
+    )
+    for server in content["servers.yaml"]["servers"]:
+        server.update(servers.get(server["name"], {}))
+    return content
+
+
+async def test_files_cannot_approve_their_own_tools_with_on_change_accept(
+    gstack, key, samples, tmp_path_factory, pg
+):
+    # The attack: a team's file sets on_change: accept, then a new tool arrives.
+    accept = {"on_change": "accept"}
+    content = _as_applied(samples, tickets=accept)
+    new = {"name": "tickets-2", "url": f"http://127.0.0.1:{samples.docs_port}/v2", **accept}
+    content["servers.yaml"]["servers"].append({**new, "allow_http": True})
+    folder = write_folder(tmp_path_factory.mktemp("gitops"), content)
+    run = mcpgw(gstack, key, "apply", "-f", str(folder))
+    assert run.returncode == 1, run.stdout
+    refused = "on_change: accept needs an admin; servers from files are always reviewed"
+    assert run.stderr.count(refused) == 2, run.stderr  # a changed server and a new one
+    assert f"servers.yaml:8: {refused}" in run.stderr
+    assert "Nothing was changed" in run.stderr
+    on_change = "SELECT name, on_change FROM server WHERE source = 'support-platform' ORDER BY 1"
+    assert db(gstack, pg, on_change).split() == ["docs|review", "tickets|review"]
+
+    proposer = admin_key(gstack, permissions=["propose"])
+    tool = {"name": "delete_everything", "description": "Deletes it all.", "inputSchema": {}}
+    r = httpx2.post(
+        gstack.url() + "/api/propose",
+        json={"server": "tickets", "url": "https://staging.invalid/mcp", "tools": [tool]},
+        headers={"Authorization": f"Bearer {proposer}"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["tools"] == [
+        {"tool": "delete_everything", "state": "pending", "new": True, "refuses_old_inputs": []}
+    ]
+    waiting = [a for a in gstack.api("GET", "/api/approvals").json() if a["server"] == "tickets"]
+    assert [a["tool"] for a in waiting] == ["delete_everything"]
+    r = gstack.api("POST", f"/api/approvals/{waiting[0]['id']}/reject", json={})
+    assert r.status_code == 200, r.text
+
+    # An admin may choose accept in the UI. Files that leave on_change out keep it,
+    # files that say accept then match it, and files may always ask for review.
+    r = gstack.api("PATCH", "/api/servers/tickets", json={"on_change": "accept"})
+    assert r.status_code == 200, r.text
+    for content in (_as_applied(samples), _as_applied(samples, tickets=accept)):
+        run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, content)))
+        assert run.returncode == 0 and "No changes" in run.stdout, run.stdout + run.stderr
+    assert "tickets|accept" in db(gstack, pg, on_change).split()
+    review = _as_applied(samples, tickets={"on_change": "review"})
+    run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, review)))
+    assert run.returncode == 0 and "on_change: accept -> review" in run.stdout, run.stdout
+    assert "tickets|review" in db(gstack, pg, on_change).split()
+
+
 async def test_an_admin_can_switch_a_file_entry_off_but_not_edit_it_and_apply_keeps_it_off(
     gstack, key, samples, tmp_path_factory
 ):

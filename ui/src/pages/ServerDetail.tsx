@@ -13,6 +13,7 @@ import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/ove
 import { Badge, Button, ButtonLink, Checkbox, Field, Input, LoadingRows, Panel, Select, Switch } from "../components/ui/primitives";
 import { ago, dateTime, hostOf, until } from "../lib/format";
 import { LIVE, useNow } from "../lib/live";
+import { useCanEdit, VIEWER_HINT } from "../lib/role";
 import { TYPE_LABELS } from "../lib/schemaForm";
 import { canDelete, fromFile as isFromFile, PrunedBadge, SourceBadge, switchState } from "../components/SourceBadge";
 
@@ -22,6 +23,7 @@ export function ServerDetailPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const now = useNow();
+  const canEdit = useCanEdit();
   const server = useQuery({ queryKey: ["server", name], queryFn: () => get<ServerDetail>(`/api/servers/${enc(name)}`), refetchInterval: LIVE });
   const [testResult, setTestResult] = useState<TestOut | null>(null);
   const [editing, setEditing] = useState(false);
@@ -44,6 +46,15 @@ export function ServerDetailPage() {
       refresh();
     },
     onError: (e) => toast(`Switching ${name} didn't work: ${(e as ApiError).detail ?? e}`, "bad"),
+  });
+  // Files can't choose "accept" (a team would approve its own tools), so an admin chooses it here.
+  const setOnChange = useMutation({
+    mutationFn: (on_change: "review" | "accept") => patch(`/api/servers/${enc(name)}`, { on_change }),
+    onSuccess: (_, v) => {
+      toast(v === "accept" ? `New tools of ${name} are approved automatically.` : `New tools of ${name} wait for review.`);
+      refresh();
+    },
+    onError: (e) => toast(`Changing ${name} didn't work: ${(e as ApiError).detail ?? e}`, "bad"),
   });
   const confirm = useMutation({
     mutationFn: () => post(`/api/servers/${enc(name)}/confirm-address`),
@@ -263,6 +274,20 @@ export function ServerDetailPage() {
                 <Item label="Time limit">{s.timeout_s} s per call</Item>
                 <Item label="Calls in progress">at most {s.max_in_flight}</Item>
                 <Item label="Owner">{s.owner || "–"}</Item>
+                {fromFile && (
+                  <Item label="Tool changes">
+                    <Select
+                      aria-label="When a tool changes"
+                      value={s.on_change}
+                      disabled={!canEdit || setOnChange.isPending}
+                      title={canEdit ? "Files can't choose automatic approval; only an admin can, here." : VIEWER_HINT}
+                      onChange={(e) => setOnChange.mutate(e.target.value as "review" | "accept")}
+                    >
+                      <option value="review">Wait for review</option>
+                      <option value="accept">Approve automatically (test servers only)</option>
+                    </Select>
+                  </Item>
+                )}
               </dl>
             </Accordion>
           </Panel>

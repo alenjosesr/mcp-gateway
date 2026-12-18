@@ -4,14 +4,16 @@ Why this exists: ADR sections 7, 8 and 11. A team keeps its servers, sign-ins,
 apps and rules in YAML files with a required ``source:``, and ``mcpgw apply``
 sends them to ``control``. The entries are **the same bodies the admin API
 takes** (``ServerIn``, ``SignInIn``, ``AppIn``, ``RuleIn``), so the UI and the
-files share one validation path. Only four things differ, all on purpose:
+files share one validation path. Only five things differ, all on purpose:
 
 * unknown fields are refused, so a typo such as ``tool:`` for ``tools:`` can't
   quietly turn a rule into "all approved tools";
 * a server names its sign-in (``sign_in: tickets-token``) instead of creating
   one inline, because sign-ins have their own list;
 * ``secrets:`` holds references only, never a value (``mcpgw.registry.secret_refs``);
-* an app has no ``key_days``: keys are secrets, made in the UI, never in Git.
+* an app has no ``key_days``: keys are secrets, made in the UI, never in Git;
+* a server's ``on_change`` has no default: left out, it keeps what an admin
+  chose in the UI (``apply`` refuses ``accept`` from a file; see ``apply``).
 
 Problems are collected with their location (``["servers", 2, "url"]``), so
 the CLI can point at the file and line.
@@ -19,7 +21,7 @@ the CLI can point at the file and line.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -59,6 +61,10 @@ class ServerFile(ServerIn):
 
     model_config = ConfigDict(extra="forbid")
     sign_in: str | None = Field(default=None, description="Name of a sign-in in these files")
+    on_change: Literal["review", "accept"] | None = Field(
+        default=None,
+        description="Left out: new servers are reviewed, and an admin's choice in the UI stays",
+    )
 
 
 class SignInFile(SignInIn):

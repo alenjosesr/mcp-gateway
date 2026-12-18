@@ -528,7 +528,7 @@ That one rule covers every case:
 
 **Hidden characters.** Invisible and direction-changing characters can hide text from a reviewer that a model still reads. The screen shows them as codes and asks for a separate confirmation.
 
-On a laptop or a test server, `on_change: accept` approves new and changed tools automatically. The UI marks such servers clearly.
+On a laptop or a test server, `on_change: accept` approves new and changed tools automatically. The UI marks such servers clearly. A server from files can't choose it (outside the local setup), or a team could approve its own tools; an admin chooses it in the UI.
 
 **What this can't catch:** a tool that was bad from the first day, code that changes behind the same description, or harmful text inside a tool's *answer*. The first review, pinned server versions and `review_on_version_change` help with the first two. For the third, apps must treat tool answers as data, as they would without a gateway.
 

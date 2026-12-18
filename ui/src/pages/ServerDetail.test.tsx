@@ -52,9 +52,10 @@ function stats(window: Stats["window"]): Stats {
   return { window, calls: 1234, errors: 3, error_rate: 3 / 1234, p95_ms: 87, series: [], by_server: [], by_app: [] };
 }
 
-function open(role: Role = "admin") {
+function open(role: Role = "admin", server: ServerDetail = SERVER) {
   const backend = fakeBackend({
-    "GET /api/servers/tickets": SERVER,
+    "GET /api/servers/tickets": server,
+    "PATCH /api/servers/tickets": { ok: true },
     "GET /api/activity/changes": [],
     "GET /api/activity/stats": stats("1h"),
   });
@@ -65,7 +66,7 @@ function open(role: Role = "admin") {
     { path: "/servers/:name", url: "/servers/tickets" },
   );
   const statsCalls = () => backend.calls.filter((c) => c.path.startsWith("/api/activity/stats")).map((c) => new URL(c.path, "http://x").searchParams);
-  return { statsCalls };
+  return { statsCalls, backend };
 }
 
 it("shows the traffic of this server only, and switches the time window", async () => {
@@ -111,4 +112,24 @@ it("leaves every control usable for an admin", async () => {
   for (const name of ["Test", "Edit", "Delete"]) {
     expect(screen.getByRole("button", { name }).getAttribute("aria-disabled"), name).toBeNull();
   }
+});
+
+it("lets an admin, not the files, choose automatic approval for a server from files", async () => {
+  const { backend } = open("admin", { ...SERVER, source: "support-platform" });
+  const choice = await screen.findByRole("combobox", { name: "When a tool changes" });
+  expect((choice as HTMLSelectElement).value).toBe("review");
+  fireEvent.change(choice, { target: { value: "accept" } });
+  await waitFor(() => expect(backend.calls.filter((c) => c.method === "PATCH")).toEqual([{ method: "PATCH", path: "/api/servers/tickets", body: { on_change: "accept" } }]));
+});
+
+it("locks that choice for a viewer", async () => {
+  open("viewer", { ...SERVER, source: "support-platform" });
+  const choice = await screen.findByRole("combobox", { name: "When a tool changes" });
+  expect((choice as HTMLSelectElement).disabled).toBe(true);
+});
+
+it("keeps that choice in Edit for a server made in the UI", async () => {
+  open("admin");
+  await screen.findByRole("table", { name: "Tools of tickets" });
+  expect(screen.queryByRole("combobox", { name: "When a tool changes" })).toBeNull();
 });

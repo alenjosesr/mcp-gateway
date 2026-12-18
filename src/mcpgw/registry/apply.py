@@ -16,6 +16,12 @@ Why this exists: ADR section 7, "Files and the UI don't fight". The rules:
   Settings first. Apply never changes a host's kind or plain-HTTP choice, and
   ``prune`` takes the source off the hosts its files no longer use, never
   deleting the host.
+* **Servers from files are always reviewed.** A file may not set
+  ``on_change: accept`` (new tools approved automatically), so a team can't
+  approve its own tools. Only the local setup allows it, or an admin who
+  switches that server to ``accept`` in the UI. A file that leaves
+  ``on_change`` out leaves the admin's choice alone, and a file may always
+  ask for ``review``.
 * An app's rules are replaced as a whole.
 * ``prune`` switches entries of the source that are missing from the files to
   ``pruned`` (never deletes them), and ``apply`` switches a ``pruned`` entry
@@ -164,6 +170,7 @@ class Applier:
         await self._check_hosts(doc)
         self._check_addresses(doc)
         self._check_rules(doc)
+        self._check_on_change(doc)
         self._fail_if_problems()
         self._apply_hosts(doc)
         await self._apply_servers(doc)
@@ -303,6 +310,19 @@ class Applier:
                         f"{rule.server} {_owner(row)}. An admin can add it to this key's servers",
                     )
 
+    def _check_on_change(self, doc: files.FileDoc) -> None:
+        """``on_change: accept`` approves new tools unseen: only an admin may switch it on."""
+        if self.local_setup:
+            return
+        for i, s in enumerate(doc.servers):
+            row = self.servers.get(s.name)
+            if s.on_change == "accept" and (row is None or row.on_change != "accept"):
+                self._problem(
+                    ["servers", i, "on_change"],
+                    "on_change: accept needs an admin; servers from files are always reviewed. "
+                    "An admin can switch this server to accept in the UI",
+                )
+
     # -- changes -----------------------------------------------------------------------
 
     def _apply_hosts(self, doc: files.FileDoc) -> None:
@@ -348,9 +368,11 @@ class Applier:
                 "owner": s.owner,
                 "timeout_s": s.timeout_s,
                 "hide_errors": s.hide_errors,
-                "on_change": s.on_change,
             }
+            if s.on_change is not None:  # left out: an admin's choice stays
+                values["on_change"] = s.on_change
             if row is None:
+                values.setdefault("on_change", "review")
                 row = Server(name=s.name, state="on", source=self.source, **values)
                 self.session.add(row)
                 await self.session.flush()
