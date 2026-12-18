@@ -6,7 +6,7 @@
 | **Date** | 2026-12-18 |
 | **Author** | Alen Joses |
 | **Background** | [Register each MCP server once, not in every app](https://alenjoses.com/blog/mcp-registry-and-gateway/) |
-| **Working name** | `mcp-gateway`, command `mcpgw`. Both can change before publishing (see [Open questions](#24-open-questions)). |
+| **Name** | `mcp-gateway`, command `mcpgw`. Decided: we keep it (see [Open questions](#24-open-questions)). |
 
 **Short version.** We build one small service that apps connect to instead of connecting to every MCP server. It knows which servers exist, signs in to them, shows each app only the tools it may use, and holds back a tool whose description changed until someone reviews it. It is one Python image plus Postgres, with a web UI. FastMCP does the MCP protocol work. We write the registry, the rules, the approvals, the sign-in settings and the UI.
 
@@ -940,7 +940,7 @@ None of these block release 1. The default applies unless you say otherwise.
 
 | Question | Default |
 |---|---|
-| What is the project called? Docker, Microsoft and Kuadrant already use "mcp-gateway" | Keep it as a working name, choose before publishing |
+| What is the project called? Docker, Microsoft and Kuadrant already use "mcp-gateway" | Decided: keep "mcp-gateway" |
 | Does your token service need anything beyond the settings in section 8? | No |
 | Which company login do we test first? | Keycloak, because it runs locally |
 | Is 5 minutes without the database right for you? | Yes |
