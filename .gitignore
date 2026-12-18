@@ -1,0 +1,32 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Node and the built UI (the image builds it)
+node_modules/
+ui/dist/
+src/mcpgw/ui_dist/
+
+# Test output
+test-results/
+playwright-report/
+# Screenshots from the UI tests can show app keys.
+ui/e2e/screenshots/
+
+# TypeScript build caches
+*.tsbuildinfo
+
+# Local development: databases, encryption keys, env files. Never commit these.
+.local/
+.local-*/
+*.key
+.env
+.env.*
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/

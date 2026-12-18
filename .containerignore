@@ -1,0 +1,13 @@
+.venv
+.local
+.local-ui
+**/__pycache__
+**/node_modules
+src/mcpgw/ui_dist
+.git
+.pytest_cache
+.ruff_cache
+test-results
+ui/dist
+ui/test-results
+ui/playwright-report
