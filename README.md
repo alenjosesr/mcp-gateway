@@ -23,7 +23,8 @@ descriptions an admin approved.
 The design and every decision behind it are in
 [ADR 0001](docs/adr/0001-mcp-gateway-and-registry.md). The idea comes from the
 article [An MCP registry and gateway](https://alenjoses.com/blog/mcp-registry-and-gateway/).
-This is **release 1 (Core)**.
+This is **release 1.1**: release 1 (Core) plus what we learned connecting
+Claude Code to it.
 
 ## What it does
 
@@ -38,6 +39,11 @@ This is **release 1 (Core)**.
   addresses they may be sent to.
 - **Rules.** App → server → tools. A tool an app may not use is hidden, and
   calling it by name gets the same answer as a tool that doesn't exist.
+- **Ready for coding agents.** Each app gets its own server instructions
+  (which servers it can use and how many tools each), one address per server
+  (`/mcp/tickets`) as well as one for everything (`/mcp`), and a notice when
+  its tools change. Results are capped at 1 MB so one call can't flood a
+  model's context.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
 - **Admin UI** with the whole path: add a server, approve its tools, create an
@@ -99,6 +105,40 @@ claude mcp add --transport http gateway http://localhost:8080/mcp \
   --header "Authorization: Bearer mgw_..."
 ```
 
+### Claude Code: one address or one per server
+
+`/mcp` offers every tool the app may use, named `<server>_<tool>`, so Claude
+Code shows `mcp__gateway__tickets_get_ticket`. `/mcp/<server>` offers just
+that server's tools with short names (`mcp__tickets__get_ticket`). It uses the
+same key and the same rules and can only narrow them: a server the app may not
+use looks empty. The app's page gives the command for each.
+
+For a project, commit a `.mcp.json` that reads the key from the environment,
+so no key ends up in Git:
+
+```json
+{
+  "mcpServers": {
+    "tickets": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp/tickets",
+      "headers": { "Authorization": "Bearer ${MCPGW_KEY}" }
+    }
+  }
+}
+```
+
+```sh
+export MCPGW_KEY=mgw_...
+```
+
+Claude Code loads only tool names and server instructions until it needs a
+tool, so the gateway's instructions name each server the app can use, with
+its description and tool count (under Claude Code's 4,096-character limit).
+When an admin changes an app's rules, connected clients on the 2026-07-28
+protocol are told to list again. Clients on 2025-11-25 pick up the change the
+next time they list; the gateway doesn't advertise a notice it can't send.
+
 Other commands: `make logs`, `make admin-link` (a new link, for example after
 losing the password), `make down`.
 
@@ -118,6 +158,8 @@ checks without starting.
 | `MCPGW_LOG_DAYS` | `7` | How long the call log is kept |
 | `MCPGW_LOCAL_SETUP` | `false` | Laptop mode: allows `host.containers.internal` |
 | `MCPGW_ALLOWED_HOSTS` | | Extra `Host` header values to accept, comma separated |
+| `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB) | Largest tool result passed on, at least 1024. Larger results, and compressed ones, are refused with a clear message |
+| `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls. Then running calls get 35 s, so allow drain + 35 s and a margin to stop (compose sets `stop_grace_period: 50s`) |
 | `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`) |
 | `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
 
@@ -140,6 +182,8 @@ make help          # everything else
 ```
 
 With Docker instead of Podman, add `CONTAINER=docker` to the make commands.
+The images are `localhost/mcp-gateway:dev` and `localhost/mcp-gateway-samples:dev`;
+set `MCPGW_IMAGE` and `MCPGW_SAMPLES_IMAGE` to build or test other tags.
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and
 [SECURITY.md](SECURITY.md) to report a security problem.
 
@@ -173,7 +217,10 @@ docs/images/                    logo, social preview, screenshots (ui/scripts/ r
 
 ## Status
 
-Release 1 of the ADR. Company login, files in Git, Kubernetes manifests and
+Release 1.1 of the ADR: release 1 plus per-app instructions, per-server
+addresses, honest capabilities, result size limits, draining on shutdown,
+reused connections to servers, p95 latency per app and server, and a layout
+for phones and tablets. Company login, files in Git, Kubernetes manifests and
 metrics come in release 2; self-registration and several copies per server in
 release 3. See the ADR's build order (section 23).
 

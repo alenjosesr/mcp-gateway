@@ -780,6 +780,8 @@ There are two kinds, kept apart on purpose.
 | `MCPGW_ROLE` | `all` | `gateway`, `control` or `all` |
 | `MCPGW_MAX_STALE` | `5m`, at least `30s` | How long to work without the database |
 | `MCPGW_LOG_DAYS` | `7` | How long Activity keeps calls |
+| `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB), at least `1024` | Largest tool result passed on. Counted while reading; compressed answers are refused, because their size can't be counted before unpacking |
+| `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls; then it closes list-change streams and running calls get 35 s |
 | `MCPGW_LOG_PEOPLE` | `id` | How the call log names people: `id`, `hash` or `none` |
 | `MCPGW_TRACE_LINK` | empty | Address of a trace in your tool, with `{trace_id}` in it (release 2) |
 | `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names (release 2) |
@@ -923,6 +925,7 @@ Our guess for releases 1 to 3 is 4,000 to 5,000 lines of Python with documentati
 | Release | Contains | Done when |
 |---|---|---|
 | **1. Core** | UI with local admin. App keys. Sign-in types `none`, `fixed`, `basic`, `service_token` with renewal. Extra headers, custom CA. Tool approval, `on_change`, `hide_errors`, rules, health checks, call log, explanation in Try it. Local setup | A new person completes section 5 in ten minutes, with a server that uses a client ID and secret. Everything passes with two gateway copies |
+| **1.1** | Per-app server instructions. One address per server (`/mcp/{server}`), narrowing only. Capabilities that match what the gateway serves. List-change notices when an app's rules change. Result size limit. Draining on SIGTERM. Reused connections to servers. p95 per app and server. `.mcp.json` without the key. Phone and tablet layout | Claude Code connects through both addresses, sees only its tools, and picks up a rule change without reconnecting (on 2026-07-28) |
 | **2. Team** | Company login for the UI and for apps, roles, groups in rules. Admin keys, files, `apply`. Approving before a release. Kubernetes and OpenShift. `token_file`, mTLS, `private_key_jwt`, company proxy. Running tools in Try it. Metrics, traces, a Grafana dashboard and alert rules. Signed images | It runs on a real cluster, and everything except tool approval comes from files in Git |
 | **3. Dependable** | Self-registration, heartbeats, several server copies. `gateway_signed`, `send_identity`. Direct access. `review_on_version_change` | We stop any one part under load, and only calls already in progress there fail |
 | **4. People** | Own ADR first. Browser login for desktop AI apps. `user_account`, `token_exchange`, separate check sign-in | Two people call the same tool and the server sees two different people |

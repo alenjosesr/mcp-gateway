@@ -458,9 +458,212 @@ at 0001, then runs the normal start-up migration.
 
 **Rule.** Never edit a migration that has run anywhere. Add a new one.
 
+## 23. Release 1.1: what Claude Code needs from a gateway
+
+We connected Claude Code to the release 1 gateway and looked at what it
+actually loads. Claude Code searches tool descriptions only when it needs a
+tool; up front it reads tool names and each server's instructions, cut at
+4,096 characters. Four things followed:
+
+- **Instructions were two fixed sentences.** With ten servers behind one
+  address, the model learned nothing about what was there. Each app now gets
+  its own text: the safety sentence, then each server it may use with its
+  title, the first line of its description and its tool count. A server is
+  named only if the app can see at least one of its tools, and only admins
+  write descriptions, so nothing a server sends reaches the text. Past the
+  limit, descriptions shorten first, then the last servers become "and N more".
+- **One address meant long names.** `mcp__gateway__tickets_get_ticket` for
+  every tool. `/mcp/{server}` serves one server with short names. It can only
+  narrow an app's rules: the address goes into an ASGI scope key that nothing
+  a client sends can set, every call is still checked against the rules, and
+  an unknown server looks exactly like a forbidden one.
+- **The gateway advertised features it doesn't serve.** FastMCP's defaults
+  announced prompts, resources with subscriptions, completions, logging and a
+  UI extension. Clients asked for empty lists. A middleware now advertises
+  tools only.
+- **Rule changes never reached connected clients.** The list-change signal
+  compared which tools existed, not what each app could see, so changing an
+  app's rules sent nothing. `what_apps_see()` compares (app, tool, definition).
+
+**Rule.** Test with the client people will use, not only with the SDK client.
+
+## 24. A notice the older protocol could never receive
+
+**Symptom.** After entry 23, clients on protocol 2025-11-25 were told
+`tools.listChanged: true` but never got a notice.
+
+**Cause.** The gateway runs without sessions (`stateless_http=True`). On the
+older protocol notices travel on the GET stream, and a stateless server
+answers that with 405. Only 2026-07-28 clients, which listen with
+`subscriptions/listen`, can receive one.
+
+**Fix.** Advertise `listChanged` on 2026-07-28 only. Older clients pick up
+changes the next time they list. The capability test now checks the flag per
+protocol era.
+
+**Rule.** Don't advertise what you can't deliver; check it on a running copy.
+
+## 25. The first result size limit let a zip bomb through
+
+**Symptom.** An automated security review of the size limit pull request:
+a server could send a small gzip body that unpacks past the limit.
+
+**Cause.** The limit counted bytes as they arrived, but httpx unpacks
+`Content-Encoding: gzip` after that point. 64 KB on the wire could become
+64 MB in memory.
+
+**Fix.** Answers with any `Content-Encoding` other than none or `identity`
+are refused before reading (`bad_encoding`). The gateway already asks for
+`identity`. A unit test sends a 64 MB bomb and checks that 0 bytes were read.
+The cost: a server that gzips a 401 anyway gets `bad_encoding` instead of a
+token renewal.
+
+## 26. Compose killed a gateway copy in the middle of a call
+
+**Symptom.** Testing the new drain locally: `podman compose stop` during a
+slow call ended the copy with exit 137, and the call failed.
+
+**Cause.** The copy drains for `MCPGW_DRAIN`, then gives running calls 35 s.
+Compose waits 10 s by default before SIGKILL.
+
+**Fix.** `stop_grace_period: 45s` on the gateway copies in
+`compose.yaml`. Rerun: the call finished and the copy exited 0. The review in
+entry 31 then noticed that 45 s only covers a drain of 0 s, the compose
+default. With the production drain of 10 s, the kill would land before the
+last call log rows are written, so it is 50 s now. Kubernetes
+needs the same: `terminationGracePeriodSeconds` of drain + 35 s or more (ADR
+section 19 says 60 s).
+
+**Rule.** A drain is only as long as the slowest thing that can kill you.
+
+## 27. "Connection closed" after a shutdown was the test client
+
+**Symptom.** In the same test the FastMCP client reported "Connection closed"
+after the slow call had returned its result.
+
+**Cause.** The test script listed tools after the call, and that list went
+to the copy that had just stopped. The call itself had succeeded. Clients
+list first and then call, as Claude Code does.
+
+**Fix.** None in the gateway. The test lists first now.
+
+## 28. Reusing connections to servers
+
+Every call opened a new connection to the server and resolved DNS again.
+Connections are now pooled per server address, certificate authority and the
+IPs the egress check approved. Each pool's transport connects only to that
+host and those IPs, so DNS rebinding protection is unchanged. Approved DNS
+answers are kept for 30 s and checked against the current rules on every
+call. Each call still gets its own HTTP client and MCP session.
+
+Measured with `scripts/bench_calls.py`:
+
+| Case | Before | After |
+|---|---|---|
+| Local HTTP, 10 at a time | 375 calls/s | 407 calls/s (+8.5%) |
+| Local TLS, 10 at a time | 369 calls/s | 437 calls/s (+18%) |
+| TLS, 2 ms round trip, 1 at a time | p50 17.2 ms | p50 9.7 ms (−44%) |
+
+The local plain HTTP gain is small because the round trip is near zero.
+
+## 29. The slowest-5% figure read the whole call log
+
+The Overview's p95 ran `percentile_cont` over the raw call log every 5
+seconds. At the ADR's rates that is tens of millions of rows in 7 days, past
+the 5-second statement limit. The call log writer now also counts each
+minute's durations in fixed buckets (growing by 1.5× from 1 ms to 60 s,
+migration 0003), and the p95 is estimated from them: within about a quarter
+of the exact value and never above the slowest call. The stats endpoint also
+filters by app and server now. Rows written before 0003 have no buckets and
+are left out of the estimate.
+
+## 30. UI review of the running demo
+
+A review of the demo at 1440 and 390 px found:
+
+- every confirm dialog opened in the top-left corner (Tailwind's reset removes
+  the browser's centring for `<dialog>`);
+- "Add a second key" created a key in one click; it now asks for a name and an
+  expiry first. A name over 100 characters gave a 500 (the column is 100
+  long); the API now answers 422;
+- edits to rules and servers were lost without warning when leaving the page;
+- tools waiting for review showed no description;
+- "1 calls failed";
+- at 390 px, 12 of 15 pages scrolled sideways. Below 1024 px there is now a
+  top bar with a drawer, and grids drop to one or two columns. Desktop was
+  pixel-compared before and after: under 0.4% per page, all live text.
+
+## 31. Nine branches, one release candidate
+
+Each part of 1.1 was built on its own branch with its own tests, by separate
+agents in separate worktrees. They touched the same files (`server.py`,
+`tool.py`, `upstream.py`, the connect settings), so we merged them all into
+a local release candidate first, resolved the conflicts there, and tested
+that: the full suite, `make e2e` and `make ui-e2e` on candidate images, a
+script against the compose stack (instructions on both eras, capabilities,
+`/mcp/tickets`, a 4 MB result refused, a list-change notice reaching the
+other copy in 0.06 s), a SIGTERM during a slow call, and real Claude Code with
+`--strict-mcp-config` through both addresses. Claude Code's debug log showed
+it negotiates 2026-07-28 and opens a `subscriptions/listen` stream, so the
+list-change notices of entry 23 do reach it.
+
+A separate review of the combined change came last, by an agent that had seen
+none of our reasoning. It found no security hole and no 500, and five real
+problems, each fixed on its own branch with a test:
+
+- **The list-change check was slow at scale.** Every reload (every 10 s, even
+  with no change) compared what every app could see, twice. At the ADR's
+  target size (200 apps, 2,000 tools) that blocked the event loop for 290 ms.
+  Each snapshot is now worked out once, and each app is checked only against
+  its rules' servers: 10 ms.
+- **The encoding check was too eager.** It refused a call when any answer in
+  it carried `Content-Encoding`, even one whose body was never read, ran
+  before the 401 renewal, and refused encodings httpx doesn't unpack (a wrong
+  `utf-8`). Now only gzip, deflate, br and zstd count, a gzipped 401 still
+  renews, and only bytes that arrive are refused. A first version decided
+  "empty" from `Content-Length: 0`; the automated security review pointed out
+  that `Transfer-Encoding: chunked` overrides it, which would let a zip bomb
+  through again. It now goes by the bytes received.
+- **The p95 query exploded rows.** `unnest(buckets) … GROUP BY` made 29 rows
+  of each stats row: 3.4 s for 7 days at 1.5 M rows. One pass summing each
+  bucket takes 0.41 s.
+- **Compose could kill a copy before its last call log rows** (entry 26):
+  50 s now.
+- **The Tools page showed a rejected definition as pending.** Only pending
+  definitions are shown now.
+
+Merging those fixes back went wrong once. A conflict in `compose.yaml` was
+settled with `git checkout --theirs`, which takes the whole file, not the
+conflicting lines, and quietly dropped the `${MCPGW_IMAGE}` names. `make e2e`
+then built the candidate images and started the stack from older `:dev`
+images, and every test passed. The hands-on script caught it: no
+instructions, all capabilities, 404 on `/mcp/tickets`.
+
+**Rule.** Branches that pass alone can still fail together. Test the merge,
+and have someone who didn't write it read it. After settling a conflict,
+diff the file against both sides. And check that the tests ran against what
+you think they ran against.
+
+## 32. Test right after Add could fail to get a token (found by CI)
+
+**Symptom.** CI on the shutdown branch failed while setting up a test:
+"Found 127.0.0.1", then "Couldn't get a token: the token URL is not allowed:
+127.0.0.1 is not an allowed host". The same host, one step apart.
+
+**Cause.** Two writers for one list. The health checker reads the allowed
+hosts from the database and puts them in the token keeper. The snapshot
+listener puts the snapshot's hosts there too. A snapshot read that started
+before the server was saved finished after the checker and put back the old
+list. It was on `main` all along; the new test just started a fresh copy at
+the right moment.
+
+**Fix.** The keeper asks the database before refusing a token URL. Only a
+refusal costs a query. New test:
+`test_a_host_allowed_after_the_last_snapshot_is_read_from_the_database`.
+
 ## Where the test suite stands
 
-`uv run pytest tests/unit tests/integration`: 144 tests in about 100 seconds,
+`uv run pytest tests/unit tests/integration`: 242 tests in about two and a half minutes,
 against a real Postgres 18 container, the three sample servers and two gateway
 copies in separate processes. Each of the seven rules in ADR section 22 has its
 own test (`tests/integration/test_invariants.py`, rule 4 in
@@ -468,12 +671,16 @@ own test (`tests/integration/test_invariants.py`, rule 4 in
 401 renew-and-retry, the token service going down, timeouts that are never
 retried, rate limits, switching off within seconds, a server going down and
 coming back, Host/Origin/CSRF checks, redirects not followed, allowed hosts,
-secrets tied to addresses, and the schema check.
+secrets tied to addresses, and the schema check. Release 1.1 added
+instructions per app on both eras, `/mcp/{server}` narrowing, capabilities per
+era, list-change notices across copies, result size and encoding limits,
+SIGTERM during a slow call and a listening client (real processes),
+connection pools against real sockets and TLS, and p95 buckets.
 
 `make e2e`: builds both images, starts the compose stack (Postgres, two gateway
 copies, three samples) and runs `tests/e2e`: the section 5 path through both
-copies, token renewal across copies, the read-only non-root image and the
-`admin-link` command.
+copies, token renewal across copies, the read-only non-root image, the
+`admin-link` command, and that the stack runs the images just built (entry 31).
 
 The reviews in entries 18 to 20 added the call-path, admin API, renewal and
 security tests: asks from servers screened on both protocol eras, `_meta`
@@ -482,11 +689,13 @@ minute, migrations waiting for another copy, and an upgrade from an older
 revision.
 
 `make ui-e2e`: builds the image, starts its own stack on separate ports and
-drives the real UI in Chrome with Playwright (6 tests: the first ten minutes from
-sample to connected app, every page in both themes, keyboard and focus, the
-approval word diff and hidden characters, reduced motion, and the docs
-sample's fixed API key header). `cd ui && npx vitest run`:
-24 component tests.
+drives the real UI in Chrome with Playwright (11 tests: the first ten minutes
+from sample to connected app, every page in both themes, keyboard and focus,
+the approval word diff and hidden characters, reduced motion, the docs
+sample's fixed API key header, and every page at 390 and 768 px with the
+drawer). `cd ui && npx vitest run`: 42 component tests (jsdom and Testing
+Library).
 
-Last full run (18 December 2026): 144 passed, `make e2e` 4 passed on a fresh
-volume, `make ui-e2e` 6 passed, vitest 24 passed, ruff clean.
+Last full run, on the release 1.1 candidate (18 December 2026): 242 passed,
+`make e2e` 7 passed, `make ui-e2e` 11 passed, vitest 42 passed, ruff and tsc
+clean.
