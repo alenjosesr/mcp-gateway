@@ -50,3 +50,13 @@ it("asks to trim an app whose tool list is too heavy", async () => {
   expect(item.textContent).toContain("models choose tools less reliably");
   expect(item.querySelector(".dot")?.className).toContain("text-warn");
 });
+
+it("points a failing notification channel to Settings > Notifications", async () => {
+  const needs = [{ kind: "notify", text: "Notification channel ops can't deliver: tokens answered HTTP 404", link: "/settings#notifications", since: "2026-12-19T09:00:00Z" }];
+  fakeBackend({ "GET /api/overview": { ...OVERVIEW, needs_you: needs }, "GET /api/activity/stats": stats(0) });
+  renderPage(<OverviewPage />, { path: "/", url: "/" });
+  const item = (await screen.findByText(/Notification channel ops/)).closest("li")!;
+  expect(within(item).getByRole("link", { name: "Open notifications" }).getAttribute("href")).toBe("/settings#notifications");
+  expect(item.textContent).toContain("don't arrive");
+  expect(item.querySelector(".dot")?.className).toContain("text-bad");
+});

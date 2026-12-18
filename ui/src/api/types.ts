@@ -272,7 +272,7 @@ export interface Stats {
 }
 
 export interface NeedsYou {
-  kind: "approvals" | "sign_in" | "server" | "left_out" | "key" | "budget" | string;
+  kind: "approvals" | "sign_in" | "server" | "left_out" | "key" | "budget" | "notify" | string;
   text: string;
   link: string;
   since?: ISODate;
@@ -303,7 +303,8 @@ export interface TryResult {
 
 export interface SettingsPage {
   version: string;
-  hosts: { host: string; kind: "internal" | "public"; allow_http: boolean; sources: string[] }[];
+  /** `sources`: "ui", or "channel:<name>" for a host a notification channel added. `channels`: the channels that use it now. */
+  hosts: { host: string; kind: "internal" | "public"; allow_http: boolean; sources: string[]; channels: string[] }[];
   copies: GatewayCopy[];
   runtime: {
     public_url: string;
@@ -311,9 +312,18 @@ export interface SettingsPage {
     audience: string;
     max_stale: string;
     log_days: number;
-    log_people: boolean;
+    /** How the logs name the person behind a call (MCPGW_LOG_PEOPLE). */
+    log_people: "id" | "hash" | "none";
     local_setup: boolean;
     company_login: boolean;
+    /** Only whether they are set: never the metrics token or the proxy address. */
+    metrics: boolean;
+    trace_link: string | null;
+    proxy: boolean;
+    secrets_dir: string;
+    notify_retry: string;
+    notify_attempts: number;
+    notify_repeat: string;
   };
   left_out: [string, string, string][];
 }

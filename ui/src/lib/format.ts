@@ -47,6 +47,15 @@ export function time(iso: string | null | undefined): string {
   });
 }
 
+/** A Python timedelta as the API sends it ("0:05:00", "1 day, 2:00:00") → "5 min". */
+export function duration(text: string): string {
+  const m = /^(?:(\d+) days?, )?(\d+):(\d{2}):(\d{2})(?:\.\d+)?$/.exec(text.trim());
+  if (!m) return text;
+  const [days, h, min, s] = m.slice(1).map((x) => Number(x ?? 0));
+  const parts = [days && `${days} ${days === 1 ? "day" : "days"}`, h && `${h} h`, min && `${min} min`, s && `${s} s`].filter(Boolean);
+  return parts.length ? parts.join(" ") : "0 s";
+}
+
 export function count(n: number): string {
   return n.toLocaleString();
 }
