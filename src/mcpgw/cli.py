@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import os
 import sys
 from pathlib import Path
@@ -23,26 +24,55 @@ def _settings():
     return get_settings()
 
 
+def _draining_server(app, config):
+    """A uvicorn server that reports "not ready" as soon as it is asked to stop.
+
+    Why: uvicorn only stops taking connections on SIGTERM, and ``/readyz`` flipped
+    only after that, so a load balancer kept sending calls to a closed port. ADR
+    section 19: the copy reports not ready at once, keeps taking calls for
+    ``MCPGW_DRAIN`` while traffic moves away (uvicorn's "lame duck" period, during
+    which each connection closes after its next answer), then gives running calls
+    35 s to finish. A second Ctrl+C stops at once.
+    """
+    import uvicorn
+
+    class DrainingServer(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            if not self.should_exit:
+                app.state.begin_drain()
+            super().handle_exit(sig, frame)
+
+    return DrainingServer(config)
+
+
 def cmd_serve(args: argparse.Namespace) -> None:
     """Run the configured role with uvicorn."""
     import uvicorn
+    from uvicorn.config import STARTUP_FAILURE
 
     from mcpgw.app import create_app
 
     if args.role:
         os.environ["MCPGW_ROLE"] = args.role
     settings = _settings()
-    uvicorn.run(
-        create_app(settings),
+    app = create_app(settings)
+    config = uvicorn.Config(
+        app,
         host=settings.host,
         port=settings.port,
         log_config=None,
         proxy_headers=True,
         forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"),
+        timeout_lame_duck=settings.drain.total_seconds(),
         timeout_graceful_shutdown=35,
         access_log=False,
         server_header=False,
     )
+    server = _draining_server(app, config)
+    with contextlib.suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        sys.exit(STARTUP_FAILURE)
 
 
 def cmd_keygen(args: argparse.Namespace) -> None:

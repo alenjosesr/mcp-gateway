@@ -227,6 +227,13 @@ def test_max_stale_floor():
         _settings(max_stale="10s")
 
 
+def test_drain_defaults_to_10s_and_is_capped():
+    assert _settings().drain == timedelta(seconds=10)
+    assert _settings(drain="0s").drain == timedelta(0)
+    with pytest.raises(ValueError, match="at most 5m"):
+        _settings(drain="10m")
+
+
 def test_host_names_include_local_variants():
     hosts = _settings(public_url="http://localhost:8080").host_names()
     assert "localhost:8080" in hosts and "127.0.0.1:8080" in hosts

@@ -16,6 +16,9 @@ x-gateway-env: &gateway-env
   MCPGW_DATABASE_URL: postgresql://mcpgw:mcpgw@postgres:5432/mcpgw
   MCPGW_PUBLIC_URL: http://localhost:${MCPGW_HTTP_PORT:-8080}
   MCPGW_LOCAL_SETUP: "true"
+  # No load balancer moves traffic away here, and compose kills a container 10 s
+  # after asking it to stop, so a stopping copy doesn't wait (production: 10s).
+  MCPGW_DRAIN: ${MCPGW_DRAIN:-0s}
   MCPGW_ALLOWED_HOSTS: gateway:8080,gateway-2:8080,localhost:${MCPGW_HTTP_PORT_2:-8082},127.0.0.1:${MCPGW_HTTP_PORT_2:-8082}
   MCPGW_SAMPLES: >-
     [{"name":"tickets","title":"Ticket server","owner":"support-platform",
