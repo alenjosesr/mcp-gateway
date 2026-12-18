@@ -332,13 +332,18 @@ export function ResultBadge({ result }: { result: string }) {
   return <Badge tone={r ? KIND_TONE[r.kind] : "neutral"}>{r?.label ?? result}</Badge>;
 }
 
+/**
+ * A tool's state (/api/tools) or a definition's state (/api/servers/{name}).
+ * `rejected` is both: a rejected or withdrawn definition, and a tool with only
+ * such definitions and none waiting. Apps see neither.
+ */
 export function ToolState({ state }: { state: string }) {
   const map: Record<string, { tone: Tone; label: string }> = {
     approved: { tone: "ok", label: "approved" },
     ok: { tone: "ok", label: "available" },
     pending: { tone: "info", label: "waiting for review" },
     needs_review: { tone: "info", label: "waiting for review" },
-    rejected: { tone: "neutral", label: "kept hidden" },
+    rejected: { tone: "neutral", label: "rejected" },
     server_down: { tone: "bad", label: "server down" },
     sign_in_failed: { tone: "bad", label: "can't sign in" },
     blocked: { tone: "bad", label: "blocked" },

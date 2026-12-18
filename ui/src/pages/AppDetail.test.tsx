@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AppDetail } from "../api/types";
+import type { AppDetail, Stats } from "../api/types";
 import { fakeBackend, renderPage } from "../test/render";
 import { AppDetailPage } from "./AppDetail";
 
@@ -23,10 +23,13 @@ const APP: AppDetail = {
   connect_servers: {},
 };
 
+const STATS: Stats = { window: "1h", calls: 42, errors: 5, error_rate: 5 / 42, p95_ms: null, series: [], by_server: [], by_app: [] };
+
 function open() {
   const backend = fakeBackend({
     "GET /api/apps/support-assistant": APP,
     "GET /api/servers": [],
+    "GET /api/activity/stats": STATS,
     "POST /api/apps/support-assistant/keys": () => ({ key: "mgw_new_secret_key", key_prefix: "mgw_new", expires_at: "2027-06-01T00:00:00Z", connect, connect_servers: {} }),
   });
   const page = renderPage(<AppDetailPage />, { path: "/apps/:name", url: "/apps/support-assistant" });
@@ -112,4 +115,15 @@ it("draws the key's Delete button in the same danger style as the app's", async 
   const buttons = await screen.findAllByRole("button", { name: "Delete" });
   expect(buttons).toHaveLength(2); // the app, and its one key
   for (const b of buttons) expect(b.className).toContain("border-bad");
+});
+
+it("shows the traffic of this app only", async () => {
+  const { backend } = open();
+  const traffic = await screen.findByRole("region", { name: "Traffic" });
+  expect(await within(traffic).findByText("42", {}, { timeout: 2000 })).toBeTruthy();
+  expect(within(traffic).getByText("5 failed")).toBeTruthy();
+  expect(within(traffic).getByText("–")).toBeTruthy(); // no timings yet
+  const asked = backend.calls.filter((c) => c.path.startsWith("/api/activity/stats")).map((c) => new URL(c.path, "http://x").searchParams);
+  expect(asked.map((p) => [p.get("app"), p.get("window"), p.get("server")])).toEqual([["support-assistant", "1h", null]]);
+  expect(within(traffic).getByRole("link", { name: "See the calls" }).getAttribute("href")).toBe("/activity?app=support-assistant");
 });

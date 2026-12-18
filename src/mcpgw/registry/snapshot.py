@@ -85,7 +85,7 @@ class ToolSnap:
     server: str
     original_name: str
     exposed_name: str
-    state: str  # ok, needs_review, server_down, sign_in_failed, blocked
+    state: str  # ok, needs_review, rejected, server_down, sign_in_failed, blocked
     definition_id: uuid.UUID | None = None
     definition: dict[str, Any] | None = None
     copies: tuple[uuid.UUID, ...] = ()
@@ -209,8 +209,12 @@ def _tools_for(
         elif not working:
             failed = any(c.status == "sign_in_failed" for c in server.copies)
             state = "sign_in_failed" if failed else "server_down"
-        else:
+        elif any(d.state == "pending" for d in versions):
             state = "needs_review"
+        else:
+            # Only rejected or withdrawn definitions: nobody is asked to review it,
+            # so the UI must not say it is waiting (ADR section 12).
+            state = "rejected"
         out.append(
             ToolSnap(server.id, server.name, name, newest.exposed_name, state, ever_approved=ever)
         )
