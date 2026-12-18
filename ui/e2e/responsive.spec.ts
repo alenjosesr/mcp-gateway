@@ -187,14 +187,23 @@ test("dialogs are solid enough to read over any page, with a blurred scrim", asy
 });
 
 test("Needs you on a phone: the button sits under the text", async ({ page }) => {
+  // Layout only: give Overview one item, whatever this stack's state is.
+  await page.route("**/api/overview", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.needs_you = [{ kind: "approvals", text: "1 tool definition waits for review", link: "/approvals" }];
+    await route.fulfill({ response: res, json: body });
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await logIn(page);
-  const section = page.locator("section[aria-labelledby=needs-you]");
-  await expect(section).toBeVisible();
-  const count = await section.getByRole("listitem").count();
-  test.skip(count === 0, "nothing needs you on this stack");
-  const first = section.getByRole("listitem").first();
+  const first = page.locator("section[aria-labelledby=needs-you]").getByRole("listitem").first();
+  await expect(first).toBeVisible();
   const text = (await first.locator("button[aria-expanded]").boundingBox())!;
-  const action = (await first.getByRole("link").first().boundingBox())!;
+  const action = (await first.getByRole("link", { name: "Review" }).boundingBox())!;
   expect(action.y, "button below the text").toBeGreaterThanOrEqual(text.y + text.height - 1);
+  // Beside it again on a wide screen.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const wide = (await first.getByRole("link", { name: "Review" }).boundingBox())!;
+  const wideText = (await first.locator("button[aria-expanded]").boundingBox())!;
+  expect(wide.y, "button beside the text").toBeLessThan(wideText.y + wideText.height);
 });
