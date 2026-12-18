@@ -18,7 +18,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -189,6 +189,24 @@ def build_mcp(state: GatewayState) -> tuple[FastMCP, SnapshotProvider]:
         ),
     )
     return mcp, provider
+
+
+def listen_stream_closer(mcp: FastMCP) -> Callable[[], None]:
+    """A function that ends every open ``subscriptions/listen`` stream cleanly.
+
+    Why: on the 2026-07-28 protocol an app keeps one long POST open to hear that
+    its tool list changed. On shutdown uvicorn waits for every open connection,
+    so without this a copy with one listening app waited the full 35 s for
+    running calls, then cut the stream off. Closing it sends the stream's final
+    answer, so the app knows to listen again elsewhere (ADR section 19).
+
+    FastMCP keeps the low-level server in a private name (``_mcp_server``) and
+    offers no public way to close these streams, so the access stays here, and
+    ``test_listen_streams_can_be_closed`` fails if a FastMCP upgrade moves it.
+    """
+    entry = mcp._mcp_server.get_request_handler("subscriptions/listen")
+    close = getattr(entry.handler, "close", None) if entry else None
+    return close or (lambda: None)
 
 
 def what_apps_see(snapshot: Snapshot) -> frozenset:

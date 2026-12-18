@@ -32,6 +32,22 @@ def test_error_kind_never_repeats_the_server_message():
     assert kind == "MCPError, MCP error -32603"
 
 
+def test_listen_streams_can_be_closed():
+    """Shutdown ends ``subscriptions/listen`` streams through a private FastMCP name.
+
+    If a FastMCP upgrade moves it, this fails here rather than leaving copies
+    waiting 35 s on every rollout.
+    """
+    from fastmcp import FastMCP
+    from mcp.server.subscriptions import ListenHandler
+
+    from mcpgw.gateway.server import listen_stream_closer
+
+    closer = listen_stream_closer(FastMCP("contract"))
+    assert isinstance(getattr(closer, "__self__", None), ListenHandler)
+    closer()
+
+
 async def test_a_large_answer_is_cut_off_while_it_is_read():
     """The size limit stops reading early, so a huge answer is never held in memory."""
     sent = 0
