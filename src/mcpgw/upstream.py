@@ -21,6 +21,7 @@ from fastmcp.server.providers.proxy import ProxyClient
 from mcp.types import ElicitRequestFormParams, ElicitResult
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
+from mcpgw.connections import POOLS
 from mcpgw.egress import make_http_client_factory
 
 #: Values of ``server_copy.protocol``: "legacy" for the initialize handshake,
@@ -168,8 +169,15 @@ def _transport(
     timeout_s: float,
     status: StatusLog | None = None,
     size_limit: SizeLimit | None = None,
+    pooled: bool = False,
 ) -> StreamableHttpTransport:
-    factory = make_http_client_factory(ca_pem)
+    if pooled:
+
+        def factory(**kwargs) -> httpx2.AsyncClient:
+            return POOLS.client(url, ca_pem, **kwargs)
+
+    else:
+        factory = make_http_client_factory(ca_pem)
 
     def with_timeout(headers=None, timeout=None, auth=None, **_ignored) -> httpx2.AsyncClient:
         # FastMCP asks for follow_redirects=True; we never follow them (ADR section 21),
@@ -224,9 +232,13 @@ def proxy_client(
     status: StatusLog | None = None,
     size_limit: SizeLimit | None = None,
 ) -> ProxyClient:
-    """A client for one call on behalf of an app. Never shared between apps or calls."""
+    """A client for one call on behalf of an app. Never shared between apps or calls.
+
+    Its HTTP connections come from a shared pool (``connections.POOLS``); its
+    headers, cookies, status log and MCP session are its own.
+    """
     return ProxyClient(
-        _transport(url, headers, ca_pem, timeout_s, status, size_limit),
+        _transport(url, headers, ca_pem, timeout_s, status, size_limit, pooled=True),
         forward_incoming_headers=False,
         mode=protocol_mode(protocol),
         sampling_handler=None,

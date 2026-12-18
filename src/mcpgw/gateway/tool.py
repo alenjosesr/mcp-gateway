@@ -36,7 +36,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import TextContent
 from opentelemetry import trace
 
-from mcpgw.egress import EgressDenied, check_url
+from mcpgw.egress import EgressDenied, check_url, forget_address
 from mcpgw.gateway import errors
 from mcpgw.gateway.calllog import CallRecord
 from mcpgw.gateway.limits import LimitReached
@@ -327,6 +327,8 @@ class GatewayTool(ProxyTool):
                 raise
             except Exception as error:
                 kind = classify(error, status)
+                if kind == "never_connected":
+                    forget_address(copy.url)  # the server may have moved: ask DNS again
                 if kind == "unauthorized" and not retried_401 and signed.token is not None:
                     retried_401 = True
                     try:
