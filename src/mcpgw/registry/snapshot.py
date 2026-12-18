@@ -74,6 +74,7 @@ class ServerSnap:
     sign_in: SignInSnap | None
     copies: tuple[CopySnap, ...]
     problem: str | None = None  # why calls can't go through, even though it is on
+    description: str = ""  # written by an admin; apps' instructions quote its first line
 
 
 @dataclass(frozen=True)
@@ -279,6 +280,7 @@ async def load(conn: AsyncConnection, vault: Vault, code_format: int = m.CODE_FO
             sign_in,
             server_copies,
             problem,
+            s.description or "",
         )
         servers[s.name] = snap
         for t in _tools_for(snap, defs.get(s.id, []), offered):
