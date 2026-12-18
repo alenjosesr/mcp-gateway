@@ -28,6 +28,8 @@ from mcpgw.oidc import (
     Discovery,
     OidcVerifier,
     check_issuer,
+    generic_preset,
+    person_claim_test,
     read_caller,
 )
 
@@ -43,6 +45,7 @@ KEYCLOAK_PERSON = {
     "sub": "7f1c9a52-6a0e-4b8e-9d55-2f4f0c1a9e11",
     "typ": "Bearer",
     "azp": "support-assistant",
+    "sid": "DtTIk-13-YsQI83WfbnWhdvg",
     "preferred_username": "ada",
     "groups": ["/support-leads", "/staff"],
 }
@@ -185,12 +188,13 @@ AUTH0_M2M_RFC9068 = {
             None,
             set(),
         ),
+        # generic without MCPGW_OIDC_PERSON_CLAIM: never a person, sub or not
         (
             "generic",
             {**AUTH0_M2M_RFC9068, "sub": "ada", "groups": "leads"},
             "awZfdIir8YFdGZWkvCejDoUb7SjTDicx",
-            "ada",
-            {"leads"},
+            None,
+            set(),
         ),
     ],
 )
@@ -206,6 +210,102 @@ def test_entra_idtyp_wins_over_scp():
     # The optional ``idtyp`` claim is the documented way to tell; it decides when present.
     assert read_caller({**ENTRA_V2_USER, "idtyp": "app"}, PRESETS["entra"]).person is None
     assert read_caller({**ENTRA_V2_APP, "idtyp": "user"}, PRESETS["entra"]).person is not None
+
+
+def test_sub_other_than_client_id_is_no_sign_of_a_person():
+    # Machine tokens whose sub is not the client ID: a Keycloak service account's
+    # user UUID, an Entra service principal's object ID. Never a person.
+    for claims in (KEYCLOAK_SERVICE, ENTRA_V2_APP):
+        generic = {**claims, "client_id": claims["azp"]}
+        assert read_caller(generic, PRESETS["generic"]).person is None
+        assert read_caller(generic, generic_preset(None)).person is None
+
+
+@pytest.mark.parametrize(
+    ("spec", "claims", "person"),
+    [
+        ("uid", {"uid": "00u1"}, True),
+        ("uid", {}, False),
+        ("uid", {"uid": ""}, False),
+        ("idtyp=user", {"idtyp": "user"}, True),
+        ("idtyp=user", {"idtyp": "app"}, False),
+        ("idtyp=user", {}, False),
+        ("amr=pwd", {"amr": ["pwd", "mfa"]}, True),
+        ("amr=pwd", {"amr": ["fed"]}, False),
+        ("human=true", {"human": True}, True),
+        ("human=true", {"human": False}, False),
+    ],
+)
+def test_generic_person_claim(spec, claims, person):
+    token = {"iss": ISS, "exp": 1, "sub": "x", "client_id": "c", "groups": ["g"], **claims}
+    caller = read_caller(token, generic_preset(spec))
+    assert (caller.person is not None) == person
+    assert caller.groups == (frozenset({"g"}) if person else frozenset())
+
+
+def test_person_claim_needs_a_name():
+    with pytest.raises(ValueError):
+        person_claim_test("=user")
+
+
+def test_keycloak_needs_a_login_session_for_a_person():
+    # No ``sid``: no login session, so no person, even with nothing else to go on.
+    claims = {k: v for k, v in KEYCLOAK_PERSON.items() if k != "sid"}
+    assert read_caller(claims, PRESETS["keycloak"]).person is None
+
+
+def test_keycloak_service_account_name_beats_a_session():
+    claims = {**KEYCLOAK_PERSON, "preferred_username": "service-account-support-assistant"}
+    assert read_caller(claims, PRESETS["keycloak"]).person is None
+    assert read_caller({**KEYCLOAK_PERSON, "client_id": "x"}, PRESETS["keycloak"]).person is None
+
+
+def test_auth0_needs_a_user_id_for_a_person():
+    # No gty (authorization code) but a sub that isn't a user ID: not a person.
+    claims = {k: v for k, v in AUTH0_USER.items()}
+    assert read_caller({**claims, "sub": "agent_8f2c1d"}, PRESETS["auth0"]).person is None
+    assert read_caller({**claims, "sub": "google-oauth2|1"}, PRESETS["auth0"]).person
+    # gty client-credentials always wins, whatever sub looks like.
+    m2m = {**AUTH0_M2M, "sub": "auth0|looks-like-a-user"}
+    assert read_caller(m2m, PRESETS["auth0"]).person is None
+
+
+def test_settings_need_a_preset_with_an_issuer():
+    from pydantic import ValidationError
+
+    from mcpgw.settings import Settings
+
+    base = {
+        "database_url": "postgresql://u:p@h/db",
+        "encryption_keys_file": "/tmp/k",
+        "oidc_issuer": ISS,
+    }
+    with pytest.raises(ValidationError, match="MCPGW_OIDC_PRESET must be set"):
+        Settings(**base)
+    assert Settings(**base, oidc_preset="keycloak").oidc_audience.endswith("/mcp")
+    with pytest.raises(ValidationError, match="only for MCPGW_OIDC_PRESET=generic"):
+        Settings(**base, oidc_preset="keycloak", oidc_person_claim="uid")
+    with pytest.raises(ValidationError, match="MCPGW_OIDC_PERSON_CLAIM"):
+        Settings(**base, oidc_preset="generic", oidc_person_claim="=x")
+    assert Settings(**base, oidc_preset="generic", oidc_person_claim="idtyp=user")
+
+
+def test_generic_without_person_claim_warns_at_start(caplog):
+    from mcpgw.oidc import verifier_from_settings
+    from mcpgw.settings import Settings
+
+    base = {"database_url": "postgresql://u:p@h/db", "encryption_keys_file": "/tmp/k"}
+    caplog.set_level("WARNING", logger="mcpgw.oidc")
+    verifier = verifier_from_settings(Settings(**base, oidc_issuer=ISS, oidc_preset="generic"))
+    assert "MCPGW_OIDC_PERSON_CLAIM is not set" in caplog.text
+    assert verifier.preset.is_person({"sub": "a"}, "b") is False
+    caplog.clear()
+    verifier = verifier_from_settings(
+        Settings(**base, oidc_issuer=ISS, oidc_preset="generic", oidc_person_claim="uid")
+    )
+    assert caplog.text == ""
+    assert verifier.preset.is_person({"uid": "u"}, "b") is True
+    assert verifier_from_settings(Settings(**base)) is None
 
 
 def test_keycloak_service_account_without_client_id_claim_is_still_no_person():
@@ -258,6 +358,7 @@ class FakeLogin:
         self.keys = [RSAKey.generate_key(2048, {"kid": "k1", "use": "sig"}, private=True)]
         self.extra: list[dict] = []
         self.issuer = ISS
+        self.jwks_uri = f"{ISS}/protocol/openid-connect/certs"
         self.jwks_fetches = 0
         self.fail = False
 
@@ -267,7 +368,7 @@ class FakeLogin:
         if request.url.path.endswith("/.well-known/openid-configuration"):
             return httpx2.Response(
                 200,
-                json={"issuer": self.issuer, "jwks_uri": f"{ISS}/protocol/openid-connect/certs"},
+                json={"issuer": self.issuer, "jwks_uri": self.jwks_uri},
             )
         self.jwks_fetches += 1
         return httpx2.Response(
@@ -286,6 +387,7 @@ class FakeLogin:
             "iat": int(time.time()),
             "sub": "7f1c9a52",
             "azp": "support-assistant",
+            "sid": "a-login-session",
             "preferred_username": "ada",
             "groups": ["/support-leads"],
             **claims,
@@ -382,7 +484,7 @@ def _claims() -> dict:
     return {"iss": ISS, "aud": AUD, "exp": int(time.time()) + 60, "azp": "support-assistant"}
 
 
-async def test_symmetric_and_none_algorithms_are_refused(verifier, login):
+async def test_symmetric_and_none_algorithms_are_refused(verifier, login, clock):
     # HS256 "signed" with the public key's PEM: the classic algorithm confusion.
     pem = login.keys[0].as_pem(private=False)
     hs = _raw(
@@ -394,6 +496,24 @@ async def test_symmetric_and_none_algorithms_are_refused(verifier, login):
     assert (
         await verifier.verify(_raw({"alg": "none", "kid": "k1"}, _claims(), lambda d: b"")) is None
     )
+    # A shared secret published in the key set (a misconfigured login) still can't sign.
+    secret = b"s" * 32
+    k = base64.urlsafe_b64encode(secret).rstrip(b"=").decode()
+    login.extra = [{"kty": "oct", "kid": "hs", "k": k}]
+    clock.t += RETRY_S + 1  # so the unknown key ID "hs" is fetched
+    hs_known = _raw(
+        {"alg": "HS256", "kid": "hs"}, _claims(), lambda d: hmac.new(secret, d, "sha256").digest()
+    )
+    assert await verifier.verify(hs_known) is None
+
+
+async def test_junk_algorithms_never_make_us_fetch_keys(verifier, login, clock):
+    assert await verifier.verify(login.token())
+    for alg in ("none", "HS256", "XYZ"):
+        clock.t += RETRY_S + 1
+        token = _raw({"alg": alg, "kid": f"new-{alg}"}, _claims(), lambda d: b"x")
+        assert await verifier.verify(token) is None
+    assert login.jwks_fetches == 1
 
 
 async def test_critical_header_and_garbage_are_refused(verifier, login):
@@ -443,6 +563,12 @@ async def test_login_away_keeps_the_keys_we_have(verifier, login, clock):
 
 async def test_discovery_naming_another_issuer_is_refused(verifier, login):
     login.issuer = "https://evil.example.com"
+    assert await verifier.verify(login.token()) is None
+    assert login.jwks_fetches == 0
+
+
+async def test_key_set_over_plain_http_is_refused(verifier, login):
+    login.jwks_uri = "http://sso.example.com/realms/acme/protocol/openid-connect/certs"
     assert await verifier.verify(login.token()) is None
     assert login.jwks_fetches == 0
 

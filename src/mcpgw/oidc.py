@@ -81,33 +81,39 @@ def _text(value: Any) -> str | None:
 
 # -- presets: how each company login marks a person --------------------------------------
 #
-# Each test gets the checked claims and the client ID we read. ``True`` means a
-# person is behind the token. When in doubt the answer is "no person": that only
-# ever removes access (rules with groups don't match), it never adds any.
+# Each test gets the checked claims and the client ID we read, and answers
+# ``True`` only on a *positive* sign of a person that the vendor documents.
+# Without one the answer is "no person": that only ever removes access (rules
+# with groups don't match), it never adds any. ``sub != client_id`` is not
+# such a sign: a Keycloak service account's ``sub`` is its user's UUID, and an
+# Entra app-only token's ``sub`` is the service principal's object ID.
 
 
 def _keycloak_person(claims: dict[str, Any], client_id: str) -> bool:
-    """Keycloak puts ``client_id`` into client-credentials tokens only.
+    """Keycloak: a login session (``sid``), and none of the service-account signs.
 
-    Since Keycloak 26.1 the realm's ``service_account`` client scope adds
-    ``client_id``, ``clientHost`` and ``clientAddress`` "for client_credentials
-    grant" (older releases: ``clientId``). Service accounts are users called
-    ``service-account-<client>``, so that name is checked too, in case an
-    admin removed the scope.
+    A person's token names the login session it came from in ``sid``; a
+    client-credentials token has no login session (seen with Keycloak 26.8 in
+    ``tests/integration/test_company_tokens.py``). Service accounts are users
+    called ``service-account-<client>``, and since Keycloak 26.1 the realm's
+    ``service_account`` client scope adds ``client_id`` to their tokens "for
+    client_credentials grant" (older releases: ``clientId``). Each of those
+    means "no person", whatever else the token says.
+    https://www.keycloak.org/docs/latest/server_admin/#_service_accounts
     https://www.keycloak.org/docs/latest/upgrading/ (26.1.0: "New client scope
-    service_account"; "Default Client ID mapper of Service Account Client has
-    been changed ... from clientId to client_id").
+    service_account"; "Token Claim Name ... changed from clientId to client_id")
     """
     username = claims.get("preferred_username")
     return (
-        "client_id" not in claims
+        _text(claims.get("sid")) is not None
+        and "client_id" not in claims
         and "clientId" not in claims
         and not (isinstance(username, str) and username.startswith("service-account-"))
     )
 
 
 def _entra_person(claims: dict[str, Any], client_id: str) -> bool:
-    """Entra ID: ``idtyp`` says ``user`` or ``app`` when the optional claim is on.
+    """Entra ID: ``idtyp`` is ``user`` when that optional claim is on.
 
     Without it, ``scp`` decides: it is "only included for user tokens"; app
     tokens carry ``roles`` instead.
@@ -128,23 +134,42 @@ def _okta_person(claims: dict[str, Any], client_id: str) -> bool:
 
 
 def _auth0_person(claims: dict[str, Any], client_id: str) -> bool:
-    """Auth0: ``gty`` is ``client-credentials`` for machine-to-machine tokens, whose
-    ``sub`` is the client ID with ``@clients`` after it.
+    """Auth0: a user's ``sub`` is their user ID, ``{identity provider id}|{unique
+    id in the provider}``, such as ``auth0|507f1f77``. Machine-to-machine tokens
+    have ``gty`` ``client-credentials`` and a ``sub`` of ``<client>@clients`` (or
+    an agent's ID), never with a ``|``.
+    https://auth0.com/docs/manage-users/user-accounts/identify-users
     https://auth0.com/docs/secure/tokens/access-tokens/access-token-profiles
     """
     sub = claims.get("sub")
-    return claims.get("gty") != "client-credentials" and not (
-        isinstance(sub, str) and sub.endswith("@clients")
-    )
+    return claims.get("gty") != "client-credentials" and isinstance(sub, str) and "|" in sub
 
 
-def _generic_person(claims: dict[str, Any], client_id: str) -> bool:
-    """RFC 9068 (JWT access tokens), section 2.2: without a resource owner, as in
-    the client credentials grant, ``sub`` "SHOULD correspond to an identifier the
-    authorization server uses to indicate the client application".
-    https://www.rfc-editor.org/rfc/rfc9068#section-2.2
-    """
-    return claims.get("sub") != client_id
+def _never_person(claims: dict[str, Any], client_id: str) -> bool:
+    """``generic`` without ``MCPGW_OIDC_PERSON_CLAIM``: no token is a person."""
+    return False
+
+
+def _claim_has(value: Any, wanted: str | None) -> bool:
+    """A claim is there and, if ``wanted`` is given, equals it (or a list holds it)."""
+    if value is None or value in ("", [], {}):
+        return False
+    if wanted is None:
+        return True
+    if isinstance(value, bool):
+        return str(value).lower() == wanted.lower()
+    if isinstance(value, list):
+        return wanted in value
+    return str(value) == wanted
+
+
+def person_claim_test(spec: str) -> Callable[[dict[str, Any], str], bool]:
+    """The person test for ``MCPGW_OIDC_PERSON_CLAIM``: ``claim`` or ``claim=value``."""
+    name, _, wanted = spec.partition("=")
+    name, wanted = name.strip(), wanted.strip() or None
+    if not name:
+        raise ValueError("expected a claim name, such as uid or idtyp=user")
+    return lambda claims, client_id: _claim_has(claims.get(name), wanted)
 
 
 @dataclass(frozen=True)
@@ -166,9 +191,18 @@ PRESETS: dict[str, Preset] = {
     "okta": Preset("okta", ("cid",), _okta_person),
     # Auth0: ``azp`` in the Auth0 token profile, ``client_id`` in the RFC 9068 one.
     "auth0": Preset("auth0", ("azp", "client_id"), _auth0_person),
-    # Any login that follows RFC 9068: ``client_id`` is required there.
-    "generic": Preset("generic", ("client_id",), _generic_person),
+    # Any login that follows RFC 9068, where ``client_id`` is required. RFC 9068
+    # gives no reliable sign of a person, so there is none unless
+    # ``MCPGW_OIDC_PERSON_CLAIM`` names one (``generic_preset``).
+    "generic": Preset("generic", ("client_id",), _never_person),
 }
+
+
+def generic_preset(person_claim: str | None) -> Preset:
+    """``generic`` with the configured sign of a person, or with none."""
+    if not person_claim:
+        return PRESETS["generic"]
+    return Preset("generic", ("client_id",), person_claim_test(person_claim))
 
 
 @dataclass(frozen=True)
@@ -316,8 +350,8 @@ class Discovery:
             ):
                 raise ValueError(f"the key set address must use https://, found {jwks_uri!r}")
             jwks = await self._get_json(client, jwks_uri)
-        signing = [k for k in jwks.get("keys", []) if isinstance(k, dict) and k.get("use") != "enc"]
-        self.keys = KeySet.import_key_set({"keys": signing})
+        # joserfc refuses a key published with "use": "enc" for a signature.
+        self.keys = KeySet.import_key_set({"keys": jwks.get("keys", [])})
         self.metadata = metadata
 
 
@@ -347,8 +381,8 @@ class OidcVerifier:
             header = jws.extract_compact(token.encode()).headers()
         except (JoseError, ValueError, TypeError, UnicodeError):
             return None
-        if header.get("alg") not in ALGORITHMS or "crit" in header:
-            return None
+        if header.get("alg") not in ALGORITHMS:
+            return None  # before the key lookup: junk can't make us fetch keys
         kid = header.get("kid")
         keys = await self.discovery.key_set(kid if isinstance(kid, str) else None)
         if keys is None:
@@ -382,10 +416,19 @@ def verifier_from_settings(settings) -> OidcVerifier | None:
     """The verifier for ``/mcp``, or ``None`` when ``MCPGW_OIDC_ISSUER`` isn't set."""
     if not settings.oidc_issuer:
         return None
+    if settings.oidc_preset == "generic":
+        preset = generic_preset(settings.oidc_person_claim)
+        if not settings.oidc_person_claim:
+            log.warning(
+                "MCPGW_OIDC_PRESET is generic and MCPGW_OIDC_PERSON_CLAIM is not set: no "
+                "company token counts as a person, so rules with groups match nobody"
+            )
+    else:
+        preset = PRESETS[settings.oidc_preset]
     return OidcVerifier(
         Discovery(settings.oidc_issuer),
         audience=settings.oidc_audience,
-        preset=PRESETS[settings.oidc_preset],
+        preset=preset,
         client_id_claims=tuple(settings.oidc_client_id_claims) or None,
         groups_claim=settings.oidc_groups_claim,
     )

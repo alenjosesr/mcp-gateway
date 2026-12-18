@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from mcpgw.crypto import Vault
 from mcpgw.db.models import CODE_FORMAT
-from mcpgw.oidc import LEEWAY_S
+from mcpgw.oidc import LEEWAY_S, PRESETS, read_caller
 from mcpgw.registry.snapshot import load
 from mcpgw.settings import Settings
 from tests.conftest import LOGS
@@ -108,6 +108,20 @@ def unknown(gw) -> set[str]:
 
 
 # -- an app (client credentials) ------------------------------------------------------------
+
+
+async def test_real_service_account_token_is_never_a_person(keycloak):
+    """A real client-credentials token, from a service account that is in the group."""
+    claims = _claims(keycloak.app_token())
+    assert claims["preferred_username"] == "service-account-support-assistant"
+    assert "/support-leads" in claims["groups"]  # it would match the groups rule as a person
+    assert claims["sub"] != claims["azp"]  # so "sub isn't the client ID" proves nothing
+    assert read_caller(claims, PRESETS["keycloak"]).person is None
+    # And the generic preset without a configured sign of a person: none either.
+    assert read_caller({**claims, "client_id": claims["azp"]}, PRESETS["generic"]).person is None
+    # The password grant, by contrast, is a person.
+    ada = read_caller(_claims(keycloak.person_token("ada")), PRESETS["keycloak"])
+    assert ada.person and ada.groups == {"/support-leads"}
 
 
 async def test_app_token_gets_the_rules_without_groups(gw, keycloak):

@@ -115,9 +115,14 @@ class Settings(BaseSettings):
     oidc_audience: str | None = Field(
         default=None, description="What company tokens must be issued for, default MCPGW_AUDIENCE"
     )
-    oidc_preset: Literal["keycloak", "entra", "okta", "auth0", "generic"] = Field(
-        default="generic",
-        description="Where the login puts the client ID, and how it marks a person (mcpgw.oidc)",
+    oidc_preset: Literal["keycloak", "entra", "okta", "auth0", "generic"] | None = Field(
+        default=None,
+        description="Required with MCPGW_OIDC_ISSUER: where the login puts the client ID, "
+        "and how it marks a person (mcpgw.oidc)",
+    )
+    oidc_person_claim: str | None = Field(
+        default=None,
+        description="generic only: the claim that marks a person, as claim or claim=value",
     )
     oidc_client_id_claims: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
@@ -151,7 +156,13 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "metrics_token", "metrics_token_file", "oidc_issuer", "oidc_audience", mode="before"
+        "metrics_token",
+        "metrics_token_file",
+        "oidc_issuer",
+        "oidc_audience",
+        "oidc_preset",
+        "oidc_person_claim",
+        mode="before",
     )
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
@@ -222,6 +233,24 @@ class Settings(BaseSettings):
                 check_issuer(self.oidc_issuer)
             except ValueError as error:
                 raise ValueError(f"MCPGW_OIDC_ISSUER: {error}") from None
+            if self.oidc_preset is None:
+                # No default: a wrong guess could read an app's token as a person's.
+                raise ValueError(
+                    "MCPGW_OIDC_PRESET must be set with MCPGW_OIDC_ISSUER: "
+                    "keycloak, entra, okta, auth0 or generic"
+                )
+        if self.oidc_person_claim:
+            if self.oidc_preset != "generic":
+                raise ValueError(
+                    "MCPGW_OIDC_PERSON_CLAIM is only for MCPGW_OIDC_PRESET=generic; "
+                    "the other presets have their own person test"
+                )
+            from mcpgw.oidc import person_claim_test
+
+            try:
+                person_claim_test(self.oidc_person_claim)
+            except ValueError as error:
+                raise ValueError(f"MCPGW_OIDC_PERSON_CLAIM: {error}") from None
         for name, url in (("MCPGW_PUBLIC_URL", self.public_url), ("MCPGW_UI_URL", self.ui_url)):
             parts = urlsplit(url)
             if parts.scheme not in ("http", "https") or not parts.hostname:
