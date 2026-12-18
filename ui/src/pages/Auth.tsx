@@ -17,10 +17,8 @@ function AuthShell({ title, intro, children }: { title: string; intro: ReactNode
       </div>
       <main className="glass glass-strong page-enter relative z-10 w-full max-w-[420px] p-8">
         <div className="mb-6 flex items-center gap-2.5">
-          <svg viewBox="0 0 32 32" className="size-8" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="var(--accent)" />
-            <path d="M8 9h5v14H8zM16 9h8v6h-8zM16 17h8v6h-8z" fill="var(--on-accent)" />
-          </svg>
+          {/* The repository logo, as in the sidebar and the favicon. */}
+          <img src="/favicon.svg" className="size-9 flex-none" alt="" />
           <span className="font-display text-[17px] font-extrabold tracking-[-0.03em] text-ink">mcp-gateway</span>
         </div>
         <h1 className="text-[28px]">{title}</h1>
