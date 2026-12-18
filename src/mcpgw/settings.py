@@ -61,9 +61,18 @@ class Settings(BaseSettings):
         description="Extra Host header values accepted on /mcp and the UI, comma separated",
     )
     copy_id: str | None = Field(default=None, description="Name of this copy, default hostname")
+    max_result_bytes: int = Field(
+        default=1024 * 1024,
+        ge=1024,
+        description="Largest tool result the gateway passes on, in bytes (ADR section 6)",
+    )
     reload_interval: timedelta = timedelta(seconds=10)
     health_interval: timedelta = timedelta(seconds=30)
     tools_interval: timedelta = timedelta(minutes=5)
+    drain: timedelta = Field(
+        default=timedelta(seconds=10),
+        description="On SIGTERM: how long to report not ready while still taking calls",
+    )
     ui_dir: Path | None = Field(default=None, description="Built UI files, default bundled")
     samples: list[dict] = Field(
         default_factory=list,
@@ -71,7 +80,7 @@ class Settings(BaseSettings):
     )
 
     @field_validator(
-        "max_stale", "reload_interval", "health_interval", "tools_interval", mode="before"
+        "max_stale", "reload_interval", "health_interval", "tools_interval", "drain", mode="before"
     )
     @classmethod
     def _duration(cls, value: object) -> timedelta:
@@ -95,6 +104,8 @@ class Settings(BaseSettings):
     def _check(self) -> Settings:
         if self.max_stale < timedelta(seconds=30):
             raise ValueError(f"MCPGW_MAX_STALE must be at least 30s, found {self.max_stale}")
+        if self.drain > timedelta(minutes=5):
+            raise ValueError(f"MCPGW_DRAIN must be at most 5m, found {self.drain}")
         self.public_url = self.public_url.rstrip("/")
         self.ui_url = (self.ui_url or self.public_url).rstrip("/")
         self.audience = self.audience or f"{self.public_url}/mcp"

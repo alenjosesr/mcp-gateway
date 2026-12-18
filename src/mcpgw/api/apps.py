@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -60,18 +62,46 @@ class KeyIn(BaseModel):
     name: str = Field(default="", max_length=100)
 
 
-def connect_snippets(public_url: str, key: str) -> dict[str, str]:
-    """Ready-to-copy settings for common MCP clients."""
-    url = f"{public_url}/mcp"
+#: The environment variable the project ``.mcp.json`` reads the key from.
+KEY_VARIABLE = "MCPGW_KEY"
+
+
+def connect_snippets(public_url: str, key: str, server: str | None = None) -> dict[str, str]:
+    """Ready-to-copy settings for common MCP clients.
+
+    Without ``server``: every server the app may use, at ``/mcp``. With it: one
+    server's address, ``/mcp/{server}``, named after the server in the client,
+    so Claude Code shows ``mcp__tickets__get_ticket``.
+
+    ``claude_code_project`` is a ``.mcp.json`` for a project folder. Such files
+    are usually committed, so it never holds the key: Claude Code fills in
+    ``${MCPGW_KEY}`` from the environment.
+    """
+    url = f"{public_url}/mcp/{server}" if server else f"{public_url}/mcp"
+    name = server or "gateway"
     return {
-        "claude_code": f"claude mcp add --transport http gateway {url} "
+        "claude_code": f"claude mcp add --transport http {name} {url} "
         f'--header "Authorization: Bearer {key}"',
+        "claude_code_project": json.dumps(
+            {
+                "mcpServers": {
+                    name: {
+                        "type": "http",
+                        "url": url,
+                        "headers": {"Authorization": f"Bearer ${{{KEY_VARIABLE}}}"},
+                    }
+                }
+            },
+            indent=2,
+        ),
         "cursor": (
-            '{\n  "mcpServers": {\n    "gateway": {\n      "url": "' + url + '",\n'
+            '{\n  "mcpServers": {\n    "' + name + '": {\n      "url": "' + url + '",\n'
             '      "headers": { "Authorization": "Bearer ' + key + '" }\n    }\n  }\n}'
         ),
         "vscode": (
-            '{\n  "servers": {\n    "gateway": {\n      "type": "http",\n      "url": "'
+            '{\n  "servers": {\n    "'
+            + name
+            + '": {\n      "type": "http",\n      "url": "'
             + url
             + '",\n      "headers": { "Authorization": "Bearer '
             + key
@@ -83,6 +113,11 @@ def connect_snippets(public_url: str, key: str) -> dict[str, str]:
             "    tools = await client.list_tools()\n"
         ),
     }
+
+
+def connect_by_server(public_url: str, key: str, servers: Iterable[str]) -> dict[str, dict]:
+    """The same settings for each server the app has a rule for, at its own address."""
+    return {s: connect_snippets(public_url, key, s) for s in sorted(set(servers))}
 
 
 async def _get(session, name: str) -> App:
@@ -180,6 +215,9 @@ async def add_app(
         "key_prefix": row.prefix,
         "expires_at": row.expires_at,
         "connect": connect_snippets(state.settings.public_url, key),
+        "connect_servers": connect_by_server(
+            state.settings.public_url, key, (r.server for r in body.rules)
+        ),
     }
 
 
@@ -193,6 +231,7 @@ async def app_detail(name: str, session: Session, state: State, _: Admin) -> dic
         )
     ).all()
     now = datetime.now(UTC)
+    rules = await _rules_out(session, app)
     return {
         "name": app.name,
         "title": app.title,
@@ -200,7 +239,7 @@ async def app_detail(name: str, session: Session, state: State, _: Admin) -> dic
         "state": app.state,
         "calls_per_minute": app.calls_per_minute,
         "source": app.source,
-        "rules": await _rules_out(session, app),
+        "rules": rules,
         "keys": [
             {
                 "id": str(k.id),
@@ -214,6 +253,9 @@ async def app_detail(name: str, session: Session, state: State, _: Admin) -> dic
         ],
         "connected": any(k.last_used_at for k in keys),
         "connect": connect_snippets(state.settings.public_url, "<your key>"),
+        "connect_servers": connect_by_server(
+            state.settings.public_url, "<your key>", (r["server"] for r in rules)
+        ),
     }
 
 
@@ -263,6 +305,7 @@ async def add_key(
     await record(
         session, actor=user, action="add-key", kind="app", name=name, after={"prefix": row.prefix}
     )
+    servers = [r["server"] for r in await _rules_out(session, app)]
     await session.commit()
     _no_store(response)
     return {
@@ -270,6 +313,7 @@ async def add_key(
         "key_prefix": row.prefix,
         "expires_at": row.expires_at,
         "connect": connect_snippets(state.settings.public_url, key),
+        "connect_servers": connect_by_server(state.settings.public_url, key, servers),
     }
 
 

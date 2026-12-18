@@ -10,7 +10,8 @@ must decide on every call:
 4. retry only when the request was certainly not carried out: a connection
    that was never made, or a ``401`` that a new token may fix. A timeout is
    never retried, because the server may have done the work (decision D10);
-5. our own error texts, every credential replaced with ``***``, and one log
+5. results no larger than ``MCPGW_MAX_RESULT_BYTES`` (counted while reading);
+6. our own error texts, every credential replaced with ``***``, and one log
    line per call.
 """
 
@@ -26,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import httpx2
 import mcp_types
+import pydantic_core
 from fastmcp.server.context import Context
 from fastmcp.server.dependencies import get_access_token, get_context
 from fastmcp.server.providers.proxy import ProxyTool
@@ -34,7 +36,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import TextContent
 from opentelemetry import trace
 
-from mcpgw.egress import EgressDenied, check_url
+from mcpgw.egress import EgressDenied, check_url, forget_address
 from mcpgw.gateway import errors
 from mcpgw.gateway.calllog import CallRecord
 from mcpgw.gateway.limits import LimitReached
@@ -43,15 +45,15 @@ from mcpgw.registry.snapshot import CopySnap, ServerSnap, ToolSnap
 from mcpgw.rules import rule_matches
 from mcpgw.sign_in.headers import SignedRequest, sign
 from mcpgw.sign_in.renewal import SignInFailed
-from mcpgw.upstream import StatusLog, proxy_client
+from mcpgw.upstream import SizeLimit, StatusLog, proxy_client
 
 if TYPE_CHECKING:
     from mcpgw.gateway.server import GatewayState
 
-#: The copy and headers for the call in progress; read by ``_get_client``.
-_UPSTREAM: contextvars.ContextVar[tuple[CopySnap, ServerSnap, dict[str, str], StatusLog]] = (
-    contextvars.ContextVar("mcpgw_upstream")
-)
+#: The copy, headers and watchers of the call in progress; read by ``_get_client``.
+_UPSTREAM: contextvars.ContextVar[
+    tuple[CopySnap, ServerSnap, dict[str, str], StatusLog, SizeLimit]
+] = contextvars.ContextVar("mcpgw_upstream")
 #: Request ``_meta`` keys we pass on: progress and tracing only (ADR section 6). The
 #: connection keys stay, because FastMCP reads and then drops them itself.
 _META_ALLOWED = {
@@ -138,17 +140,20 @@ class GatewayTool(ProxyTool):
     """A tool served from an approved, stored definition and called through FastMCP's proxy."""
 
     _state: Any = None
+    _exposed: str = ""  # the snapshot's name; ``name`` drops the server on /mcp/{server}
 
     @classmethod
-    def build(cls, state: GatewayState, tool: ToolSnap, auth) -> GatewayTool:
-        """Make the FastMCP tool for one entry of the snapshot."""
+    def build(
+        cls, state: GatewayState, tool: ToolSnap, auth, name: str | None = None
+    ) -> GatewayTool:
+        """Make the FastMCP tool for one entry of the snapshot, as ``name`` if given."""
         from mcp.types import ToolAnnotations
 
         definition = tool.definition or {}
         annotations = definition.get("annotations")
         made = cls(
             client_factory=lambda: None,
-            name=tool.exposed_name,
+            name=name or tool.exposed_name,
             title=definition.get("title"),
             description=definition.get("description"),
             parameters=definition.get("inputSchema") or {"type": "object", "properties": {}},
@@ -158,10 +163,32 @@ class GatewayTool(ProxyTool):
         )
         made._backend_name = tool.original_name
         made._state = state
+        made._exposed = tool.exposed_name
         return made
 
+    @property
+    def exposed(self) -> str:
+        """The name the snapshot, the rules and the call log know this tool by."""
+        return self._exposed or self.name
+
+    def to_mcp_tool(self, **overrides: Any) -> mcp_types.Tool:
+        """The tool as apps list it, without FastMCP's own markers.
+
+        FastMCP adds ``_meta.fastmcp.tags`` and, for a result that isn't an
+        object, ``x-fastmcp-wrap-result`` to the output schema. Neither means
+        anything to other clients. The schema still says the result comes as
+        ``{"result": ...}``, which is what every call returns, and FastMCP
+        clients still unwrap it from the result's own ``_meta``.
+        """
+        listed = super().to_mcp_tool(**overrides)
+        meta = {k: v for k, v in (listed.meta or {}).items() if k != "fastmcp"}
+        schema = listed.output_schema
+        if schema is not None and "x-fastmcp-wrap-result" in schema:
+            schema = {k: v for k, v in schema.items() if k != "x-fastmcp-wrap-result"}
+        return listed.model_copy(update={"meta": meta or None, "output_schema": schema})
+
     async def _get_client(self):
-        copy, server, headers, status = _UPSTREAM.get()
+        copy, server, headers, status, size_limit = _UPSTREAM.get()
         return proxy_client(
             copy.url,
             headers,
@@ -170,6 +197,7 @@ class GatewayTool(ProxyTool):
             ca_pem=server.sign_in.settings.ca_pem if server.sign_in else None,
             timeout_s=server.timeout_s,
             status=status,
+            size_limit=size_limit,
         )
 
     async def run(self, arguments: dict[str, Any], context: Context | None = None) -> ToolResult:
@@ -180,7 +208,7 @@ class GatewayTool(ProxyTool):
         app_id = uuid.UUID(token.claims["app_id"]) if token else None
         snapshot = state.holder.current
         app = snapshot.apps.get(app_id) if snapshot and app_id else None
-        tool = snapshot.tools.get(self.name) if snapshot else None
+        tool = snapshot.tools.get(self.exposed) if snapshot else None
         server_name = tool.server if tool else None
         record = CallRecord(
             datetime.now(UTC),
@@ -214,6 +242,10 @@ class GatewayTool(ProxyTool):
             result, redactor = await self._call(state, server, tool, arguments, context)
             if isinstance(result, InputRequiredToolResult):
                 return self._screen_asks(result, server, redactor)
+            if result_size(result) > state.settings.max_result_bytes:
+                # The byte count while reading covers the HTTP answer; this covers
+                # the result itself, whatever way it arrived.
+                raise errors.too_large(server.name, state.settings.max_result_bytes)
             if result.is_error:
                 record.result = "tool_error"
                 if server.hide_errors:
@@ -300,7 +332,8 @@ class GatewayTool(ProxyTool):
             except EgressDenied as denied:
                 raise errors.blocked(server.name, str(denied)) from None
             status = StatusLog()
-            _UPSTREAM.set((copy, server, signed.headers, status))
+            size_limit = SizeLimit(state.settings.max_result_bytes)
+            _UPSTREAM.set((copy, server, signed.headers, status, size_limit))
             try:
                 async with state.limits.slot(copy.id, server.max_in_flight):
                     with anyio.fail_after(server.timeout_s):
@@ -308,6 +341,7 @@ class GatewayTool(ProxyTool):
                 state.limits.succeeded(copy.id)
                 if signed.token is not None:
                     state.keeper.worked(server.sign_in.id, signed.token)
+                self._check_answer(server, size_limit)
                 return result, redactor
             except LimitReached as limit:
                 raise errors.limited(limit.retry_after) from None
@@ -318,11 +352,8 @@ class GatewayTool(ProxyTool):
                 raise
             except Exception as error:
                 kind = classify(error, status)
-                if kind == "never_connected" and not retried_connect:
-                    retried_connect = True
-                    state.limits.connection_failed(copy.id)
-                    position += 1
-                    continue
+                if kind == "never_connected":
+                    forget_address(copy.url)  # the server may have moved: ask DNS again
                 if kind == "unauthorized" and not retried_401 and signed.token is not None:
                     retried_401 = True
                     try:
@@ -337,6 +368,15 @@ class GatewayTool(ProxyTool):
                     raise errors.sign_in_failed(
                         server.name, f"the server refused the sign-in ({status.refused() or 401})"
                     ) from None
+                # A refused sign-in is handled first: the server did no work, and
+                # its refusal page may well be compressed. A refused answer is
+                # never retried: the server did the work, only its answer was refused.
+                self._check_answer(server, size_limit)
+                if kind == "never_connected" and not retried_connect:
+                    retried_connect = True
+                    state.limits.connection_failed(copy.id)
+                    position += 1
+                    continue
                 if kind == "never_connected":
                     raise errors.server_down(server.name, redactor.text(str(error))) from None
                 raise errors.Refused(
@@ -348,6 +388,14 @@ class GatewayTool(ProxyTool):
                     # repeat the arguments (invariant 7).
                     _error_kind(error, status),
                 ) from None
+
+    @staticmethod
+    def _check_answer(server: ServerSnap, size_limit: SizeLimit) -> None:
+        """Raise if the server's answer was cut off: compressed, or over the size limit."""
+        if size_limit.bad_encoding:
+            raise errors.bad_encoding(server.name, size_limit.bad_encoding)
+        if size_limit.exceeded:
+            raise errors.too_large(server.name, size_limit.max_bytes)
 
     @staticmethod
     def _redact(result: ToolResult, redactor: Redactor) -> ToolResult:
@@ -363,6 +411,15 @@ class GatewayTool(ProxyTool):
         if result.meta:
             result.meta = redactor.deep(result.meta)
         return result
+
+
+def result_size(result: ToolResult) -> int:
+    """About how many bytes a result takes as JSON: content, structured content and ``_meta``."""
+    size = sum(len(item.model_dump_json(by_alias=True)) for item in result.content)
+    for part in (result.structured_content, result.meta):
+        if part is not None:
+            size += len(pydantic_core.to_json(part))
+    return size
 
 
 def redactor_values(redactor: Redactor) -> list[str]:

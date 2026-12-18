@@ -64,7 +64,7 @@ export function OverviewPage() {
 
       <section aria-label="Numbers" className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Stat label="Calls" value={stats.data?.calls} />
-        <Stat label="Errors" value={stats.data?.error_rate} format={percent} tone={stats.data && stats.data.error_rate > 0.05 ? "bad" : undefined} sub={stats.data ? `${stats.data.errors.toLocaleString()} calls failed` : undefined} />
+        <Stat label="Errors" value={stats.data?.error_rate} format={percent} tone={stats.data && stats.data.error_rate > 0.05 ? "bad" : undefined} sub={stats.data ? `${stats.data.errors.toLocaleString()} ${stats.data.errors === 1 ? "call" : "calls"} failed` : undefined} />
         <Stat
           label="Slowest 5%"
           value={stats.data?.p95_ms ?? undefined}

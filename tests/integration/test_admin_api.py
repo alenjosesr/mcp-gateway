@@ -112,6 +112,23 @@ async def test_tools_waiting_for_review_show_the_pending_definition(stack, sampl
     approved = next(t for t in stack.api("GET", "/api/tools").json() if t["server"] == "docs")
     assert approved["definition_pending"] is False
     assert approved["description"]
+
+    # A rejected definition is not waiting for anyone: it isn't shown as pending.
+    pending = stack.api("GET", "/api/approvals").json()
+    search = next(p for p in pending if p["server"] == "docs-waiting" and p["tool"] != "get_page")
+    assert stack.api("POST", f"/api/approvals/{search['id']}/reject").status_code == 200
+
+    async def rejected():
+        rows = {
+            t["tool"]: t
+            for t in stack.api("GET", "/api/tools").json()
+            if t["server"] == "docs-waiting"
+        }
+        row = rows[search["tool"]]
+        return row if not row["definition_pending"] else None
+
+    row = await eventually(rejected)
+    assert row["description"] == "" and row["may_change_data"] is None, row
     stack.api("DELETE", "/api/servers/docs-waiting")
 
 

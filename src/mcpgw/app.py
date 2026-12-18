@@ -7,8 +7,10 @@ adds the endpoints that platforms probe:
 
 * ``/healthz`` (alive) never depends on Postgres, so a database outage doesn't
   restart every copy;
-* ``/readyz`` (ready) is false until the first snapshot loaded, and during
-  shutdown, so traffic moves away before calls are cut off. A snapshot that is
+* ``/readyz`` (ready) is false until the first snapshot loaded, and from the
+  moment a stop is asked for (SIGTERM), so traffic moves away before calls are
+  cut off. ``mcpgw serve`` keeps taking calls for ``MCPGW_DRAIN`` after that
+  (see ``cli._draining_server``). A snapshot that is
   too old (Postgres away for longer than ``MCPGW_MAX_STALE``) keeps the copy
   ready: apps must get the gateway's clear "not available" message, not a
   platform error because the load balancer removed every copy (ADR section 20).
@@ -17,7 +19,6 @@ adds the endpoints that platforms probe:
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import socket
@@ -35,9 +36,15 @@ from mcpgw.api.deps import ControlState
 from mcpgw.crypto import Vault
 from mcpgw.db.engine import Database
 from mcpgw.db.migrate import check_key, migrate
+from mcpgw.gateway.address import SCOPE_KEY, server_in_path
 from mcpgw.gateway.calllog import CallLogWriter
 from mcpgw.gateway.limits import Limits
-from mcpgw.gateway.server import GatewayState, build_mcp, snapshot_listener
+from mcpgw.gateway.server import (
+    GatewayState,
+    build_mcp,
+    listen_stream_closer,
+    snapshot_listener,
+)
 from mcpgw.health import HealthChecker
 from mcpgw.identity import admin, new_admin_link
 from mcpgw.logs import setup_logging
@@ -47,7 +54,6 @@ from mcpgw.settings import Settings
 from mcpgw.sign_in.renewal import TokenKeeper
 
 log = logging.getLogger("mcpgw")
-DRAIN_S = 10
 UI_DIR = Path(__file__).parent / "ui_dist"
 #: The admin API takes small JSON. The largest real body is a sign-in with a
 #: company certificate bundle, a few hundred KB at most.
@@ -131,6 +137,9 @@ async def _read_body(receive, limit: int) -> bytes | None:
 class Entry:
     """Outermost ASGI layer: checks the ``Host`` header and maps ``/mcp`` to the MCP app.
 
+    ``/mcp/{server}`` goes to the same MCP app with the server's name in the
+    scope, so the app sees only that server's tools (gateway/address.py).
+
     A strict ``Host`` check stops DNS-rebinding pages from reaching a gateway on
     a laptop (ADR section 21). Platform probes (``/healthz``, ``/readyz``) arrive
     with a pod IP as host, so they are exempt. Bodies sent to ``/api`` are
@@ -154,6 +163,9 @@ class Entry:
                     return
             if path == "/mcp":
                 scope = {**scope, "path": "/mcp/", "raw_path": b"/mcp/"}
+            elif server := server_in_path(path):
+                # One server's address: the same MCP app, narrowed (gateway/address.py).
+                scope = {**scope, "path": "/mcp/", "raw_path": b"/mcp/", SCOPE_KEY: server}
             if path.startswith("/api/"):
                 receive = await self._limited(scope, receive, send)
                 if receive is None:
@@ -191,13 +203,15 @@ def create_app(settings: Settings) -> FastAPI:
     copy_id = settings.copy_id or socket.gethostname()
     holder = SnapshotHolder(settings, db, vault)
     keeper = TokenKeeper(db, vault, resource=settings.audience, local_setup=settings.local_setup)
-    ready = {"ok": False}
+    ready = {"ok": False, "stopping": False}
 
     gateway_state = mcp_app = None
+    close_listen_streams = lambda: None  # noqa: E731
     if settings.runs_gateway:
         gateway_state = GatewayState(settings, holder, keeper, Limits(), CallLogWriter(db), copy_id)
         mcp, provider = build_mcp(gateway_state)
         holder.on_change(snapshot_listener(gateway_state, mcp, provider))
+        close_listen_streams = listen_stream_closer(mcp)
         mcp_app = mcp.http_app(
             path="/",
             stateless_http=True,
@@ -236,7 +250,7 @@ def create_app(settings: Settings) -> FastAPI:
             if settings.runs_control:
                 checker.start()
             housekeeper.start()
-            ready["ok"] = True
+            ready["ok"] = not ready["stopping"]
             log.info(
                 "Started", extra={"role": settings.role, "version": __version__, "copy": copy_id}
             )
@@ -271,6 +285,17 @@ def create_app(settings: Settings) -> FastAPI:
         openapi_url="/api/openapi.json" if settings.runs_control and local else None,
     )
     app.state.host_names = settings.host_names()
+
+    def begin_drain() -> None:
+        """Report not ready from now on; the server keeps taking calls for a while.
+
+        Called from a signal handler, so it only sets flags.
+        """
+        ready["stopping"] = True
+        ready["ok"] = False
+
+    app.state.begin_drain = begin_drain
+    app.state.close_listen_streams = close_listen_streams
     app.add_middleware(Entry, hosts=settings.host_names())
 
     @app.get("/healthz", include_in_schema=False)
@@ -303,12 +328,10 @@ def create_app(settings: Settings) -> FastAPI:
 
 
 def app_from_env() -> FastAPI:
-    """Entry point for ``uvicorn --factory mcpgw.app:app_from_env``."""
+    """Entry point for ``uvicorn --factory mcpgw.app:app_from_env``.
+
+    Plain uvicorn doesn't drain on SIGTERM; ``mcpgw serve`` does.
+    """
     from mcpgw.settings import get_settings
 
     return create_app(get_settings())
-
-
-async def drain() -> None:
-    """Keep accepting calls while the platform moves traffic away (used on SIGTERM)."""
-    await asyncio.sleep(DRAIN_S)
