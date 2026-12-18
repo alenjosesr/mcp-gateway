@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { get } from "../api/client";
 import type { NeedsYou, Overview, Stats } from "../api/types";
-import { Bars, WindowPicker, type Window } from "../components/Charts";
+import { Bars, CallsLegend, WindowPicker, type Window } from "../components/Charts";
 
 const CallsChart = lazy(() => import("../components/CallsChart"));
 import { CountUp, ErrorBox, PageHeader, SectionTitle } from "../components/ui/feedback";
@@ -76,7 +76,7 @@ export function OverviewPage() {
 
       <div className="mb-6 grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-4">
         <Panel className="p-5">
-          <SectionTitle>Calls</SectionTitle>
+          <SectionTitle aside={<CallsLegend />}>Calls</SectionTitle>
           <ErrorBox error={stats.error} what="Loading the numbers" />
           {stats.data ? (
             <Suspense fallback={<Skeleton className="h-[200px]" />}>

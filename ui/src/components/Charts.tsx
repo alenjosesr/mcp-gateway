@@ -49,3 +49,17 @@ export function Bars({ items, label, blank = "none" }: { items: { name: string; 
     </ul>
   );
 }
+
+/** The key for the calls chart: which line is which. */
+export function CallsLegend() {
+  return (
+    <ul className="flex items-center gap-4 text-[12.5px] text-muted" aria-label="Chart key">
+      <li className="flex items-center gap-1.5">
+        <span className="h-[3px] w-4 rounded-full bg-accent" aria-hidden="true" /> Calls
+      </li>
+      <li className="flex items-center gap-1.5">
+        <span className="h-[3px] w-4 rounded-full bg-bad" aria-hidden="true" /> Errors
+      </li>
+    </ul>
+  );
+}
