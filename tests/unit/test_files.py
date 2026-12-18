@@ -664,3 +664,23 @@ async def test_an_apply_waits_for_another_only_so_long_and_a_dry_run_never_waits
     applier = Applier(session, None, key, local_setup=False)
     await applier.run({"source": "team-a"}, prune=False, dry_run=True)
     assert session.scalar.await_count == 0
+
+
+@pytest.mark.parametrize(
+    ("changed", "local_setup", "after"),
+    [
+        (["secrets", "used_by", "addresses"], False, "accept"),  # a rotated secret: same sign-in
+        (["settings.client_id"], False, "review"),
+        (["secret_refs"], False, "review"),
+        (["type"], False, "review"),
+        (["settings.client_id"], True, "accept"),
+    ],
+)
+def test_only_a_redefined_sign_in_ends_accept(changed, local_setup, after):
+    server = SimpleNamespace(name="tickets", sign_in_id=1, on_change="accept", updated_at=None)
+    other = SimpleNamespace(name="docs", sign_in_id=2, on_change="accept", updated_at=None)
+    applier = Applier(None, None, SimpleNamespace(source="team-a"), local_setup=local_setup)
+    applier.source, applier.servers = "team-a", {"tickets": server, "docs": other}
+    applier._change("sign_in", "tickets-token").fields.update({f: {} for f in changed})
+    applier._end_accept_if_redefined(SimpleNamespace(name="tickets-token", id=1))
+    assert (server.on_change, other.on_change) == (after, "accept")

@@ -9,6 +9,7 @@ this module build on each other in file order, like the pipeline would.
 
 from __future__ import annotations
 
+import copy
 import os
 import subprocess
 import sys
@@ -389,41 +390,41 @@ async def test_files_cannot_approve_their_own_tools_with_on_change_accept(
 
 
 async def test_an_admins_accept_ends_when_the_server_moves(
-    gstack, key, samples, tmp_path_factory, pg
+    gstack, key, samples, tmp_path_factory, pg, secrets_dir
 ):
     # Accept was chosen for one address and sign-in. A team that points the server
     # somewhere else must not keep it, or the new address's tools are approved unseen.
     folder = tmp_path_factory.mktemp("gitops")
-    on_change = "SELECT on_change FROM server WHERE name = 'tickets'"
+    on_change = "SELECT name, on_change FROM server WHERE name IN ('tickets', 'docs') ORDER BY 1"
     last_why = (
         "SELECT after->>'why' FROM change_log WHERE kind = 'server' AND name = '{}' "
         "ORDER BY id DESC LIMIT 1"
     )
     proposer = admin_key(gstack, permissions=["propose"])
     tickets = f"http://127.0.0.1:{samples.tickets_port}/mcp"
-    for moved, change in (
-        ("address", {"url": tickets + "?v=2"}),
-        ("sign-in", {"sign_in": "docs-key"}),
-    ):
+    redefined = _as_applied(samples)  # same sign-in name, other settings
+    redefined["sign-ins.yaml"]["sign_ins"][0]["settings"]["client_id"] = "support-platform-v2"
+    cases = (
+        ("address", _as_applied(samples, tickets={"url": tickets + "?v=2"})),
+        ("sign-in", _as_applied(samples, tickets={"sign_in": "docs-key"})),
+        ("sign-in tickets-token", redefined),
+    )
+    for i, (moved, content) in enumerate(cases):
         r = gstack.api("PATCH", "/api/servers/tickets", json={"on_change": "accept"})
         assert r.status_code == 200, r.text
-        keep = _as_applied(samples, tickets={**change, "on_change": "accept"})
-        run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, keep)))
-        assert run.returncode == 1 and "on_change: accept needs an admin" in run.stderr, moved
-        run = mcpgw(
-            gstack,
-            key,
-            "apply",
-            "-f",
-            str(write_folder(folder, _as_applied(samples, tickets=change))),
-        )
+        if moved != "sign-in tickets-token":  # files can't keep accept while moving it
+            keep = copy.deepcopy(content)
+            keep["servers.yaml"]["servers"][0]["on_change"] = "accept"
+            run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, keep)))
+            assert run.returncode == 1 and "on_change: accept needs an admin" in run.stderr
+        run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, content)))
         why = f"auto-accept switched off: {moved} changed by {SOURCE}"
         assert run.returncode == 0, run.stdout + run.stderr
         assert "on_change: accept -> review" in run.stdout and f"why: {why}" in run.stdout
-        assert db(gstack, pg, on_change) == "review", moved
+        assert db(gstack, pg, on_change).split() == ["docs|review", "tickets|review"], moved
         assert db(gstack, pg, last_why.format("tickets")) == why
         # A new tool from the new address waits for review.
-        tool = {"name": f"drop_{moved.replace('-', '_')}", "inputSchema": {}}
+        tool = {"name": f"drop_{i}", "inputSchema": {}}
         r = httpx2.post(
             gstack.url() + "/api/propose",
             json={"server": "tickets", "url": tickets, "tools": [tool]},
@@ -436,6 +437,25 @@ async def test_an_admins_accept_ends_when_the_server_moves(
         assert gstack.api("POST", f"/api/approvals/{item['id']}/reject").status_code == 200
         run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, _as_applied(samples))))
         assert run.returncode == 0, run.stdout + run.stderr
+
+    # A new secret value behind the same reference is a rotation, not a move.
+    assert gstack.api("PATCH", "/api/servers/docs", json={"on_change": "accept"}).status_code == 200
+    refreshes = "SELECT count(*) FROM change_log WHERE action = 'refresh-secret'"
+    before = int(db(gstack, pg, refreshes))
+    path = secrets_dir / SOURCE / "docs-key"
+    path.write_text("a-rotated-key\n")
+    try:
+
+        async def rotated(n=1):
+            return int(db(gstack, pg, refreshes)) >= before + n
+
+        await eventually(rotated, timeout=15)
+        assert db(gstack, pg, on_change).split() == ["docs|accept", "tickets|review"]
+    finally:
+        path.write_text(SAMPLE_DOCS_KEY + "\n")
+    await eventually(lambda: rotated(2), timeout=15)
+    assert db(gstack, pg, on_change).split() == ["docs|accept", "tickets|review"]
+    assert gstack.api("PATCH", "/api/servers/docs", json={"on_change": "review"}).status_code == 200
 
     # The same in the UI: a new address ends accept, unless the admin chooses it again.
     body = {"name": "ui-accept", "url": tickets, "allow_http": True, "on_change": "accept"}
@@ -450,7 +470,26 @@ async def test_an_admins_accept_ends_when_the_server_moves(
     again = {"url": tickets + "?v=3", "on_change": "accept"}
     assert gstack.api("PATCH", "/api/servers/ui-accept", json=again).status_code == 200
     assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "accept"
+    # A sign-in edited in the UI is another sign-in too, for every accept server using it.
+    key_body = {"name": "ui-key", "type": "fixed", "settings": {"header": "X-Api-Key"}}
+    r = gstack.api("POST", "/api/sign-ins", json={**key_body, "secrets": {"value": "k1"}})
+    assert r.status_code == 201, r.text
+    use = {"sign_in": "ui-key", "secrets": {"value": "k1"}, "on_change": "accept"}
+    r = gstack.api("PATCH", "/api/servers/ui-accept", json=use)
+    assert r.status_code == 200, r.text
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "accept"
+    r = gstack.api("PATCH", "/api/sign-ins/ui-key", json={"secrets": {"value": "k2"}})
+    assert r.status_code == 200, r.text  # a new secret is a rotation
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "accept"
+    r = gstack.api("PATCH", "/api/sign-ins/ui-key", json={"settings": {"header": "X-Other"}})
+    assert r.status_code == 200, r.text
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "review"
+    assert (
+        db(gstack, pg, last_why.format("ui-accept"))
+        == "auto-accept switched off: sign-in ui-key changed by admin"
+    )
     assert gstack.api("DELETE", "/api/servers/ui-accept").status_code == 200
+    assert gstack.api("DELETE", "/api/sign-ins/ui-key").status_code == 200
 
 
 async def test_an_admin_can_switch_a_file_entry_off_but_not_edit_it_and_apply_keeps_it_off(

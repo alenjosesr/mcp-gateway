@@ -166,6 +166,7 @@ async def change_sign_in(
     if row.source != "ui":
         raise HTTPException(409, f"This sign-in comes from the file source {row.source}.")
     settings = body.settings if body.settings is not None else row.settings
+    stored = dict(row.settings)
     try:
         await _test_new_secret(state, row.type, settings, body.secrets)
         await store.save(
@@ -188,6 +189,25 @@ async def change_sign_in(
         name=name,
         after={"settings": body.settings is not None, "secrets": body.secrets is not None},
     )
+    if row.settings != stored and not state.settings.local_setup:
+        # New settings make it another sign-in (a new secret is a rotation): accept ends.
+        accepting = await session.scalars(
+            select(Server).where(Server.sign_in_id == row.id, Server.on_change == "accept")
+        )
+        for server in accepting.all():
+            server.on_change = "review"
+            await record(
+                session,
+                actor=user.name,
+                action="update",
+                kind="server",
+                name=server.name,
+                before={"on_change": "accept"},
+                after={
+                    "on_change": "review",
+                    "why": f"auto-accept switched off: sign-in {name} changed by {user.name}",
+                },
+            )
     await session.commit()
     return {"ok": True}
 

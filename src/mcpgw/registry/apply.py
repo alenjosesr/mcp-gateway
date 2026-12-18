@@ -492,8 +492,31 @@ class Applier:
                 continue
             if row is None:
                 self._change("sign_in", s.name, "create").fields["type"] = {"after": s.type}
+            else:
+                self._end_accept_if_redefined(saved)
             saved.source, saved.secret_refs = self.source, refs or None
             self.sign_ins[s.name] = saved
+
+    def _end_accept_if_redefined(self, sign_in: SignIn) -> None:
+        """A new type, settings or secret references make it another sign-in: accept ends.
+
+        A new secret value behind the same reference is a rotation, not a move.
+        """
+        fields = self.changes[("sign_in", sign_in.name)].fields
+        redefined = [f for f in fields if f in ("type", "secret_refs") or f.startswith("settings.")]
+        if not redefined or self.local_setup:
+            return
+        for server in self.servers.values():
+            if server.sign_in_id == sign_in.id and server.on_change == "accept":
+                self._set(server, "server", server.name, "on_change", "review")
+                self._change("server", server.name).fields.setdefault(
+                    "why",
+                    {
+                        "after": f"auto-accept switched off: sign-in {sign_in.name} changed by "
+                        f"{self.source}"
+                    },
+                )
+                server.updated_at = datetime.now(UTC)
 
     async def _sign_in_differs(self, row: SignIn, s, settings, resolved: dict) -> bool:
         """Note what differs between the stored sign-in and the file; True if anything does."""
