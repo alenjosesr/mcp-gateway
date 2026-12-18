@@ -152,6 +152,7 @@ checks without starting.
 | Variable | Default | What |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN` |
+| `MCPGW_DATABASE_URL_FILE` | | A file holding that address instead, such as a mounted Secret, so the password isn't in the environment. Set one of the two |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required | One Fernet key per line, newest first. `mcpgw keygen` makes one |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use. Must be HTTPS unless it is `localhost` |
 | `MCPGW_ROLE` | `all` | `gateway`, `control` or `all` |
@@ -162,7 +163,7 @@ checks without starting.
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB) | Largest tool result passed on, at least 1024. Larger results, and compressed ones, are refused with a clear message |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls. Then running calls get 35 s, so allow drain + 35 s and a margin to stop (compose sets `stop_grace_period: 50s`) |
 | `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`) |
-| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy to the proxy's own addresses (never `*` when other pods can reach the gateway: they could claim any address), or wrong passwords from anyone slow down everyone behind it |
 
 To change the encryption key: add the new key at the top of the file and
 restart the copies (they decrypt with either key, and encrypt with the first).

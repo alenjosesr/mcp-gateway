@@ -773,6 +773,7 @@ There are two kinds, kept apart on purpose.
 | Variable | Default | Meaning |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | Postgres address |
+| `MCPGW_DATABASE_URL_FILE` | | File with the Postgres address instead (a mounted Secret) |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required. The local setup creates it | One or more keys. The first one encrypts |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use |
 | `MCPGW_UI_URL` | same as the public URL | The address people use |
