@@ -6,6 +6,7 @@ import { ApiError, del, enc, get, patch, post } from "../api/client";
 import type { ChangeRow, ServerDetail, SignInRow, SignInTypes, TestOut } from "../api/types";
 import { SecretInput } from "../components/SignInForm";
 import { Table, Td, Th } from "../components/Table";
+import { Traffic } from "../components/Traffic";
 import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
 import { ChangesData, Empty, ErrorBox, Notice, OneLine, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
@@ -211,6 +212,10 @@ export function ServerDetailPage() {
                 </ButtonLink>
               )}
             </Accordion>
+          </Panel>
+
+          <Panel className="p-5">
+            <Traffic filter={{ server: s.name }} />
           </Panel>
 
           <Panel className="p-5">
