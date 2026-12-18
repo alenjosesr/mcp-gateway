@@ -317,3 +317,71 @@ export interface SettingsPage {
   };
   left_out: [string, string, string][];
 }
+
+/** Notification channels (src/mcpgw/api/notifications.py). The address is never returned. */
+export type NotifyEvent = "review_needed" | "alert";
+export type ChannelKind = "webhook" | "slack";
+
+export interface Delivery {
+  id: number;
+  event: "review_needed" | "alert" | "resolved";
+  title: string;
+  state: "pending" | "sent" | "failed" | "dropped";
+  attempts: number;
+  created_at: ISODate;
+  sent_at: ISODate | null;
+  next_attempt_at: ISODate | null;
+  error: string | null;
+}
+
+export interface NotifyChannel {
+  name: string;
+  kind: ChannelKind;
+  host: string;
+  /** Webhook messages carry X-MCPGW-Signature. The secret itself is never returned. */
+  signed: boolean;
+  events: NotifyEvent[];
+  enabled: boolean;
+  created_at: ISODate;
+  updated_at: ISODate;
+  last: { at: ISODate; ok: boolean; error: string | null } | null;
+  last_ok_at: ISODate | null;
+  waiting: number;
+  sent_24h: number;
+  failed_24h: number;
+  recent: Delivery[];
+}
+
+export interface NotificationsPage {
+  events: { id: NotifyEvent; label: string }[];
+  channels: NotifyChannel[];
+}
+
+export interface ChannelIn {
+  name: string;
+  kind: ChannelKind;
+  url: string;
+  events: NotifyEvent[];
+  enabled?: boolean;
+  host_kind: "internal" | "public";
+  allow_http: boolean;
+  /** Webhook only: sign each message (default true). */
+  signed?: boolean;
+  /** Webhook only: your own signing secret instead of one the gateway makes. */
+  secret?: string;
+}
+
+/** The answer to adding a channel or making a new secret: a secret the gateway made is in it, once. */
+export interface ChannelSecret {
+  name: string;
+  signed: boolean;
+  secret: string | null;
+}
+
+export interface ChannelPatch {
+  events?: NotifyEvent[];
+  enabled?: boolean;
+  url?: string;
+  host_kind?: "internal" | "public";
+  allow_http?: boolean;
+}

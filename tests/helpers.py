@@ -348,8 +348,12 @@ class Stack:
             **self.extra_env,
         }
 
-    def start(self, copies: int = 2) -> Stack:
-        """Create a fresh database and start the gateway copies."""
+    def start(self, copies: int = 2, roles: list[str] | None = None) -> Stack:
+        """Create a fresh database and start the gateway copies.
+
+        ``roles`` overrides the default (``all``, then ``gateway``); the first
+        copy must run control, because the admin client logs in there.
+        """
         from mcpgw.crypto import Vault
 
         self.db_url = self.db_url or self.pg.new_database()
@@ -359,7 +363,7 @@ class Stack:
             self.keys_file.write_text(Vault.new_key() + "\n")
         self.ports = [free_port() for _ in range(copies)]
         for i, port in enumerate(self.ports):
-            role = "all" if i == 0 else "gateway"
+            role = roles[i] if roles else ("all" if i == 0 else "gateway")
             proc = Proc(
                 f"gw{i + 1}",
                 [sys.executable, "-m", "mcpgw.cli", "serve"],
@@ -382,10 +386,16 @@ class Stack:
         wait_http(f"http://127.0.0.1:{self.ports[index]}/readyz", timeout=40)
 
     def _login(self) -> None:
-        link = re.findall(r"setup#token=([A-Za-z0-9_\-]+)", self.copies[0].output())
+        # Every control copy prints a link at first start, and each new one cancels
+        # the one before, so try the newest link of every copy.
+        links = [
+            found[-1]
+            for copy in reversed(self.copies)
+            if (found := re.findall(r"setup#token=([A-Za-z0-9_\-]+)", copy.output()))
+        ]
         self.admin = httpx2.Client(base_url=self.url(0), headers={"x-mcpgw-csrf": "1"}, timeout=30)
-        if link:
-            r = self.admin.post("/api/auth/setup", json={"token": link[-1], "password": PASSWORD})
+        for link in links:
+            r = self.admin.post("/api/auth/setup", json={"token": link, "password": PASSWORD})
             if r.status_code == 200:
                 return
         r = self.admin.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
