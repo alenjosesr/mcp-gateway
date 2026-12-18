@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Literal
@@ -61,18 +62,38 @@ class KeyIn(BaseModel):
     name: str = ""
 
 
+#: The environment variable the project ``.mcp.json`` reads the key from.
+KEY_VARIABLE = "MCPGW_KEY"
+
+
 def connect_snippets(public_url: str, key: str, server: str | None = None) -> dict[str, str]:
     """Ready-to-copy settings for common MCP clients.
 
     Without ``server``: every server the app may use, at ``/mcp``. With it: one
     server's address, ``/mcp/{server}``, named after the server in the client,
     so Claude Code shows ``mcp__tickets__get_ticket``.
+
+    ``claude_code_project`` is a ``.mcp.json`` for a project folder. Such files
+    are usually committed, so it never holds the key: Claude Code fills in
+    ``${MCPGW_KEY}`` from the environment.
     """
     url = f"{public_url}/mcp/{server}" if server else f"{public_url}/mcp"
     name = server or "gateway"
     return {
         "claude_code": f"claude mcp add --transport http {name} {url} "
         f'--header "Authorization: Bearer {key}"',
+        "claude_code_project": json.dumps(
+            {
+                "mcpServers": {
+                    name: {
+                        "type": "http",
+                        "url": url,
+                        "headers": {"Authorization": f"Bearer ${{{KEY_VARIABLE}}}"},
+                    }
+                }
+            },
+            indent=2,
+        ),
         "cursor": (
             '{\n  "mcpServers": {\n    "' + name + '": {\n      "url": "' + url + '",\n'
             '      "headers": { "Authorization": "Bearer ' + key + '" }\n    }\n  }\n}'

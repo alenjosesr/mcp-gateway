@@ -242,7 +242,7 @@ export function AppDetailPage() {
               <CopyButton text={newKey.key} label="Copy key" />
             </div>
             <div className="mt-4">
-              <ConnectTabs connect={newKey.connect} servers={newKey.connect_servers} />
+              <ConnectTabs connect={newKey.connect} servers={newKey.connect_servers} appKey={newKey.key} />
             </div>
           </>
         )}

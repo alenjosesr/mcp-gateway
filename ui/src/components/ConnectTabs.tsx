@@ -6,13 +6,23 @@
  */
 import { useState } from "react";
 import type { ConnectSnippets } from "../api/types";
+import { ClaudeCodeConnect } from "./ClaudeCodeConnect";
 import { CodeBlock } from "./ui/feedback";
 import { Tabs } from "./ui/overlay";
 import { Field, Select } from "./ui/primitives";
 
 const ALL = "";
 
-export function ConnectTabs({ connect, servers }: { connect: ConnectSnippets; servers: Record<string, ConnectSnippets> }) {
+export function ConnectTabs({
+  connect,
+  servers,
+  appKey,
+}: {
+  connect: ConnectSnippets;
+  servers: Record<string, ConnectSnippets>;
+  /** Shown in the shell line next to the project .mcp.json, right after a key is made. */
+  appKey?: string;
+}) {
   const [server, setServer] = useState(ALL);
   const names = Object.keys(servers);
   const c = (server && servers[server]) || connect;
@@ -42,7 +52,7 @@ export function ConnectTabs({ connect, servers }: { connect: ConnectSnippets; se
       <Tabs
         label="Client"
         tabs={[
-          { id: "claude", label: "Claude Code", content: <CodeBlock code={c.claude_code} label="Claude Code command" /> },
+          { id: "claude", label: "Claude Code", content: <ClaudeCodeConnect connect={c} appKey={appKey} /> },
           { id: "cursor", label: "Cursor", content: <><p className="mb-2 text-[13px] text-muted">In <code>~/.cursor/mcp.json</code>:</p><CodeBlock code={c.cursor} label="Cursor settings" /></> },
           { id: "vscode", label: "VS Code", content: <><p className="mb-2 text-[13px] text-muted">In <code>.vscode/mcp.json</code>:</p><CodeBlock code={c.vscode} label="VS Code settings" /></> },
           { id: "python", label: "Python", content: <><p className="mb-2 text-[13px] text-muted">With <code>pip install fastmcp</code>:</p><CodeBlock code={c.python} label="Python code" /></> },

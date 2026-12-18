@@ -35,8 +35,8 @@ export function KeyReveal({ app, created }: { app: string; created: NewKey }) {
 
       <Panel className="p-6">
         <h2 className="text-[20px]">Connect an app</h2>
-        <p className="mt-1 mb-4 text-muted">Paste one of these. The key is already in them.</p>
-        <ConnectTabs connect={created.connect} servers={created.connect_servers} />
+        <p className="mt-1 mb-4 text-muted">Paste one of these. The key is already in them, except in the project <code>.mcp.json</code>, which reads it from the <code>MCPGW_KEY</code> environment variable.</p>
+        <ConnectTabs connect={created.connect} servers={created.connect_servers} appKey={created.key} />
       </Panel>
 
       <div aria-live="polite">

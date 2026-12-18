@@ -7,6 +7,7 @@ import uuid
 from types import SimpleNamespace
 
 import httpx2
+import mcp_types
 import pytest
 from fastmcp.tools.base import ToolResult
 from mcp.shared.exceptions import MCPError
@@ -14,8 +15,10 @@ from mcp.types import TextContent
 
 from mcpgw.gateway import errors
 from mcpgw.gateway import tool as tool_module
+from mcpgw.gateway.capabilities import honest
 from mcpgw.gateway.limits import Limits
 from mcpgw.gateway.tool import GatewayTool, _error_kind, classify, result_size
+from mcpgw.registry.snapshot import ToolSnap
 from mcpgw.sign_in.headers import SignedRequest
 from mcpgw.upstream import SizeLimit, StatusLog, TooLarge
 
@@ -30,22 +33,6 @@ def test_error_kind_never_repeats_the_server_message():
     kind = _error_kind(error, StatusLog())
     assert "alice" not in kind
     assert kind == "MCPError, MCP error -32603"
-
-
-def test_listen_streams_can_be_closed():
-    """Shutdown ends ``subscriptions/listen`` streams through a private FastMCP name.
-
-    If a FastMCP upgrade moves it, this fails here rather than leaving copies
-    waiting 35 s on every rollout.
-    """
-    from fastmcp import FastMCP
-    from mcp.server.subscriptions import ListenHandler
-
-    from mcpgw.gateway.server import listen_stream_closer
-
-    closer = listen_stream_closer(FastMCP("contract"))
-    assert isinstance(getattr(closer, "__self__", None), ListenHandler)
-    closer()
 
 
 async def test_a_large_answer_is_cut_off_while_it_is_read():
@@ -139,6 +126,59 @@ def test_bad_encoding_tells_the_model_an_admin_must_look():
         "An admin must check the server."
     )
     assert refused.detail == "Content-Encoding: gzip"
+
+
+def test_listen_streams_can_be_closed():
+    """Shutdown ends ``subscriptions/listen`` streams through a private FastMCP name.
+
+    If a FastMCP upgrade moves it, this fails here rather than leaving copies
+    waiting 35 s on every rollout.
+    """
+    from fastmcp import FastMCP
+    from mcp.server.subscriptions import ListenHandler
+
+    from mcpgw.gateway.server import listen_stream_closer
+
+    closer = listen_stream_closer(FastMCP("contract"))
+    assert isinstance(getattr(closer, "__self__", None), ListenHandler)
+    closer()
+
+
+def test_listed_tool_keeps_its_schema_but_drops_fastmcp_markers():
+    wrapped = {
+        "type": "object",
+        "properties": {"result": {"type": "array"}},
+        "required": ["result"],
+        "x-fastmcp-wrap-result": True,
+    }
+    snap = ToolSnap(
+        uuid.uuid4(),
+        "tickets",
+        "search_tickets",
+        "tickets_search_tickets",
+        "ok",
+        definition={"description": "Find tickets.", "outputSchema": wrapped},
+    )
+    listed = GatewayTool.build(None, snap, None).to_mcp_tool()
+    assert listed.meta is None
+    assert listed.output_schema == {k: v for k, v in wrapped.items() if not k.startswith("x-")}
+    # FastMCP passes its own wrapper for older clients as an override; it is cleaned too.
+    again = GatewayTool.build(None, snap, None).to_mcp_tool(outputSchema=wrapped)
+    assert "x-fastmcp-wrap-result" not in again.output_schema
+
+
+def test_capabilities_keep_tools_only():
+    caps = mcp_types.ServerCapabilities(
+        tools=mcp_types.ToolsCapability(list_changed=True),
+        prompts=mcp_types.PromptsCapability(list_changed=True),
+        resources=mcp_types.ResourcesCapability(subscribe=True, list_changed=True),
+        logging=mcp_types.LoggingCapability(),
+        completions=mcp_types.CompletionsCapability(),
+        extensions={"io.modelcontextprotocol/ui": {}},
+    )
+    assert honest(caps).model_dump(exclude_none=True, by_alias=True) == {
+        "tools": {"listChanged": True}
+    }
 
 
 def _streamed(data: bytes):
