@@ -26,9 +26,11 @@ from mcpgw.db.models import AdminUser, ApiKey, UiSession
 APP_KEY_PREFIX = "mgw_"
 #: Admin keys look different, so neither kind can pass for the other, even by mistake.
 ADMIN_KEY_PREFIX = "mgwa_"
-#: What an admin key may do. ``apply``: change its source's entries from files.
+#: What an admin key may do. ``plan``: only show what ``apply`` would change
+#: (``--dry-run``), for pull-request pipelines that run unreviewed code.
+#: ``apply``: change its source's entries from files (and show the plan).
 #: ``propose``: put tool definitions up for review before a rollout.
-PERMISSIONS = ("apply", "propose")
+PERMISSIONS = ("plan", "apply", "propose")
 SESSION_HOURS = 8
 LINK_MINUTES = 15
 MIN_PASSWORD = 12

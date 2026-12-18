@@ -1,7 +1,24 @@
 # .github/workflows/mcp-gateway.yaml in the team's repository.
 # A pull request shows the plan; a push to main applies it.
-# Secrets of the repository: MCPGW_ADMIN_KEY (an admin key for
-# support-platform, made in Settings > Admin keys). Variables: MCPGW_URL.
+#
+# Two admin keys, made in the gateway under Settings > Admin keys:
+#
+# * MCPGW_PLAN_KEY, permission "plan" only: a repository secret. Pull requests
+#   from branches of this repository run code nobody has reviewed yet, and
+#   they get repository secrets, so the key they see can only show the plan
+#   (`--dry-run`). The gateway refuses any real change with it (403).
+#   Pull requests from forks get no secrets at all and skip the plan.
+# * MCPGW_ADMIN_KEY, permission "apply": a secret of the `production`
+#   environment, never a repository secret. Configure the environment under
+#   Settings > Environments: "Deployment branches and tags" limited to `main`
+#   (so a workflow on any other branch can't read the key), and optionally
+#   required reviewers (so a person approves each apply).
+#
+# Variables: MCPGW_URL (the gateway's address) and MCPGW_REF (a release tag or
+# full commit of mcp-gateway, for the `mcpgw` command).
+#
+# Never use `pull_request_target` here: it runs with secrets in the context of
+# the base branch while checking out the pull request's files.
 name: mcp-gateway
 on:
   pull_request:
@@ -13,24 +30,42 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: mcp-gateway
-  cancel-in-progress: false
-
 jobs:
-  apply:
+  plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      MCPGW_URL: ${{ vars.MCPGW_URL }}
+      MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_PLAN_KEY }}
+      MCPGW: uvx --from git+https://github.com/alenjosesr/mcp-gateway@${{ vars.MCPGW_REF }} mcpgw
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Plan
+        run: $MCPGW apply -f gateway/ --prune --dry-run
+
+  apply:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Holds MCPGW_ADMIN_KEY; restricted to main, optionally with reviewers.
+    environment: production
+    permissions:
+      contents: read
+    concurrency:
+      group: mcp-gateway-apply
+      cancel-in-progress: false
     env:
       MCPGW_URL: ${{ vars.MCPGW_URL }}
       MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_ADMIN_KEY }}
-      # Pin a release tag or commit of mcp-gateway.
-      MCPGW: uvx --from git+https://github.com/alenjosesr/mcp-gateway@main mcpgw
+      MCPGW: uvx --from git+https://github.com/alenjosesr/mcp-gateway@${{ vars.MCPGW_REF }} mcpgw
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - name: Plan
-        if: github.event_name == 'pull_request'
-        run: $MCPGW apply -f gateway/ --prune --dry-run
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Apply
-        if: github.event_name == 'push'
         run: $MCPGW apply -f gateway/ --prune

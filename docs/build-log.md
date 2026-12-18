@@ -661,10 +661,10 @@ the right moment.
 refusal costs a query. New test:
 `test_a_host_allowed_after_the_last_snapshot_is_read_from_the_database`.
 
-## 33. Configuration in Git: four things that would have gone wrong
+## 33. Configuration in Git: five things that would have gone wrong
 
 Release 2's files, `mcpgw apply`, `propose` and `export` were built on their
-own branch. Four surprises, each with a test now:
+own branch. Four surprises in the code, each with a test now:
 
 - **A second apply would have thrown tokens away.** Saving a sign-in drops
   its stored token on purpose (section 8), so "apply writes everything again"
@@ -697,6 +697,16 @@ own branch. Four surprises, each with a test now:
   back on. One state can't do both, so there is a second one, `pruned`. Older
   copies load only servers and apps that are `on`, so they treat `pruned` as
   off, and the schema format didn't need a bump.
+
+A third review finding was in the example, not the gateway: the first
+GitHub Actions workflow gave the apply key to a job that ran on
+`pull_request`. Pull requests from branches of the same repository get its
+secrets, so code nobody had reviewed could read a key that changes
+production. Admin keys now have a `plan` permission that the gateway allows
+only for dry runs (403 otherwise). The pull-request job holds a plan key; the
+apply key is a secret of a `production` environment limited to `main`, read
+only by the job that runs on pushes there. The actions are pinned to full
+commits, and a unit test checks all of this in the example file.
 
 Mutation testing (break the code, see a test fail, restore) also found that
 the export test never had a pending definition in the database, so dropping

@@ -99,8 +99,17 @@ async def apply_files(
     """Make the source's entries match the files. ``dry_run`` shows the plan, changes nothing.
 
     Problems come back as 422 with a location per problem, and nothing changes.
+    A ``plan`` key may only make dry runs: a pull request's pipeline runs code
+    nobody reviewed yet, so the key it holds must not be able to change anything.
     """
-    _need(key, "apply")
+    may = set(key.permissions or [])
+    if "apply" not in may and not (dry_run and "plan" in may):
+        if "plan" in may:
+            raise HTTPException(
+                403,
+                "This admin key may only show the plan (--dry-run); applying needs an apply key.",
+            )
+        _need(key, "apply")
     try:
         result = await applying.apply(
             session,

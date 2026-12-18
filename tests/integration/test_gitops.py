@@ -286,6 +286,39 @@ async def test_a_changed_file_shows_its_diff_and_dry_run_changes_nothing(
     )
 
 
+async def test_a_plan_key_shows_the_plan_and_can_change_nothing(
+    gstack, samples, tmp_path_factory, pg
+):
+    # The key a pull request's pipeline holds: the plan, nothing else.
+    plan = admin_key(gstack, permissions=("plan",))
+    folder = write_folder(
+        tmp_path_factory.mktemp("gitops"), files_for(samples, docs_title="Planned title")
+    )
+    changes = db(gstack, pg, "SELECT count(*) FROM change_log")
+    dry = mcpgw(gstack, plan, "apply", "-f", str(folder), "--prune", "--dry-run")
+    assert dry.returncode == 0, dry.stderr
+    assert "title: Company docs -> Planned title" in dry.stdout
+    for extra in ((), ("--prune",)):
+        run = mcpgw(gstack, plan, "apply", "-f", str(folder), *extra)
+        assert run.returncode == 1
+        assert "may only show the plan (--dry-run)" in run.stderr
+    r = httpx2.post(
+        gstack.url() + "/api/apply",
+        json={"source": SOURCE},
+        headers={"Authorization": f"Bearer {plan}"},
+    )
+    assert r.status_code == 403
+    assert gstack.api("GET", "/api/servers/docs").json()["title"] == "Company docs"
+    assert db(gstack, pg, "SELECT count(*) FROM change_log") == changes
+    # Nor may it propose.
+    r = httpx2.post(
+        gstack.url() + "/api/propose",
+        json={"server": "docs", "url": "https://staging.invalid/mcp", "tools": []},
+        headers={"Authorization": f"Bearer {plan}"},
+    )
+    assert r.status_code == 403 and "may not propose" in r.json()["detail"]
+
+
 async def test_an_admin_can_switch_a_file_entry_off_but_not_edit_it_and_apply_keeps_it_off(
     gstack, key, samples, tmp_path_factory
 ):

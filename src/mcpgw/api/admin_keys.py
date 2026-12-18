@@ -30,7 +30,7 @@ class AdminKeyIn(BaseModel):
 
     name: str = Field(min_length=1, max_length=100)
     source: str
-    permissions: list[Literal["apply", "propose"]] = Field(min_length=1)
+    permissions: list[Literal["plan", "apply", "propose"]] = Field(min_length=1)
     days: int = Field(default=90, ge=1, le=366)
     servers: list[str] = Field(
         default_factory=list,

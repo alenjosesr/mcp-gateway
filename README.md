@@ -186,7 +186,20 @@ apps:
 
 [`examples/gitops/`](examples/gitops/) has a complete folder (sign-ins,
 servers, apps) and a [GitHub Actions workflow](examples/gitops/github-actions.yaml)
-that shows the plan on a pull request and applies it on `main`:
+that shows the plan on a pull request and applies it on `main`, with two keys:
+
+- **A plan key** (permission `plan`) for pull requests. A pull request from a
+  branch of the repository runs code nobody has reviewed yet, and it gets the
+  repository's secrets, so its key can only show the plan: the gateway
+  refuses anything but `--dry-run` with it (403).
+- **An apply key** (permission `apply`) only for the job that runs on pushes
+  to `main`. Store it as a secret of a GitHub *environment* (`production`)
+  restricted to the `main` branch, optionally with required reviewers, never
+  as a repository secret, so no workflow on another branch can read it.
+
+The workflow pins its actions to full commits and never uses
+`pull_request_target`.
+
 
 ```sh
 export MCPGW_URL=https://mcp.example.com MCPGW_ADMIN_KEY=mgwa_...
@@ -204,8 +217,8 @@ command line, 3 the gateway can't be reached, 4 `propose --fail-if-pending`
 while definitions wait for review.
 
 - **Admin keys** (`mgwa_…`) are made under Settings › Admin keys, shown once,
-  stored as a hash, and expire. Each belongs to one source and may `apply`,
-  `propose` or both. A key changes only its own source's entries, its rules
+  stored as a hash, and expire. Each belongs to one source and may `plan`
+  (dry runs only), `apply` (which includes the plan), `propose`, or a mix. A key changes only its own source's entries, its rules
   may name only its own servers (plus servers an admin adds to the key), and
   it never works on `/mcp` or the rest of the admin API. App keys and company
   tokens never work on these endpoints.

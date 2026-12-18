@@ -7,6 +7,7 @@ against a real control process; these pin the rules one by one.
 from __future__ import annotations
 
 import random
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -76,10 +77,26 @@ def test_the_example_folder_is_valid_and_its_workflow_runs_the_plan_and_apply():
     doc = files.parse(load(examples / "support-platform").doc)
     assert files.check(doc) == []
     assert {s.name for s in doc.servers} == {"tickets", "docs"}
-    workflow = yaml.safe_load((examples / "github-actions.yaml").read_text())
-    steps = {s.get("name"): s for s in workflow["jobs"]["apply"]["steps"]}
-    assert steps["Plan"]["run"].endswith("apply -f gateway/ --prune --dry-run")
-    assert steps["Apply"]["run"].endswith("apply -f gateway/ --prune")
+    text = (examples / "github-actions.yaml").read_text()
+    workflow = yaml.safe_load(text)
+    jobs = workflow["jobs"]
+    # A pull request runs unreviewed code: it gets the plan-only key, and only dry runs.
+    triggers = workflow.get("on") or workflow[True]  # YAML 1.1 reads a bare `on` as true
+    assert set(triggers) == {"pull_request", "push"}
+    assert workflow["permissions"] == {"contents": "read"}
+    assert jobs["plan"]["permissions"] == {"contents": "read"}
+    assert jobs["plan"]["env"]["MCPGW_ADMIN_KEY"] == "${{ secrets.MCPGW_PLAN_KEY }}"
+    assert all("--dry-run" in s["run"] for s in jobs["plan"]["steps"] if "run" in s)
+    # The apply key lives in the production environment, used on pushes to main only.
+    assert jobs["apply"]["environment"] == "production"
+    assert "github.event_name == 'push'" in jobs["apply"]["if"]
+    assert "refs/heads/main" in jobs["apply"]["if"]
+    assert text.count("secrets.MCPGW_ADMIN_KEY") == 1
+    assert jobs["apply"]["env"]["MCPGW_ADMIN_KEY"] == "${{ secrets.MCPGW_ADMIN_KEY }}"
+    assert jobs["apply"]["steps"][-1]["run"].endswith("apply -f gateway/ --prune")
+    # Actions are pinned to full commits.
+    uses = [s["uses"] for job in jobs.values() for s in job["steps"] if "uses" in s]
+    assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)
 
 
 def test_files_of_two_sources_are_refused_with_both_names(tmp_path):

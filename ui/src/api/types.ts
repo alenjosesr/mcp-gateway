@@ -378,7 +378,7 @@ export interface ChannelPatch {
   allow_http?: boolean;
 }
 
-export type AdminPermission = "apply" | "propose";
+export type AdminPermission = "plan" | "apply" | "propose";
 
 /** An admin key for a pipeline (`mcpgw apply`, `propose`, `export`); never the key itself. */
 export interface AdminKey {

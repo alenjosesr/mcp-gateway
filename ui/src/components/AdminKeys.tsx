@@ -20,7 +20,8 @@ import { ago, dateTime, until } from "../lib/format";
 
 const KEY = ["admin-keys"];
 const PERMISSIONS: { value: AdminPermission; label: string; help: string }[] = [
-  { value: "apply", label: "apply", help: "Change this source's servers, sign-ins, apps and rules from its files." },
+  { value: "plan", label: "plan", help: "Only show what apply would change (--dry-run). For pull-request pipelines, which run code nobody reviewed yet." },
+  { value: "apply", label: "apply", help: "Change this source's servers, sign-ins, apps and rules from its files. Keep this key for the main branch only." },
   { value: "propose", label: "propose", help: "Put a test address's tool definitions up for review before a rollout." },
 ];
 const SOURCE = /^[a-z0-9]+(-[a-z0-9]+)*$/;

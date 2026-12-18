@@ -157,6 +157,19 @@ describe("admin keys in Settings", () => {
     expect(screen.getByText("mgwa_abc123…")).toBeTruthy();
   });
 
+  it("makes a plan-only key for pull requests", async () => {
+    const backend = openSettings([], { "POST /api/admin-keys": () => ({ ...KEY, permissions: ["plan"], key: "mgwa_plan_key" }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Make an admin key" }));
+    const dialog = screen.getByRole("dialog", { name: "Make an admin key" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "docs PR plan" } });
+    fireEvent.change(within(dialog).getByLabelText("Source"), { target: { value: "docs-team" } });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /^apply/ }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /^plan/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make key" }));
+    await screen.findByRole("dialog", { name: "The admin key for docs-team" });
+    expect(backend.calls.filter((c) => c.method === "POST").map((c) => (c.body as { permissions: string[] }).permissions)).toEqual([["plan"]]);
+  });
+
   it("revokes a key after asking", async () => {
     const backend = openSettings([KEY], { "DELETE /api/admin-keys/k1": { ok: true } });
     fireEvent.click(await screen.findByRole("button", { name: "Revoke" }));
