@@ -464,6 +464,7 @@ class HealthChecker:
         if doubt and not self._self_doubt_alerted:
             self._self_doubt_alerted = True
             alert(
+                "servers_failing_together",
                 "More than half of all servers failed within a minute. Suspecting our own "
                 "network; no server is marked down until they recover or an admin decides.",
                 failing=failing,

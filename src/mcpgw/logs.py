@@ -64,6 +64,14 @@ def setup_logging(level: str = "INFO") -> None:
         logging.getLogger(name).propagate = True
 
 
-def alert(message: str, **fields: Any) -> None:
-    """Raise an alert: a log line with ``level=alert`` that monitoring can match on."""
-    logging.getLogger("mcpgw.alert").log(ALERT, message, extra=fields)
+def alert(kind: str, message: str, **fields: Any) -> None:
+    """Raise an alert: a log line with ``level=alert`` that monitoring can match on.
+
+    ``kind`` is a fixed word from our code. It is in the log line and labels
+    the ``mcpgw_alerts_total`` metric, so alerts can be counted without
+    reading their text.
+    """
+    from mcpgw import telemetry
+
+    telemetry.alerted(kind)
+    logging.getLogger("mcpgw.alert").log(ALERT, message, extra={"kind": kind, **fields})

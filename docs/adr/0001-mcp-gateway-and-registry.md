@@ -708,7 +708,7 @@ Every log line carries the **trace ID**, also in release 1. So you can go from a
 
 A tool that answers with an error counts as an error, even though the call itself worked. Labels are only names that an admin created: app, server, tool, sign-in. Never a person, an ID or an error text. Those would create endless new series, which costs money in most tools, and would leak personal data.
 
-**Ready to use.** Release 2 ships a Grafana dashboard and a set of Prometheus alert rules: a server is down, a sign-in keeps failing, the error rate is high, the snapshot is old, tools wait for review. `podman compose --profile monitoring up` starts them locally. Dashboards for Datadog and Kibana are welcome as contributions, because they are files and not code.
+**Ready to use.** Release 2 ships a Grafana dashboard and a set of Prometheus alert rules: a server is down, a sign-in keeps failing, the error rate is high, the snapshot is old, tools wait for review. `podman compose --profile monitoring up` starts them locally. Dashboards for Datadog and Kibana are welcome as contributions, because they are files and not code. `/metrics` is off unless `MCPGW_METRICS_TOKEN` is set, and then answers only that bearer token: it holds no secret or person, but it names apps, servers and tools, and on a gateway copy it is reachable wherever `/mcp` is.
 
 **What must not leave**
 
@@ -786,8 +786,9 @@ There are two kinds, kept apart on purpose.
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB), at least `1024` | Largest tool result passed on. Counted while reading; compressed answers are refused, because their size can't be counted before unpacking |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls; then it closes list-change streams and running calls get 35 s |
 | `MCPGW_LOG_PEOPLE` | `id` | How the call log names people: `id`, `hash` or `none` |
+| `MCPGW_METRICS_TOKEN` | empty | Bearer token for `/metrics`; empty means `/metrics` is off. Or `MCPGW_METRICS_TOKEN_FILE` (release 2) |
 | `MCPGW_TRACE_LINK` | empty | Address of a trace in your tool, with `{trace_id}` in it (release 2) |
-| `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names (release 2) |
+| `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names, sent over OTLP/HTTP (port 4318) (release 2) |
 | `MCPGW_PROXY` | empty | Company proxy for public hosts (release 2) |
 | `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The folder for `${file:…}` references (release 2) |
 | `MCPGW_OIDC_…`, `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Company login (release 2) |
