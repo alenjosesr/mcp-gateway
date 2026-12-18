@@ -79,3 +79,35 @@ async def test_filters_narrow_every_figure_and_p95_comes_from_buckets(stack, key
     )
     pairs = [line.split("|") for line in rows.splitlines()]
     assert pairs and all(count == total for count, total in pairs), pairs
+
+
+async def test_rows_from_before_buckets_still_work(stack, keys):
+    """A database upgraded to 0003 has stats rows with no buckets (NULL).
+
+    Calls in the same minute add to such a row: the count keeps the old calls,
+    the buckets start from zero, and the percentile uses only the counted ones.
+    """
+    db = stack.db_url.rsplit("/", 1)[-1]
+    stack.pg.sql(
+        "INSERT INTO call_stats (minute, app, server, tool, result, count, total_ms, max_ms) "
+        "VALUES (date_trunc('minute', now()), 'stats-old', 'tickets', 'get_ticket', 'ok', "
+        "5, 50, 20)",
+        db=db,
+    )
+    key = stack.add_app("stats-old", [{"server": "tickets", "tools": "all-approved"}])
+    async with Client(stack.mcp(0), auth=key) as c:
+        await c.call_tool("tickets_get_ticket", {"number": 1})
+        await c.call_tool("tickets_get_ticket", {"number": 2})
+
+    async def counted():
+        row = stack.pg.sql(
+            "SELECT sum(count), sum((SELECT sum(n) FROM unnest(buckets) n)) FROM call_stats "
+            "WHERE app = 'stats-old'",
+            db=db,
+        )
+        return row == "7|2"
+
+    await eventually(counted, timeout=10)
+    figures = _stats(stack, app="stats-old")
+    assert figures["calls"] == 7
+    assert figures["p95_ms"] is not None
