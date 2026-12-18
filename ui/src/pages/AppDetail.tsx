@@ -7,6 +7,8 @@ import type { AppDetail, NewKey, Rule } from "../api/types";
 import { AddKeyDialog } from "../components/AddKeyDialog";
 import { ConnectTabs } from "../components/ConnectTabs";
 import { ContextBudgetPanel } from "../components/ContextBudget";
+import { AppClients } from "../components/AppClients";
+import { emptyGroups } from "../components/RuleGroups";
 import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
 import { Traffic } from "../components/Traffic";
@@ -19,7 +21,11 @@ import { LIVE } from "../lib/live";
 
 /** Rules in a stable order, so "changed?" ignores the order tools were ticked in. */
 const norm = (rs: Rule[]) =>
-  JSON.stringify(rs.map((r) => ({ server: r.server, tools: r.tools === "all-approved" ? r.tools : [...r.tools].sort() })).sort((x, y) => x.server.localeCompare(y.server)));
+  JSON.stringify(
+    rs
+      .map((r) => ({ server: r.server, tools: r.tools === "all-approved" ? r.tools : [...r.tools].sort(), groups: r.groups?.length ? [...r.groups].sort() : (r.groups ?? null) }))
+      .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
+  );
 
 export function AppDetailPage() {
   const { name = "" } = useParams();
@@ -122,6 +128,7 @@ export function AppDetailPage() {
     );
   const a = app.data;
   const empty = rules ? emptyRules(rules) : [];
+  const noGroups = rules ? emptyGroups(rules) : [];
   const keyToDelete = a.keys.find((k) => k.id === deletingKey);
 
   return (
@@ -168,12 +175,13 @@ export function AppDetailPage() {
             <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
               <UnsavedHint show={dirty} />
               {empty.length > 0 && <span className="text-[13px] text-warn">Choose at least one tool of {empty.join(", ")}, or remove it.</span>}
+              {noGroups.length > 0 && <span className="text-[13px] text-warn">Name at least one group for {noGroups.join(", ")}, or untick "only for people in these groups".</span>}
               {dirty && (
                 <Button variant="ghost" onClick={() => setRules(a.rules)}>
                   Undo changes
                 </Button>
               )}
-              <Button onClick={() => saveRules.mutate()} busy={saveRules.isPending} disabled={!dirty || empty.length > 0}>
+              <Button onClick={() => saveRules.mutate()} busy={saveRules.isPending} disabled={!dirty || empty.length > 0 || noGroups.length > 0}>
                 Save rules
               </Button>
             </div>
@@ -184,6 +192,8 @@ export function AppDetailPage() {
           <Panel className="p-6">
             <Traffic filter={{ app: a.name }} />
           </Panel>
+
+          <AppClients app={a.name} clients={a.clients} issuer={a.oidc_issuer} onChange={refresh} />
 
           <Panel className="p-6">
             <div className="mb-3 flex items-center justify-between">

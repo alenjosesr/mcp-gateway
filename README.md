@@ -48,7 +48,8 @@ Claude Code to it.
   many tokens their definitions take in the model's context (an estimate: 4
   characters of JSON per token), which tools it never calls, and one click to
   take them out of its rules. Overview flags apps past 50 tools or about 30k
-  tokens, where models start picking the wrong tool.
+  tokens, where models start picking the wrong tool. Rules for some groups
+  count in full: the figures are for the longest list anyone using the app gets.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
 - **Notifications.** Slack or any webhook hears when tools wait for review
@@ -190,10 +191,63 @@ checks without starting.
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Where traces and metrics go, over OTLP/HTTP (`http://collector:4318`). Nothing is sent without it. `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` and the other standard `OTEL_` variables work as usual |
 | `MCPGW_PROXY` | | Company HTTP(S) proxy, such as `http://proxy.example.com:3128`. Only hosts marked *public* go through it, token services included; internal hosts never do. The gateway refuses public names its own DNS resolves to private, loopback, link-local or metadata addresses, but the proxy resolves them itself, so **the proxy must block cloud metadata (169.254.169.254 and friends) and internal ranges** |
 | `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files and client certificate files are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
+| `MCPGW_OIDC_ISSUER` | | Your company login's issuer, such as `https://sso.example.com/realms/acme`. Set, `/mcp` also accepts its tokens (see below). Must be HTTPS unless it is `localhost` |
+| `MCPGW_OIDC_AUDIENCE` | `<public URL>/mcp` | What company tokens must be issued for (`aud`). For Entra ID, the gateway API's client ID |
+| `MCPGW_OIDC_PRESET` | required with the issuer | `keycloak`, `entra`, `okta`, `auth0` or `generic` (RFC 9068): where the token names the client, and how to tell a person from an app. There is no default, because a wrong guess could read an app's token as a person's |
+| `MCPGW_OIDC_PERSON_CLAIM` | | `generic` only: the claim that marks a person, as `claim` or `claim=value` (for example `uid` or `idtyp=user`). Without it, no `generic` token is a person, so rules with groups match nobody |
+| `MCPGW_OIDC_CLIENT_ID_CLAIMS` | from the preset | Claims holding the client ID, comma separated, first found wins. Never `sub` |
+| `MCPGW_OIDC_GROUPS_CLAIM` | `groups` | Claim holding a person's groups. A namespaced name like `https://example.com/groups` works |
+| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names the person behind a company token: `hash` (a keyed hash: the same person gets the same label on every copy, but it can't be turned back into a name), `id` (their `sub`) or `none` |
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
 | `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy to the proxy's own addresses (never `*` when other pods can reach the gateway: they could claim any address), or wrong passwords from anyone slow down everyone behind it |
+
+### Company tokens for apps
+
+With `MCPGW_OIDC_ISSUER` set, an app may send a token from your company login
+on `/mcp` instead of an app key, for example a service that already gets
+tokens with the client credentials grant. App keys keep working.
+
+- A token counts only if your login signed it, it has an expiry time (30 s of
+  clock difference is allowed), and its audience is `MCPGW_OIDC_AUDIENCE`.
+  Configure your login to put that audience into tokens for the gateway (in
+  Keycloak, an *Audience* mapper; in Auth0 and Okta, the API's identifier).
+- **The app** is the client ID from the token (`azp`, `client_id`, `appid` or
+  `cid`, as the preset says). Add it on the app's page under *Company
+  tokens*. A valid token whose client ID no app has gets 401 and shows up on
+  the Apps page under *Unknown apps*, where one click adds it to an app.
+- **The person** is the token's `sub`, but only when the preset says a
+  person is behind the token. A client-credentials token has no person.
+- **Groups on rules.** A rule can say "only for people in these groups", by
+  the ID your login sends (Keycloak: the group path such as `/support-leads`;
+  Entra ID: the group's object ID). Such a rule never matches an app key or a
+  token without a person. Entra ID leaves the groups out when a person is in
+  more than 200; those people then match no group rule.
+- **Upgrading from 1.1:** finish the rollout before you set up company
+  tokens or groups, and never edit app rules on a 1.1 copy during a rollback.
+  1.1 doesn't know groups and saves a group rule as a rule for everyone
+  ([docs/upgrading.md](docs/upgrading.md)).
+- Tokens made for `/mcp` never work on the admin API.
+
+| Preset | Client ID | A person when |
+|---|---|---|
+| `keycloak` | `azp` | the token has a login session (`sid`), no `client_id` claim, and the user isn't `service-account-…` |
+| `entra` | `azp` (v2.0), `appid` (v1.0) | `idtyp` is `user`, or without `idtyp`, the token has `scp` |
+| `okta` | `cid` | the token has `uid` (custom authorization servers) |
+| `auth0` | `azp`, `client_id` | `sub` is a user ID (`provider\|id`) and `gty` isn't `client-credentials` |
+| `generic` | `client_id` | only when `MCPGW_OIDC_PERSON_CLAIM` is set and present |
+
+Each test needs a positive, documented sign of a person. "`sub` isn't the
+client ID" is not one: a Keycloak service account's `sub` is its user's ID,
+and an Entra app-only token's is the service principal's.
+
+For Entra ID, set the gateway API's `requestedAccessTokenVersion` to `2` and
+use the tenant's v2.0 issuer, `https://login.microsoftonline.com/<tenant>/v2.0`.
+One issuer is accepted; multi-tenant logins are not supported. The keys are
+read from the login's discovery document, again every hour and when a token
+names a key the gateway doesn't know (at most every 30 s). The gateway
+reaches the login directly, not through `MCPGW_PROXY`.
 
 **Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus
 metrics at `/metrics` (`mcpgw_calls_total`, `mcpgw_call_duration_seconds`,

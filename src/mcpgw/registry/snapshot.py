@@ -129,6 +129,8 @@ class Snapshot:
     tools: dict[str, ToolSnap] = field(default_factory=dict)
     apps: dict[uuid.UUID, AppSnap] = field(default_factory=dict)
     keys: dict[str, KeySnap] = field(default_factory=dict)
+    #: (issuer, client ID) → the app a company token with that client ID is for.
+    clients: dict[tuple[str, str], uuid.UUID] = field(default_factory=dict)
     hosts: dict[str, HostRule] = field(default_factory=dict)
     left_out: tuple[tuple[str, str, str], ...] = ()
     #: Server name → tool definitions waiting for review, for the metric of that
@@ -318,7 +320,20 @@ async def load(conn: AsyncConnection, vault: Vault, code_format: int = m.CODE_FO
         for k in await rows(m.ApiKey)
         if k.kind == "app" and k.app_id in apps
     }
+    clients = {
+        (c.issuer, c.client_id): c.app_id for c in await rows(m.AppClient) if c.app_id in apps
+    }
     hosts = {h.host: HostRule(h.host, h.kind, h.allow_http) for h in await rows(m.AllowedHost)}
     for kind, name, why in left_out:
         log.warning("Left %s %s out of the snapshot: %s", kind, name, why)
-    return Snapshot(datetime.now(UTC), servers, tools, apps, keys, hosts, tuple(left_out), pending)
+    return Snapshot(
+        datetime.now(UTC),
+        servers,
+        tools,
+        apps,
+        keys,
+        clients,
+        hosts,
+        tuple(left_out),
+        pending,
+    )

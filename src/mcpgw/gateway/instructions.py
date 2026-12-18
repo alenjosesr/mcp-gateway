@@ -26,6 +26,7 @@ from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import Middleware
 
 from mcpgw.gateway.address import current_server
+from mcpgw.gateway.caller import who
 from mcpgw.registry.snapshot import AppSnap, Snapshot
 from mcpgw.rules import rule_matches
 
@@ -51,7 +52,9 @@ class ServerLine:
     tools: int
 
 
-def visible_servers(snapshot: Snapshot, app: AppSnap) -> list[ServerLine]:
+def visible_servers(
+    snapshot: Snapshot, app: AppSnap, groups: frozenset[str] | None = None
+) -> list[ServerLine]:
     """Servers where ``app`` can see at least one tool right now, by name.
 
     "See" means exactly what ``tools/list`` shows it: approved, offered by a
@@ -59,7 +62,7 @@ def visible_servers(snapshot: Snapshot, app: AppSnap) -> list[ServerLine]:
     """
     counts: dict[str, int] = {}
     for tool in snapshot.tools.values():
-        if tool.state == "ok" and rule_matches(app, tool):
+        if tool.state == "ok" and rule_matches(app, tool, groups):
             counts[tool.server] = counts.get(tool.server, 0) + 1
     return [
         ServerLine(name, s.title, s.description, counts[name])
@@ -111,7 +114,11 @@ def render(
 
 
 def for_app(
-    snapshot: Snapshot | None, app_id: uuid.UUID | None, header: str, server: str | None = None
+    snapshot: Snapshot | None,
+    app_id: uuid.UUID | None,
+    header: str,
+    server: str | None = None,
+    groups: frozenset[str] | None = None,
 ) -> str:
     """The instructions for one app; just the header when the app is unknown.
 
@@ -124,7 +131,7 @@ def for_app(
     app = snapshot.apps.get(app_id) if snapshot and app_id else None
     if app is None:
         return header
-    servers = visible_servers(snapshot, app)
+    servers = visible_servers(snapshot, app, groups)
     if server is None:
         return render(header, servers)
     return render(header, [s for s in servers if s.name == server], label="The server here:")
@@ -143,9 +150,10 @@ class AppInstructions(Middleware):
         self.header = header
 
     def _text(self) -> str:
-        token = get_access_token()
-        app_id = uuid.UUID(token.claims["app_id"]) if token else None
-        return for_app(self.state.holder.current, app_id, self.header, current_server())
+        caller = who(get_access_token())
+        return for_app(
+            self.state.holder.current, caller.app_id, self.header, current_server(), caller.groups
+        )
 
     async def on_initialize(self, context, call_next):
         """Put the app's instructions into the ``initialize`` result."""

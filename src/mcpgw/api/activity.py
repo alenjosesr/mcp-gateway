@@ -74,6 +74,8 @@ async def calls(
             "ts": r.ts,
             "id": str(r.id),
             "app": r.app,
+            # The person behind a company token, as MCPGW_LOG_PEOPLE names them.
+            "person": r.person,
             "server": r.server,
             "tool": r.tool,
             "result": r.result,

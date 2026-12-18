@@ -166,6 +166,52 @@ describe("removing tools", () => {
     ]);
   });
 
+  it("keeps a rule for some groups exactly as it was", async () => {
+    const crm = budget({
+      tool_count: 3,
+      servers: [{ server: "crm", tools: 3, tokens: 900, covers: ["delete_customer", "list_customers", "old_report"] }],
+      rules: [
+        { server: "crm", tools: ["list_customers", "old_report"] },
+        { server: "crm", tools: ["delete_customer"], groups: ["crm-admins"] },
+      ],
+      tools: [tool("crm", "old_report", 400, 0), tool("crm", "delete_customer", 300, 2), tool("crm", "list_customers", 200, 9)],
+    });
+    const { puts } = open(crm);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove crm_old_report from support" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove tool" }));
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0].body).toEqual([
+      { server: "crm", tools: ["list_customers"] },
+      // Not turned into a rule for everyone.
+      { server: "crm", tools: ["delete_customer"], groups: ["crm-admins"] },
+    ]);
+  });
+
+  it("turns an all-approved rule for some groups into a list for the same groups", async () => {
+    const crm = budget({
+      tool_count: 3,
+      servers: [{ server: "crm", tools: 3, tokens: 900, covers: ["delete_customer", "export_all", "list_customers", "old_report"] }],
+      rules: [
+        { server: "crm", tools: ["list_customers"] },
+        { server: "crm", tools: "all-approved", groups: ["crm-admins"] },
+      ],
+      tools: [tool("crm", "old_report", 400, 0), tool("crm", "delete_customer", 300, 2), tool("crm", "list_customers", 200, 9)],
+    });
+    const { puts } = open(crm);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove crm_old_report from support" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("New tools of crm will no longer be added by themselves")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove and switch to a list" }));
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0].body).toEqual([
+      { server: "crm", tools: ["list_customers"] },
+      // Everything else all-approved gave the group, served right now or not (export_all).
+      { server: "crm", tools: ["delete_customer", "export_all", "list_customers"], groups: ["crm-admins"] },
+    ]);
+  });
+
   it("removes every unused tool at once", async () => {
     const { puts } = open(budget());
     fireEvent.click(await screen.findByRole("button", { name: /Remove all 2/ }));
