@@ -284,3 +284,28 @@ def test_trace_link_must_name_the_trace_id():
     for bad in ("https://grafana.example/explore", "javascript:alert({trace_id})"):
         with pytest.raises(ValidationError):
             Settings(**base, trace_link=bad)
+
+
+def test_metrics_token_from_the_environment_or_a_file(tmp_path):
+    from pydantic import ValidationError
+
+    from mcpgw.settings import Settings
+
+    base = {"database_url": "postgresql://u:p@h/db", "encryption_keys_file": "/tmp/k"}
+    assert Settings(**base).metrics_token is None
+    assert Settings(**base, metrics_token="").metrics_token is None
+    token = "a-long-enough-token-123"
+    assert Settings(**base, metrics_token=token).metrics_token.get_secret_value() == token
+    file = tmp_path / "token"
+    file.write_text(token + "\n")
+    assert Settings(**base, metrics_token_file=file).metrics_token.get_secret_value() == token
+    assert token not in repr(Settings(**base, metrics_token=token))
+    file.write_text("")
+    for bad in (
+        {"metrics_token": "short"},
+        {"metrics_token_file": file},
+        {"metrics_token_file": tmp_path / "missing"},
+        {"metrics_token": token, "metrics_token_file": tmp_path / "token"},
+    ):
+        with pytest.raises(ValidationError):
+            Settings(**base, **bad)

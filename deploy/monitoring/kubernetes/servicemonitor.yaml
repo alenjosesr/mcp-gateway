@@ -1,0 +1,24 @@
+# Prometheus Operator: scrape every gateway pod's /metrics with the token from
+# the mcp-gateway-metrics Secret (metrics-token-secret.yaml). The operator
+# scrapes pod addresses, which the gateway accepts as Host for /metrics.
+# Expects a Service labelled app.kubernetes.io/name: mcp-gateway with a port
+# named http; change the selector to match your manifests.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mcp-gateway
+  labels:
+    app.kubernetes.io/name: mcp-gateway
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-gateway
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      authorization:
+        type: Bearer
+        credentials:
+          name: mcp-gateway-metrics
+          key: token

@@ -152,3 +152,13 @@ def test_the_stack_runs_the_images_just_built(service, variable):
     assert running.removeprefix("sha256:") == built.removeprefix("sha256:"), (
         f"{service} runs {running[:19]}, not {image} ({built[:19]})"
     )
+
+
+def test_prometheus_can_scrape_both_copies_with_the_generated_token():
+    """The compose setup makes a metrics token at the first start (ADR section 16)."""
+    token = compose("exec", "-T", "gateway", "cat", "/var/lib/mcpgw/metrics/token").strip()
+    assert len(token) >= 32
+    for base in (BASE, BASE_2):
+        assert httpx2.get(f"{base}/metrics").status_code == 401
+        r = httpx2.get(f"{base}/metrics", headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 200 and "mcpgw_snapshot_age_seconds" in r.text

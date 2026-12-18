@@ -13,6 +13,9 @@
 #   OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 podman compose --profile monitoring up
 # Grafana: http://localhost:3000 (GRAFANA_PORT), Prometheus: http://localhost:9090
 # (PROMETHEUS_PORT). Without the OTEL_ variable only Prometheus' scraping runs.
+# /metrics answers only a bearer token, made at the first start in a volume
+# that the gateway and Prometheus mount (read it: podman compose exec gateway
+# cat /var/lib/mcpgw/metrics/token).
 #
 # The sample credentials below are for this local setup only.
 
@@ -30,6 +33,7 @@ x-gateway-env: &gateway-env
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
   OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-mcp-gateway}
   MCPGW_TRACE_LINK: ${MCPGW_TRACE_LINK:-}
+  MCPGW_METRICS_TOKEN_FILE: /var/lib/mcpgw/metrics/token
   MCPGW_ALLOWED_HOSTS: gateway:8080,gateway-2:8080,localhost:${MCPGW_HTTP_PORT_2:-8082},127.0.0.1:${MCPGW_HTTP_PORT_2:-8082}
   MCPGW_SAMPLES: >-
     [{"name":"tickets","title":"Ticket server","owner":"support-platform",
@@ -56,11 +60,12 @@ x-gateway: &gateway
   # up to 35 s and writes the last call log rows. Compose kills it after this
   # long (its default of 10 s would cut calls off): drain + 35 s + a margin.
   stop_grace_period: 50s
-  volumes: [keys:/var/lib/mcpgw/keys:ro]
+  volumes: [keys:/var/lib/mcpgw/keys:ro, metrics-token:/var/lib/mcpgw/metrics:ro]
   extra_hosts: ["host.containers.internal:host-gateway"]
   depends_on:
     postgres: {condition: service_healthy}
     keys: {condition: service_completed_successfully}
+    metrics-token: {condition: service_completed_successfully}
     # Local setup only: start after the sample token service and stop before it,
     # so no copy fetches a token while that service is being replaced.
     tokens: {condition: service_healthy}
@@ -109,6 +114,14 @@ services:
     build: {context: ., dockerfile: Containerfile, target: runtime}
     command: ["keygen", "--output", "/var/lib/mcpgw/keys/encryption.key"]
     volumes: [keys:/var/lib/mcpgw/keys]
+    restart: "no"
+
+  # The bearer token for /metrics (ADR section 16): random, made once, never in Git.
+  metrics-token:
+    image: ${MCPGW_IMAGE:-localhost/mcp-gateway:dev}
+    build: {context: ., dockerfile: Containerfile, target: runtime}
+    command: ["keygen", "--token", "--output", "/var/lib/mcpgw/metrics/token"]
+    volumes: [metrics-token:/var/lib/mcpgw/metrics]
     restart: "no"
 
   gateway:
@@ -187,6 +200,7 @@ services:
     volumes:
       - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
       - ./deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro,z
+      - metrics-token:/etc/prometheus/secrets:ro
       - promdata:/prometheus
     ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
     depends_on: [gateway]
@@ -230,5 +244,6 @@ services:
 volumes:
   pgdata:
   keys:
+  metrics-token:
   promdata:
   grafanadata:

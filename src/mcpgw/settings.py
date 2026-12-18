@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _DURATION = re.compile(r"^\s*(\d+)\s*(ms|s|m|h)?\s*$")
@@ -74,6 +74,13 @@ class Settings(BaseSettings):
         description="On SIGTERM: how long to report not ready while still taking calls",
     )
     ui_dir: Path | None = Field(default=None, description="Built UI files, default bundled")
+    metrics_token: SecretStr | None = Field(
+        default=None,
+        description="Bearer token Prometheus must send for /metrics; unset, /metrics is off",
+    )
+    metrics_token_file: Path | None = Field(
+        default=None, description="File holding MCPGW_METRICS_TOKEN (a mounted secret)"
+    )
     trace_link: str | None = Field(
         default=None,
         description="Address of a trace in your tracing tool, with {trace_id} in it (ADR 16)",
@@ -96,6 +103,11 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [h.strip() for h in value.split(",") if h.strip()]
         return value
+
+    @field_validator("metrics_token", "metrics_token_file", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("trace_link")
     @classmethod
@@ -128,6 +140,7 @@ class Settings(BaseSettings):
             raise ValueError(f"MCPGW_MAX_STALE must be at least 30s, found {self.max_stale}")
         if self.drain > timedelta(minutes=5):
             raise ValueError(f"MCPGW_DRAIN must be at most 5m, found {self.drain}")
+        self._check_metrics_token()
         self.public_url = self.public_url.rstrip("/")
         self.ui_url = (self.ui_url or self.public_url).rstrip("/")
         self.audience = self.audience or f"{self.public_url}/mcp"
@@ -141,6 +154,23 @@ class Settings(BaseSettings):
                     "must not travel unprotected: put an HTTPS proxy in front and use https://"
                 )
         return self
+
+    def _check_metrics_token(self) -> None:
+        """Read ``MCPGW_METRICS_TOKEN_FILE`` once, and refuse a token that is easy to guess."""
+        if self.metrics_token_file is not None:
+            if self.metrics_token is not None:
+                raise ValueError("set MCPGW_METRICS_TOKEN or MCPGW_METRICS_TOKEN_FILE, not both")
+            try:
+                text = self.metrics_token_file.read_text().strip()
+            except OSError as error:
+                raise ValueError(
+                    f"MCPGW_METRICS_TOKEN_FILE can't be read: {error.strerror}"
+                ) from None
+            if not text:
+                raise ValueError(f"MCPGW_METRICS_TOKEN_FILE {self.metrics_token_file} is empty")
+            self.metrics_token = SecretStr(text)
+        if self.metrics_token is not None and len(self.metrics_token.get_secret_value()) < 16:
+            raise ValueError("MCPGW_METRICS_TOKEN must be at least 16 characters")
 
     @property
     def sqlalchemy_url(self) -> str:

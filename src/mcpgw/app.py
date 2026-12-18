@@ -16,15 +16,16 @@ adds the endpoints that platforms probe:
   platform error because the load balancer removed every copy (ADR section 20).
   The body says ``stale``, and the snapshot holder raises an alert.
 
-* ``/metrics`` (Prometheus, ADR section 16) needs no login, on both roles. It
-  holds counts and names an admin created, never a secret or a person, but it
-  shouldn't be public: block it at the proxy or ingress, and let Prometheus
-  scrape the pods directly.
+* ``/metrics`` (Prometheus, ADR section 16), on both roles, is off unless
+  ``MCPGW_METRICS_TOKEN`` is set, and then answers only that bearer token. It
+  holds no secret or person, but it does name apps, servers and tools and shows
+  traffic, and on a gateway copy it is reachable wherever ``/mcp`` is.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hmac
 import ipaddress
 import logging
 import socket
@@ -333,8 +334,21 @@ def create_app(settings: Settings) -> FastAPI:
         ok, body = readiness(ready["ok"], holder)
         return JSONResponse(body, status_code=200 if ok else 503)
 
+    metrics_token = (
+        settings.metrics_token.get_secret_value().encode() if settings.metrics_token else None
+    )
+
     @app.get("/metrics", include_in_schema=False)
-    async def prometheus_metrics() -> Response:
+    async def prometheus_metrics(request: Request) -> Response:
+        if metrics_token is None:
+            return PlainTextResponse("Not found", status_code=404)  # off unless a token is set
+        scheme, _, given = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(given.encode(), metrics_token):
+            return PlainTextResponse(
+                "The metrics token is missing or wrong",
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         return Response(telemetry.scrape(), media_type=CONTENT_TYPE_LATEST)
 
     @app.middleware("http")

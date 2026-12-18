@@ -1,0 +1,19 @@
+# Plain Prometheus in Kubernetes: add this job to prometheus.yml, and mount the
+# mcp-gateway-metrics Secret (metrics-token-secret.yaml) into the Prometheus
+# pod at /etc/prometheus/secrets/mcp-gateway-metrics.
+scrape_configs:
+  - job_name: mcp-gateway
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/mcp-gateway-metrics/token
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: mcp-gateway
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_container_port_number]
+        regex: "8080"
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: instance

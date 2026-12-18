@@ -31,6 +31,7 @@ from tests.helpers import Stack, eventually, free_port, tickets_body
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 LIMIT = 64 * 1024
+TOKEN = "test-metrics-token-6c1e0a77"
 TRACE_LINK = "https://traces.example/trace/{trace_id}"
 
 
@@ -99,6 +100,7 @@ def stack(pg, samples, collector):
     env = {
         "MCPGW_MAX_RESULT_BYTES": str(LIMIT),
         "MCPGW_TRACE_LINK": TRACE_LINK,
+        "MCPGW_METRICS_TOKEN": TOKEN,
         "OTEL_EXPORTER_OTLP_ENDPOINT": collector.url,
         "OTEL_BSP_SCHEDULE_DELAY": "200",
         "OTEL_METRIC_EXPORT_INTERVAL": "1000",
@@ -112,7 +114,8 @@ def stack(pg, samples, collector):
 
 def scrape(url: str, host: str | None = None) -> dict[tuple[str, tuple], float]:
     """``/metrics`` as {(sample name, sorted labels): value}."""
-    r = httpx2.get(f"{url}/metrics", headers={"Host": host} if host else None)
+    headers = {"Authorization": f"Bearer {TOKEN}", **({"Host": host} if host else {})}
+    r = httpx2.get(f"{url}/metrics", headers=headers)
     assert r.status_code == 200, r.text
     assert r.headers["content-type"].startswith("text/plain")
     return {
@@ -175,11 +178,26 @@ async def test_health_reviews_tokens_and_snapshot_age_are_shown(stack):
     assert 0 < metrics[("mcpgw_token_expires_in_seconds", (("sign_in", "tickets-token"),))] <= 120
 
 
-async def test_metrics_need_no_login_and_accept_an_ip_address_as_host(stack):
-    port = stack.ports[1]
-    by_pod_ip = httpx2.get(f"http://127.0.0.1:{port}/metrics", headers={"Host": f"10.0.0.7:{port}"})
+@pytest.mark.parametrize("copy", [0, 1])
+async def test_metrics_need_the_token(stack, copy):
+    url = f"{stack.url(copy)}/metrics"
+    assert httpx2.get(url).status_code == 401
+    for wrong in (f"Bearer {TOKEN}x", f"Bearer {TOKEN[:-1]}", TOKEN, f"Basic {TOKEN}", "Bearer"):
+        r = httpx2.get(url, headers={"Authorization": wrong})
+        assert r.status_code == 401, wrong
+        assert "mcpgw_" not in r.text
+    assert r.headers["www-authenticate"] == "Bearer"
+    right = httpx2.get(url, headers={"Authorization": f"bearer {TOKEN}"})
+    assert right.status_code == 200 and "mcpgw_calls_in_progress" in right.text
+
+
+async def test_metrics_accept_an_ip_address_as_host(stack):
+    port, auth = stack.ports[1], {"Authorization": f"Bearer {TOKEN}"}
+    by_pod_ip = httpx2.get(
+        f"http://127.0.0.1:{port}/metrics", headers={**auth, "Host": f"10.0.0.7:{port}"}
+    )
     assert by_pod_ip.status_code == 200 and "mcpgw_calls_in_progress" in by_pod_ip.text
-    r = httpx2.get(f"http://127.0.0.1:{port}/metrics", headers={"Host": "rebind.example"})
+    r = httpx2.get(f"http://127.0.0.1:{port}/metrics", headers={**auth, "Host": "rebind.example"})
     assert r.status_code == 400
     assert httpx2.get(f"{stack.url(0)}/mcp/metrics").status_code != 200  # not an MCP path
 
@@ -253,7 +271,8 @@ async def test_a_collector_that_never_answers_never_breaks_a_call(pg, samples):
                 took.append(time.perf_counter() - started)
                 assert not result.is_error
         assert max(took) < 2.0, took  # the OTLP exporter's own timeout is 10 s
-        metrics = scrape(dead.url(0))
-        assert calls(metrics, app="calm", server="tickets", tool="get_ticket", result="ok") == 30
+        # No MCPGW_METRICS_TOKEN here: /metrics is off, whatever is sent.
+        for headers in ({}, {"Authorization": f"Bearer {TOKEN}"}):
+            assert httpx2.get(f"{dead.url(0)}/metrics", headers=headers).status_code == 404
     finally:
         dead.stop()
