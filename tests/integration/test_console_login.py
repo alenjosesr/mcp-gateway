@@ -9,6 +9,8 @@ the code back to the gateway's callback. People in the test realm:
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 import time
 import uuid
 from types import SimpleNamespace
@@ -304,6 +306,48 @@ async def test_local_admin_still_works_beside_the_company_login(gw):
     assert settings["console"] and settings["answers"] is True
     assert settings["admin_groups"] == ["/console-admins"]
     assert "secret" not in str(settings).lower()
+
+
+# -- side by side with 1.1 copies (a rolling upgrade or a rollback) --------------------------
+
+
+def lookup_1_1(gw, cookie: str) -> int:
+    """Rows a 1.1 copy finds for a cookie: 1.1's ``session_user`` looks up the plain
+    SHA-256 of the cookie and takes any live row as the admin. Copied here on purpose,
+    because 1.1 can't change."""
+    id_hash = hashlib.sha256(cookie.encode()).hexdigest()
+    query = f"SELECT count(*) FROM ui_session WHERE id_hash = '{id_hash}'"  # noqa: S608 - hex
+    return int(gw.stack.pg.sql(query, gw.db))
+
+
+async def test_a_1_1_copy_never_finds_a_release_2_session(gw):
+    viewer, _, _ = sign_in(gw, "dave")
+    cookie = viewer.cookies["mcpgw_session"]
+    assert viewer.get("/api/auth/state").json()["role"] == "viewer"  # works on this copy
+    # On a 1.1 copy the viewer is logged out, not the admin.
+    assert lookup_1_1(gw, cookie) == 0
+    # The same for every new session, the local admin's too.
+    admin = browser(gw)
+    r = admin.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
+    assert r.status_code == 200, r.text
+    assert admin.get("/api/servers").status_code == 200
+    assert lookup_1_1(gw, admin.cookies["mcpgw_session"]) == 0
+
+
+async def test_a_session_a_1_1_copy_made_keeps_working(gw):
+    token = secrets.token_urlsafe(32)
+    id_hash = hashlib.sha256(token.encode()).hexdigest()
+    gw.stack.pg.sql(  # the columns 1.1 writes; the rest take their defaults
+        "INSERT INTO ui_session (id_hash, username, expires_at) "  # noqa: S608 - hex
+        f"VALUES ('{id_hash}', 'admin', now() + interval '1 hour')",
+        gw.db,
+    )
+    client = browser(gw)
+    client.cookies.set("mcpgw_session", token)
+    state = client.get("/api/auth/state").json()
+    assert (state["user"], state["role"], state["method"]) == ("admin", "admin", "password")
+    assert client.post("/api/auth/logout").json()["ok"]
+    assert lookup_1_1(gw, token) == 0  # logging out ends it
 
 
 async def test_logout_ends_the_session_and_offers_the_logins_logout(gw):

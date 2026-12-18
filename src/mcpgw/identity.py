@@ -12,6 +12,8 @@ made for ``/mcp``: it only reads the UI session cookie.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import math
 import time
 from collections.abc import Callable
@@ -25,6 +27,11 @@ from mcpgw.crypto import hash_password, new_token, token_hash, verify_password
 from mcpgw.db.models import AdminUser, ApiKey, UiSession
 
 APP_KEY_PREFIX = "mgw_"
+#: Sessions are stored under an HMAC of the cookie with this label, not the
+#: plain SHA-256 that 1.1 uses. 1.1 knows only admin sessions and treats every
+#: row it finds as the admin, so it must never find a release 2 session (a
+#: company viewer's would be admin there). See docs/upgrading.md.
+SESSION_HASH_LABEL = b"mcpgw ui session v2"
 SESSION_HOURS = 8
 LINK_MINUTES = 15
 MIN_PASSWORD = 12
@@ -181,6 +188,16 @@ async def check_password(
     return row.username
 
 
+def session_hash(token: str) -> str:
+    """How a session cookie is stored: 64 hex characters, never what 1.1 looks up."""
+    return hmac.new(SESSION_HASH_LABEL, token.encode(), hashlib.sha256).hexdigest()
+
+
+def _session_hashes(token: str) -> tuple[str, str]:
+    """This release's hash, and 1.1's for a session a 1.1 copy made (always the local admin)."""
+    return session_hash(token), token_hash(token)
+
+
 async def start_session(
     session: AsyncSession,
     username: str,
@@ -198,7 +215,7 @@ async def start_session(
     token = new_token(nbytes=32)
     session.add(
         UiSession(
-            id_hash=token_hash(token),
+            id_hash=session_hash(token),
             username=username,
             role=role,
             method=method,
@@ -214,7 +231,9 @@ async def session_row(session: AsyncSession, token: str | None) -> UiSession | N
     """The live session behind a cookie, or ``None``."""
     if not token:
         return None
-    row = await session.scalar(select(UiSession).where(UiSession.id_hash == token_hash(token)))
+    row = await session.scalar(
+        select(UiSession).where(UiSession.id_hash.in_(_session_hashes(token))).limit(1)
+    )
     if row is None or row.expires_at < datetime.now(UTC):
         return None
     return row
@@ -223,7 +242,9 @@ async def session_row(session: AsyncSession, token: str | None) -> UiSession | N
 async def end_session(session: AsyncSession, token: str | None) -> None:
     """Log out."""
     if token:
-        await session.execute(delete(UiSession).where(UiSession.id_hash == token_hash(token)))
+        await session.execute(
+            delete(UiSession).where(UiSession.id_hash.in_(_session_hashes(token)))
+        )
 
 
 async def end_all_sessions(session: AsyncSession) -> None:
