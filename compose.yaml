@@ -41,6 +41,9 @@ x-gateway: &gateway
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
+  # On SIGTERM a copy stops taking new work after MCPGW_DRAIN, then gives running
+  # calls up to 35 s. The default 10 s before a kill would cut those calls off.
+  stop_grace_period: 45s
   volumes: [keys:/var/lib/mcpgw/keys:ro]
   extra_hosts: ["host.containers.internal:host-gateway"]
   depends_on:
