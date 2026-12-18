@@ -116,9 +116,9 @@ class Settings(BaseSettings):
             return None  # compose passes an empty value when it isn't set
         value = value.strip()
         if "{trace_id}" not in value:
-            raise ValueError(f"expected an address with {{trace_id}} in it, found {value!r}")
+            raise ValueError("expected an address with {trace_id} in it (value hidden)")
         if urlsplit(value).scheme not in ("http", "https"):
-            raise ValueError(f"expected an http(s) address, found {value!r}")
+            raise ValueError("expected an http(s) address (value hidden)")
         return value
 
     def trace_url(self, trace_id: str | None) -> str | None:
