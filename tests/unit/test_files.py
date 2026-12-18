@@ -471,6 +471,18 @@ def test_the_plan_says_what_changes_and_a_second_run_says_nothing():
         "https://tickets.example.com/mcp#part",
         "https://tickets.example.com./mcp",
         " https://TICKETS.example.com:443//mcp//#x ",
+        # Dot segments, escapes of unreserved characters and the query.
+        "https://tickets.example.com/./mcp",
+        "https://tickets.example.com/a/../mcp",
+        "https://tickets.example.com/../../mcp",
+        "https://tickets.example.com/mcp/.",
+        "https://tickets.example.com/mcp/x/..",
+        "https://tickets.example.com/%6Dcp",
+        "https://tickets.example.com/%6d%63%70",
+        "https://tickets.example.com/a/%2E%2E/mcp",
+        "https://tickets.example.com/%2e/mcp",
+        "https://tickets.example.com/mcp?x=1",
+        "https://tickets.example.com/mcp/?team=b#y",
     ],
 )
 def test_every_spelling_of_one_address_compares_equal(spelling):
@@ -483,12 +495,20 @@ def test_every_spelling_of_one_address_compares_equal(spelling):
         "http://tickets.example.com/mcp",
         "https://tickets.example.com:8443/mcp",
         "https://tickets.example.com/MCP",
-        "https://tickets.example.com/mcp?team=b",
+        "https://tickets.example.com/mcp%2F",
+        "https://tickets.example.com/m%20cp",
         "https://tickets.example.org/mcp",
     ],
 )
 def test_different_addresses_stay_different(other):
     assert normalise_url(other) != normalise_url("https://tickets.example.com/mcp")
+
+
+def test_reserved_escapes_stay_escaped_in_one_case():
+    upper = normalise_url("https://tickets.example.com/a%2Fb/mcp")
+    assert upper == normalise_url("https://tickets.example.com/a%2fb/mcp")
+    assert upper == "https://tickets.example.com/a%2fb/mcp"
+    assert upper != normalise_url("https://tickets.example.com/a/b/mcp")
 
 
 def test_ports_and_ipv6_keep_their_meaning():
