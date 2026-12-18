@@ -42,20 +42,62 @@ on every pull request. With Docker instead of Podman, add
 
 ## Releasing
 
-Images are published only when a version tag is pushed. Pull requests and
-pushes to main build both images for both architectures and push nothing.
+Images are published only when a version tag is pushed on a commit that is
+already on main. Pull requests and pushes to main build both images for both
+architectures and push nothing.
+
+### Required repository settings (once, before the first tag)
+
+For a tag push, GitHub runs the workflow file from the tagged commit. A tag
+on an unmerged branch could therefore run a changed workflow that skips every
+check in it, and its signature would still name `images.yml@refs/tags/v…`,
+which is what users verify. These settings are what stop that, so set them up
+before pushing any `v*` tag:
+
+1. **Tag rulesets** (Settings, Rules, Rulesets, New ruleset, New tag
+   ruleset). Make two, both with enforcement **Active** and target tags
+   *Include by pattern* `v*`:
+   - `release tags: who can create`: rule **Restrict creations**. Bypass list:
+     **Repository admin** (add **Maintain** if other maintainers release).
+   - `release tags: immutable`: rules **Restrict updates**, **Restrict
+     deletions** and **Block force pushes**. Bypass list: empty, so no one can
+     move or delete a published tag.
+
+   Don't add the GitHub Actions app or a deploy key to either bypass list.
+2. **The `release` environment** (Settings, Environments; create it if it
+   isn't there, because a run creates it without any protection):
+   - Deployment branches and tags: **Selected branches and tags**, with one
+     rule: ref type **Tag**, pattern `v*`. No branch needs it: nothing on a
+     branch publishes.
+   - **Required reviewers**: the maintainers who may publish. Untick *Allow
+     administrators to bypass configured protection rules*. Leave *Prevent
+     self-review* off while there is one maintainer.
+3. **Optional, after the first publish**: in each package's settings
+   (`mcp-gateway` and `mcp-gateway-samples`), *Manage Actions access* should
+   list only `alenjosesr/mcp-gateway`. GHCR limits pushes by repository, not by
+   workflow or branch, so this keeps other repositories out but not other
+   workflows in this one. Check the package's visibility is Public too.
+
+What is left: anyone with write access can push a branch whose workflow has
+`packages: write` and overwrite an image tag on ghcr.io. Such an image is
+signed as `…@refs/heads/<branch>`, so the verify commands in README.md reject
+it. Keep the list of people with write access short, and pull by digest.
+
+### Steps
 
 1. Set the version in `pyproject.toml` and `src/mcpgw/__init__.py` (for
    `v0.2.0`, write `0.2.0`; for `v0.2.0-rc.1`, write `0.2.0-rc.1`), run
    `uv lock`, and merge that to main with CI green.
-2. Tag the merged commit and push the tag:
+2. Tag the merged commit on main and push the tag:
    ```sh
-   git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0
+   git fetch origin && git tag -a v0.2.0 -m v0.2.0 origin/main && git push origin v0.2.0
    ```
 3. The [image workflow](.github/workflows/images.yml) then:
    - builds `mcp-gateway` and `mcp-gateway-samples` for `linux/amd64` and
      `linux/arm64`, each on a native runner, and smoke-tests them; the build
      stops if `mcpgw --version` doesn't match the tag;
+   - waits for a reviewer to approve the `release` environment;
+   - stops unless the tagged commit is on main;
    - pushes both to `ghcr.io/alenjosesr/` as one multi-arch image each, tagged
      `v0.2.0`, `0.2.0`, `0.2` and `latest` (a pre-release gets only `v0.2.0-rc.1`
      and `0.2.0-rc.1`);
@@ -65,9 +107,9 @@ pushes to main build both images for both architectures and push nothing.
 
    README.md, "Verifying images", has the commands that check all three.
 
-The publish job runs in the `release` environment. Add required reviewers to
-it (Settings, Environments) to make each publish wait for a maintainer's
-click, and a tag ruleset to limit who can push `v*` tags. A maintainer can
-publish an existing tag again with *Run workflow* on main and the tag in
-`release_tag`. `latest` moves to whichever full release is published last,
-even an older patch release, so check it after publishing one.
+There is no manual run that publishes. If the publish job fails part way, use
+*Re-run failed jobs* on that run: it runs the same commit and workflow file
+again, with the same signing identity. A tag can't be moved, so a wrong
+release is fixed with a new version. `latest` moves to whichever full release
+is published last, even an older patch release, so check it after publishing
+one.
