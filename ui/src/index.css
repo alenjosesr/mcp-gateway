@@ -378,7 +378,10 @@ h1[tabindex="-1"]:focus {
   }
 }
 
-/* ---------- Liquid glass panels (only panels blur, never rows) ---------- */
+/* ---------- Liquid glass panels (only panels blur, never rows) ----------
+   Write backdrop-filter without the -webkit- copy: the build adds the prefix
+   itself, and given both, it kept only the prefixed one, so Chrome and
+   Firefox drew the glass with no blur at all (e2e/responsive.spec.ts checks). */
 .glass {
   position: relative;
   background: var(--glass);
@@ -386,7 +389,6 @@ h1[tabindex="-1"]:focus {
   border-radius: 14px;
   box-shadow: var(--glass-shadow);
   backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
 }
 /* Specular edge: a thin highlight from the top-left corner. */
 .glass::before {
@@ -413,7 +415,6 @@ h1[tabindex="-1"]:focus {
   background: var(--overlay);
   box-shadow: var(--overlay-shadow);
   backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
 }
 .lift {
   transition:
@@ -652,7 +653,6 @@ dialog[open] {
 dialog::backdrop {
   background: rgb(4 8 6 / 0.62);
   backdrop-filter: blur(6px) saturate(120%);
-  -webkit-backdrop-filter: blur(6px) saturate(120%);
 }
 [data-theme="light"] dialog::backdrop {
   background: rgb(24 32 26 / 0.36);
