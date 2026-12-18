@@ -197,6 +197,21 @@ pre,
   white-space: nowrap;
 }
 
+/* A table with more columns to one side fades out on that edge (components/Table.tsx). */
+.table-scroll {
+  --fade: 36px;
+  scrollbar-width: thin;
+}
+.table-scroll[data-more-right] {
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--fade)), transparent);
+}
+.table-scroll[data-more-left] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade));
+}
+.table-scroll[data-more-left][data-more-right] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
+}
+
 .skip-link {
   position: absolute;
   left: 1rem;

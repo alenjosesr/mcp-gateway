@@ -153,8 +153,8 @@ export function Checkbox({
   const id = useId();
   return (
     <div className={cx("flex items-start gap-2.5", className)}>
-      <input id={id} type="checkbox" className="mt-0.5 size-4 accent-[var(--accent)]" {...rest} />
-      <label htmlFor={id} className="text-[13px] leading-snug">
+      <input id={id} type="checkbox" className="mt-0.5 size-4 flex-none accent-[var(--accent)]" {...rest} />
+      <label htmlFor={id} className="min-w-0 text-[13px] leading-snug">
         <span className="text-ink">{label}</span>
         {help && <span className="block text-muted text-[12.5px]">{help}</span>}
       </label>
