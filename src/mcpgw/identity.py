@@ -5,7 +5,8 @@ The local admin has a scrypt password with limited attempts, and
 ``mcpgw admin-link`` always works as the way back in. Attempts are limited per
 client address, so a stranger's wrong guesses never lock the admin out. UI logins last 8 hours,
 are stored as hashes, and can be ended. The admin API never accepts anything
-made for ``/mcp``: it only reads the UI session cookie.
+made for ``/mcp``: it reads the UI session cookie, and a few endpoints for
+pipelines take an admin key (``mgwa_…``), which ``/mcp`` never accepts.
 """
 
 from __future__ import annotations
@@ -23,6 +24,11 @@ from mcpgw.crypto import hash_password, new_token, token_hash, verify_password
 from mcpgw.db.models import AdminUser, ApiKey, UiSession
 
 APP_KEY_PREFIX = "mgw_"
+#: Admin keys look different, so neither kind can pass for the other, even by mistake.
+ADMIN_KEY_PREFIX = "mgwa_"
+#: What an admin key may do. ``apply``: change its source's entries from files.
+#: ``propose``: put tool definitions up for review before a rollout.
+PERMISSIONS = ("apply", "propose")
 SESSION_HOURS = 8
 LINK_MINUTES = 15
 MIN_PASSWORD = 12
@@ -53,6 +59,41 @@ async def create_app_key(
     )
     session.add(row)
     return row, key
+
+
+async def create_admin_key(
+    session: AsyncSession,
+    *,
+    name: str,
+    source: str,
+    permissions: list[str],
+    days: int,
+    servers: list[str] | None = None,
+) -> tuple[ApiKey, str]:
+    """Store a new admin key for one source. Returns the row and the key, which is never stored."""
+    key = new_token(ADMIN_KEY_PREFIX, 32)
+    row = ApiKey(
+        kind="admin",
+        app_id=None,
+        name=name,
+        prefix=key[:11],
+        hash=token_hash(key),
+        expires_at=datetime.now(UTC) + timedelta(days=days),
+        source=source,
+        permissions=sorted(set(permissions)),
+        servers=sorted(set(servers or [])),
+    )
+    session.add(row)
+    return row, key
+
+
+async def admin_key(session: AsyncSession, key: str) -> ApiKey | None:
+    """The admin key row for a presented key, or ``None``. Expiry is the caller's check."""
+    if not key.startswith(ADMIN_KEY_PREFIX):
+        return None
+    return await session.scalar(
+        select(ApiKey).where(ApiKey.hash == token_hash(key), ApiKey.kind == "admin")
+    )
 
 
 async def admin(session: AsyncSession) -> AdminUser:

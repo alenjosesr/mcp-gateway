@@ -1,0 +1,481 @@
+"""``mcpgw apply`` on the control side: one source's files become servers, sign-ins and apps.
+
+Why this exists: ADR section 7, "Files and the UI don't fight". The rules:
+
+* Adds and changes entries. Everything happens in one transaction: a problem
+  anywhere changes nothing. A dry run is the same transaction, rolled back,
+  so the plan it shows is exactly what a real run does.
+* **A key changes only its own source's entries**, names only its own
+  source's servers in rules (plus servers an admin added to the key), and
+  uses only hosts its source may use. An address another source registered
+  can't be registered again.
+* An app's rules are replaced as a whole.
+* ``prune`` switches entries of the source that are missing from the files to
+  ``pruned`` (never deletes them), and ``apply`` switches a ``pruned`` entry
+  back on when it returns.
+* **An admin's off sticks.** Only ``pruned`` is ever switched back on. ``off``
+  (or ``draft``) is an admin's decision; ``apply`` updates the entry's other
+  fields and leaves it off.
+* Idempotent: an entry whose stored state already matches is not written, so
+  a second ``apply`` changes nothing. That matters for sign-ins in particular:
+  saving one throws its token away.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mcpgw.api.apps import _replace_rules, _rules_out
+from mcpgw.crypto import Vault
+from mcpgw.db.models import AllowedHost, ApiKey, App, Rule, Server, ServerCopy, SignIn
+from mcpgw.egress import LOCAL_HOST_NAMES, host_of
+from mcpgw.registry import files, secret_refs
+from mcpgw.registry.changes import record
+from mcpgw.sign_in import store
+from mcpgw.sign_in.types import parse_settings, to_store
+
+
+@dataclass
+class Change:
+    """One entry that is created, changed, switched on again or pruned."""
+
+    action: str  # create, update, prune
+    kind: str  # host, sign_in, server, app
+    name: str
+    fields: dict[str, dict] = field(default_factory=dict)
+
+    def out(self) -> dict:
+        """As the API returns it."""
+        return {"action": self.action, "kind": self.kind, "name": self.name, "fields": self.fields}
+
+
+@dataclass
+class Result:
+    """What ``apply`` did (or, in a dry run, would do)."""
+
+    source: str
+    changes: list[Change]
+    unchanged: int
+    notes: list[dict]
+    missing: list[dict]
+
+
+def secrets_changed(vault: Vault, row: SignIn, fresh: dict[str, str], settings: Any = None) -> bool:
+    """Whether ``fresh`` secrets differ from the stored ones, after the usual trimming."""
+    settings = settings or parse_settings({**row.settings, "type": row.type})
+    cleaned = store.clean_secrets(row.type, settings, fresh)
+    blob = vault.decrypt_json(row.secret) if row.secret else {}
+    return cleaned["values"] != blob.get("values", {}) or cleaned["headers"] != blob.get(
+        "headers", {}
+    )
+
+
+def _owner(row) -> str:
+    return "was added in the UI" if row.source == files.UI_SOURCE else f"belongs to {row.source}"
+
+
+def _rules(rules: list[dict]) -> list[dict]:
+    """Rules in one order with sorted tools, so two equal sets compare equal."""
+    out = []
+    for r in rules:
+        tools = r.get("tools", "all-approved")
+        rule = {**r, "tools": tools if tools == "all-approved" else sorted(set(tools))}
+        if rule.get("groups"):
+            rule["groups"] = sorted(set(rule["groups"]))
+        out.append(rule)
+    return sorted(out, key=lambda r: json.dumps(r, sort_keys=True))
+
+
+class Applier:
+    """Applies one document for one admin key, inside the caller's transaction."""
+
+    def __init__(self, session: AsyncSession, vault: Vault, key: ApiKey, *, local_setup: bool):
+        self.session, self.vault, self.key, self.local_setup = session, vault, key, local_setup
+        self.problems: list[dict] = []
+        self.notes: list[dict] = []
+        self.changes: dict[tuple[str, str], Change] = {}
+
+    def _problem(self, loc: list, msg: str) -> None:
+        self.problems.append({"loc": loc, "msg": msg})
+
+    def _change(self, kind: str, name: str, action: str = "update") -> Change:
+        return self.changes.setdefault((kind, name), Change(action, kind, name))
+
+    def _set(self, row, kind: str, name: str, attr: str, value: Any, label: str | None = None):
+        before = getattr(row, attr)
+        if before != value:
+            self._change(kind, name).fields[label or attr] = {"before": before, "after": value}
+            setattr(row, attr, value)
+
+    def _fail_if_problems(self) -> None:
+        if self.problems:
+            raise files.Problems(self.problems)
+
+    async def run(self, raw: Any, *, prune: bool) -> Result:
+        """Check everything, then change what differs. Raises ``files.Problems``."""
+        doc = files.parse(raw)
+        src = self.source = doc.source
+        if src != self.key.source:
+            raise files.Problems(
+                [
+                    {
+                        "loc": ["source"],
+                        "msg": f"this admin key belongs to {self.key.source}; "
+                        f"it can't apply files of {src}",
+                    }
+                ]
+            )
+        self.problems = files.check(doc)
+        self._fail_if_problems()
+        self.users = files.used_by(doc)
+        # Two applies of one source at once would interleave; they wait instead.
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"mcpgw-apply:{src}"}
+        )
+        s = self.session
+        self.servers = {r.name: r for r in (await s.scalars(select(Server))).all()}
+        self.sign_ins = {r.name: r for r in (await s.scalars(select(SignIn))).all()}
+        self.apps = {r.name: r for r in (await s.scalars(select(App))).all()}
+        self.copies = {c.server_id: c for c in (await s.scalars(select(ServerCopy))).all()}
+        self.hosts = {h.host: h for h in (await s.scalars(select(AllowedHost))).all()}
+        self._check_owners(doc)
+        self._check_addresses(doc)
+        self._check_rules(doc)
+        self._fail_if_problems()
+        self._apply_hosts(doc)
+        await self._apply_servers(doc)
+        await self._apply_sign_ins(doc)
+        self._link_sign_ins(doc)
+        await self._apply_apps(doc)
+        missing = self._prune(doc, prune)
+        self._fail_if_problems()
+        actor = f"admin key {self.key.name or self.key.prefix} ({src})"
+        for c in self.changes.values():
+            await record(
+                s,
+                actor=actor,
+                action=f"apply-{c.action}",
+                kind=c.kind,
+                name=c.name,
+                before={k: v.get("before") for k, v in c.fields.items()} or None,
+                after={k: v.get("after") for k, v in c.fields.items()} or None,
+            )
+        in_doc = {(k, e.name) for k, sec in _KINDS for e in getattr(doc, sec)}
+        unchanged = len(in_doc - set(self.changes))
+        return Result(src, list(self.changes.values()), unchanged, self.notes, missing)
+
+    # -- checks ------------------------------------------------------------------------
+
+    def _check_owners(self, doc: files.FileDoc) -> None:
+        for kind, section in _KINDS:
+            existing = getattr(self, section)
+            for i, entry in enumerate(getattr(doc, section)):
+                row = existing.get(entry.name)
+                if row is not None and row.source != self.source:
+                    self._problem(
+                        [section, i, "name"],
+                        f"the {_LABEL[kind]} {entry.name} {_owner(row)}; this key can change "
+                        f"only the entries of {self.source}",
+                    )
+
+    def _wanted_hosts(self, doc: files.FileDoc) -> dict[str, dict]:
+        """Every host the files use, with the kind and plain-HTTP choice of its first server."""
+        wanted: dict[str, dict] = {}
+        by_name = {s.name: s for s in doc.servers}
+        for i, s in enumerate(doc.servers):
+            entry = wanted.setdefault(
+                host_of(s.url),
+                {"kind": s.host_kind, "allow_http": False, "loc": ["servers", i, "url"]},
+            )
+            entry["allow_http"] = entry["allow_http"] or s.allow_http
+        users = files.used_by(doc)
+        for i, si in enumerate(doc.sign_ins):
+            if si.type != "service_token" or "token_url" not in si.settings:
+                continue
+            first = next((by_name[n] for n in users[si.name] if n in by_name), None)
+            entry = wanted.setdefault(
+                host_of(str(si.settings["token_url"])),
+                {
+                    "kind": first.host_kind if first else "internal",
+                    "allow_http": False,
+                    "loc": ["sign_ins", i, "settings", "token_url"],
+                },
+            )
+            entry["allow_http"] = entry["allow_http"] or bool(first and first.allow_http)
+        return wanted
+
+    def _check_addresses(self, doc: files.FileDoc) -> None:
+        self.wanted_hosts = self._wanted_hosts(doc)
+        for host, want in self.wanted_hosts.items():
+            row = self.hosts.get(host)
+            if row is None:
+                continue
+            if self.source not in (row.sources or []):
+                self._problem(
+                    want["loc"],
+                    f"the host {host} is allowed for {', '.join(row.sources or []) or 'nobody'} "
+                    f"only; an admin can let {self.source} use it in Settings",
+                )
+            elif want["allow_http"] and not row.allow_http and row.sources != [self.source]:
+                self._problem(
+                    want["loc"],
+                    f"the host {host} doesn't accept plain HTTP, and other sources use it too; "
+                    "an admin can change that in Settings",
+                )
+        for i, s in enumerate(doc.servers):
+            for other in self.servers.values():
+                copy = self.copies.get(other.id)
+                if (
+                    other.name != s.name
+                    and other.source != self.source
+                    and copy is not None
+                    and copy.url == s.url
+                ):
+                    self._problem(
+                        ["servers", i, "url"],
+                        f"this address is already registered as the server {other.name}, "
+                        f"which {_owner(other)}",
+                    )
+
+    def _check_rules(self, doc: files.FileDoc) -> None:
+        own = {s.name for s in doc.servers}
+        extra = set(self.key.servers or [])
+        for i, app in enumerate(doc.apps):
+            for j, rule in enumerate(app.rules):
+                loc = ["apps", i, "rules", j, "server"]
+                row = self.servers.get(rule.server)
+                if rule.server in own:
+                    continue
+                if row is None:
+                    self._problem(loc, f"no server called {rule.server}")
+                elif row.source != self.source and rule.server not in extra:
+                    self._problem(
+                        loc,
+                        f"rules may name only servers of {self.source}; the server "
+                        f"{rule.server} {_owner(row)}. An admin can add it to this key's servers",
+                    )
+
+    # -- changes -----------------------------------------------------------------------
+
+    def _apply_hosts(self, doc: files.FileDoc) -> None:
+        for host, want in self.wanted_hosts.items():
+            allow_http = want["allow_http"] or (self.local_setup and host in LOCAL_HOST_NAMES)
+            row = self.hosts.get(host)
+            if row is None:
+                row = AllowedHost(
+                    host=host, kind=want["kind"], allow_http=allow_http, sources=[self.source]
+                )
+                self.session.add(row)
+                self.hosts[host] = row
+                self._change("host", host, "create").fields.update(
+                    {"kind": {"after": want["kind"]}, "allow_http": {"after": allow_http}}
+                )
+            elif row.sources == [self.source]:  # this source's own host: the files decide
+                self._set(row, "host", host, "kind", want["kind"])
+                self._set(row, "host", host, "allow_http", allow_http)
+
+    def _kept_off(self, kind: str, row) -> None:
+        if row.state == "pruned":
+            self._set(row, kind, row.name, "state", "on")
+        elif row.state != "on":
+            self.notes.append(
+                {
+                    "kind": kind,
+                    "name": row.name,
+                    "msg": "switched off by an admin; apply leaves it off",
+                }
+            )
+
+    async def _apply_servers(self, doc: files.FileDoc) -> None:
+        now = datetime.now(UTC)
+        for s in doc.servers:
+            row = self.servers.get(s.name)
+            values = {
+                "title": s.title or s.name,
+                "description": s.description,
+                "owner": s.owner,
+                "timeout_s": s.timeout_s,
+                "hide_errors": s.hide_errors,
+                "on_change": s.on_change,
+            }
+            if row is None:
+                row = Server(name=s.name, state="on", source=self.source, **values)
+                self.session.add(row)
+                await self.session.flush()
+                copy = ServerCopy(server_id=row.id, url=s.url)
+                self.session.add(copy)
+                await self.session.flush()
+                self.servers[s.name], self.copies[row.id] = row, copy
+                self._change("server", s.name, "create").fields["url"] = {"after": s.url}
+                continue
+            for attr, value in values.items():
+                self._set(row, "server", s.name, attr, value)
+            copy = self.copies[row.id]
+            if copy.url != s.url:
+                self._set(copy, "server", s.name, "url", s.url)
+                copy.status, copy.failures, copy.tools_read_at = "new", 0, None
+                copy.next_check_at = now
+            self._kept_off("server", row)
+            if ("server", s.name) in self.changes:
+                row.updated_at = now
+
+    async def _apply_sign_ins(self, doc: files.FileDoc) -> None:
+        for i, s in enumerate(doc.sign_ins):
+            loc = ["sign_ins", i]
+            refs = dict(s.secrets or {})
+            resolved: dict[str, str] = {}
+            for name, ref in refs.items():
+                try:
+                    resolved[name] = secret_refs.resolve(ref)
+                except secret_refs.RefError as error:
+                    self._problem([*loc, "secrets", name], str(error))
+            if len(resolved) != len(refs):
+                continue
+            settings = parse_settings({**s.settings, "type": s.type})
+            row = self.sign_ins.get(s.name)
+            try:
+                if row is not None and not await self._sign_in_differs(row, s, settings, resolved):
+                    continue
+                saved = await store.save(
+                    self.session,
+                    self.vault,
+                    row=row,
+                    name=s.name,
+                    kind=s.type,
+                    settings_in=s.settings,
+                    secrets=resolved,
+                    used_by=self.users[s.name],
+                )
+            except store.SignInProblem as problem:
+                self._problem(loc, str(problem))
+                continue
+            if row is None:
+                self._change("sign_in", s.name, "create").fields["type"] = {"after": s.type}
+            saved.source, saved.secret_refs = self.source, refs or None
+            self.sign_ins[s.name] = saved
+
+    async def _sign_in_differs(self, row: SignIn, s, settings, resolved: dict) -> bool:
+        """Note what differs between the stored sign-in and the file; True if anything does."""
+        fields = self._change("sign_in", s.name).fields
+        if row.type != s.type:
+            fields["type"] = {"before": row.type, "after": s.type}
+        data, _ = to_store(settings)
+        for key in sorted(set(row.settings) | set(data)):
+            if row.settings.get(key) != data.get(key):
+                before, after = row.settings.get(key), data.get(key)
+                fields[f"settings.{key}"] = {"before": before, "after": after}
+        if (row.secret_refs or {}) != (s.secrets or {}):
+            fields["secret_refs"] = {"before": row.secret_refs, "after": s.secrets or None}
+        if row.type == s.type and secrets_changed(self.vault, row, resolved, settings):
+            fields["secrets"] = {"before": "(stored)", "after": "(new value)"}
+        blob = self.vault.decrypt_json(row.secret) if row.secret else {}
+        wanted = self.users[s.name]
+        if sorted(row.used_by or []) != wanted:
+            fields["used_by"] = {"before": sorted(row.used_by or []), "after": wanted}
+        bound = blob.get("bound", {}).get("servers", {})
+        urls = await store.server_urls(self.session, wanted)
+        if bound != urls and "used_by" not in fields:
+            fields["addresses"] = {"before": bound, "after": urls}
+        if not fields:
+            del self.changes[("sign_in", s.name)]
+            return False
+        return True
+
+    def _link_sign_ins(self, doc: files.FileDoc) -> None:
+        names = {s.name for s in doc.sign_ins}
+        now = datetime.now(UTC)
+        for s in doc.servers:
+            row = self.servers[s.name]
+            new = self.sign_ins.get(s.sign_in) if s.sign_in else None
+            if s.sign_in and new is None:
+                continue  # its sign-in failed; that problem is reported already
+            if row.sign_in_id == (new.id if new else None):
+                continue
+            old = next((r for r in self.sign_ins.values() if r.id == row.sign_in_id), None)
+            if old is not None and old.name not in names:
+                store.unbind_server(self.vault, old, row.name)
+            self._change("server", s.name).fields["sign_in"] = {
+                "before": old.name if old else None,
+                "after": s.sign_in,
+            }
+            row.sign_in_id = new.id if new else None
+            copy = self.copies[row.id]
+            copy.status, copy.failures, copy.next_check_at = "new", 0, now
+
+    async def _apply_apps(self, doc: files.FileDoc) -> None:
+        for a in doc.apps:
+            row = self.apps.get(a.name)
+            wanted = _rules([r.model_dump(exclude_none=True) for r in a.rules])
+            values = {"title": a.title or a.name, "owner": a.owner}
+            values["calls_per_minute"] = a.calls_per_minute
+            if row is None:
+                row = App(name=a.name, state="on", source=self.source, **values)
+                self.session.add(row)
+                await self.session.flush()
+                self.apps[a.name] = row
+                self._change("app", a.name, "create").fields["rules"] = {"after": wanted}
+                await _replace_rules(self.session, row, a.rules)
+            else:
+                for attr, value in values.items():
+                    self._set(row, "app", a.name, attr, value)
+                self._kept_off("app", row)
+                current = _rules(await _rules_out(self.session, row))
+                if current != wanted:
+                    self._change("app", a.name).fields["rules"] = {
+                        "before": current,
+                        "after": wanted,
+                    }
+                    await _replace_rules(self.session, row, a.rules)
+            await self.session.flush()
+            rules = await self.session.scalars(select(Rule).where(Rule.app_id == row.id))
+            for rule in rules.all():
+                rule.source = self.source
+
+    def _prune(self, doc: files.FileDoc, prune: bool) -> list[dict]:
+        """Switch missing entries to ``pruned``, or list them when ``prune`` is off."""
+        missing = []
+        for kind, section in _KINDS:
+            listed = {e.name for e in getattr(doc, section)}
+            for row in getattr(self, section).values():
+                if row.source != self.source or row.name in listed:
+                    continue
+                state = getattr(row, "state", None)
+                if kind == "sign_in":
+                    if prune:
+                        self.notes.append(
+                            {
+                                "kind": kind,
+                                "name": row.name,
+                                "msg": "not in the files; sign-ins have no off switch, so it "
+                                "stays. Delete it in the UI once no server uses it",
+                            }
+                        )
+                    continue
+                if state != "on":
+                    continue  # already pruned, or switched off by an admin
+                if prune:
+                    self._change(kind, row.name, "prune").fields["state"] = {
+                        "before": "on",
+                        "after": "pruned",
+                    }
+                    row.state = "pruned"
+                else:
+                    missing.append({"kind": kind, "name": row.name})
+        return missing
+
+
+_KINDS = (("sign_in", "sign_ins"), ("server", "servers"), ("app", "apps"))
+_LABEL = {"sign_in": "sign-in", "server": "server", "app": "app"}
+
+
+async def apply(
+    session: AsyncSession, vault: Vault, key: ApiKey, raw: Any, *, prune: bool, local_setup: bool
+) -> Result:
+    """Apply one document in the caller's transaction. The caller commits or rolls back."""
+    return await Applier(session, vault, key, local_setup=local_setup).run(raw, prune=prune)

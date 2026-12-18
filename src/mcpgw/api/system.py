@@ -6,12 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
 from mcpgw import __version__
 from mcpgw.api.deps import Admin, Session, State
 from mcpgw.db.models import AllowedHost, App, GatewayCopy
+from mcpgw.names import check_name
 from mcpgw.registry.changes import record
 from mcpgw.rules import explain
 
@@ -26,11 +27,23 @@ class TryIn(BaseModel):
 
 
 class HostIn(BaseModel):
-    """An allowed host."""
+    """An allowed host, and the sources whose files may use it (``ui`` is the web UI)."""
 
     host: str
     kind: Literal["internal", "public"] = "internal"
     allow_http: bool = False
+    sources: list[str] | None = Field(
+        default=None, description="Keep the current list when left out; new hosts get ['ui']"
+    )
+
+    @field_validator("sources")
+    @classmethod
+    def _sources(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        for source in value:
+            check_name("Source", source)
+        return sorted(set(value))
 
 
 @router.post("/try")
@@ -95,10 +108,17 @@ async def add_host(body: HostIn, session: Session, user: Admin) -> dict:
     row = await session.get(AllowedHost, host)
     if row is None:
         session.add(
-            AllowedHost(host=host, kind=body.kind, allow_http=body.allow_http, sources=["ui"])
+            AllowedHost(
+                host=host,
+                kind=body.kind,
+                allow_http=body.allow_http,
+                sources=body.sources if body.sources is not None else ["ui"],
+            )
         )
     else:
         row.kind, row.allow_http = body.kind, body.allow_http
+        if body.sources is not None:
+            row.sources = body.sources
     await record(
         session, actor=user, action="allow-host", kind="host", name=host, after=body.model_dump()
     )

@@ -1,0 +1,631 @@
+"""Configuration in Git, end to end: admin keys, ``mcpgw apply``, ``propose`` and ``export``.
+
+Real processes throughout: two gateway copies on an empty database, the
+sample servers, and ``mcpgw`` itself as a command, as a pipeline runs it. The
+first test is release 2's "done when" check: from an empty database, a folder
+of files plus one approval gives an app a working ``/mcp`` call. The tests in
+this module build on each other in file order, like the pipeline would.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import httpx2
+import pytest
+import yaml
+from fastmcp import Client
+
+from tests.conftest import LOGS
+from tests.helpers import (
+    ROOT,
+    SAMPLE_CLIENT_SECRET,
+    SAMPLE_DOCS_KEY,
+    Proc,
+    Stack,
+    eventually,
+    free_port,
+    wait_http,
+)
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+SOURCE = "support-platform"
+TOKEN_VAR = "MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET"
+
+
+@pytest.fixture(scope="module")
+def secrets_dir(tmp_path_factory) -> Path:
+    folder = tmp_path_factory.mktemp("secrets")
+    (folder / SOURCE).mkdir()
+    (folder / SOURCE / "docs-key").write_text(SAMPLE_DOCS_KEY + "\n")
+    (folder / "team-b").mkdir()
+    (folder / "team-b" / "key").write_text("team-b-secret\n")
+    return folder
+
+
+@pytest.fixture(scope="module")
+def gstack(pg, samples, secrets_dir):
+    """Two copies on an empty database; control can read support-platform's secrets."""
+    s = Stack(
+        pg,
+        LOGS / "test_gitops",
+        extra_env={
+            "MCPGW_SECRETS_DIR": str(secrets_dir),
+            TOKEN_VAR: SAMPLE_CLIENT_SECRET,
+            "MCPGW_SECRET_TEAM_B__KEY": "team-b-secret",
+            "MCPGW_SECRET_REFRESH": "1s",
+        },
+    ).start()
+    yield s
+    s.stop()
+
+
+def admin_key(stack, source=SOURCE, permissions=("apply",), **extra) -> str:
+    body = {"name": f"ci-{source}", "source": source, "permissions": list(permissions), **extra}
+    r = stack.api("POST", "/api/admin-keys", json=body)
+    assert r.status_code == 201, r.text
+    assert r.headers["cache-control"] == "no-store"
+    return r.json()["key"]
+
+
+@pytest.fixture(scope="module")
+def key(gstack) -> str:
+    return admin_key(gstack)
+
+
+def mcpgw(stack, key: str, *args: str) -> subprocess.CompletedProcess:
+    """Run ``mcpgw`` as a pipeline would: the address and key in the environment."""
+    env = {**os.environ, "MCPGW_URL": stack.url(), "MCPGW_ADMIN_KEY": key}
+    return subprocess.run(
+        [sys.executable, "-m", "mcpgw.cli", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        cwd=ROOT,
+    )
+
+
+def files_for(samples, *, docs_title="Docs", rules=None, extra_servers=()) -> dict[str, dict]:
+    """support-platform's folder: two sign-ins, two servers, one app."""
+    return {
+        "sign-ins.yaml": {
+            "source": SOURCE,
+            "sign_ins": [
+                {
+                    "name": "tickets-token",
+                    "type": "service_token",
+                    "settings": {
+                        "token_url": f"{samples.tokens}/oauth/token",
+                        "client_id": "support-platform",
+                        "send_credentials": "headers",
+                        "credential_names": {"id": "X-Client-Id", "secret": "X-Client-Secret"},
+                        "response": {"token": "serviceAccessToken", "expires_in": "expires_in"},
+                    },
+                    "secrets": {"client_secret": f"${{env:{TOKEN_VAR}}}"},
+                },
+                {
+                    "name": "docs-key",
+                    "type": "fixed",
+                    "settings": {"header": "X-Api-Key", "prefix": ""},
+                    "secrets": {"value": f"${{file:{SOURCE}/docs-key}}"},
+                },
+            ],
+        },
+        "servers.yaml": {
+            "source": SOURCE,
+            "servers": [
+                {
+                    "name": "tickets",
+                    "title": "Tickets",
+                    "url": f"http://127.0.0.1:{samples.tickets_port}/mcp",
+                    "sign_in": "tickets-token",
+                    "allow_http": True,
+                },
+                {
+                    "name": "docs",
+                    "title": docs_title,
+                    "url": f"http://127.0.0.1:{samples.docs_port}/mcp",
+                    "sign_in": "docs-key",
+                    "allow_http": True,
+                },
+                *extra_servers,
+            ],
+        },
+        "apps.yaml": {
+            "source": SOURCE,
+            "apps": [
+                {
+                    "name": "support-assistant",
+                    "owner": "support-platform",
+                    "rules": rules
+                    or [
+                        {"server": "tickets", "tools": ["get_ticket", "search_tickets"]},
+                        {"server": "docs", "tools": "all-approved"},
+                    ],
+                }
+            ],
+        },
+    }
+
+
+def write_folder(folder: Path, content: dict[str, dict]) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("*.yaml"):
+        old.unlink()
+    for name, data in content.items():
+        (folder / name).write_text(yaml.safe_dump(data, sort_keys=False))
+    return folder
+
+
+def db(stack, pg, statement: str) -> str:
+    return pg.sql(statement, db=stack.db_url.rsplit("/", 1)[-1])
+
+
+async def test_done_when_files_and_one_approval_give_an_app_a_working_call(
+    gstack, key, samples, tmp_path_factory
+):
+    folder = write_folder(tmp_path_factory.mktemp("gitops"), files_for(samples))
+    run = mcpgw(gstack, key, "apply", "-f", str(folder))
+    assert run.returncode == 0, run.stderr
+    for line in ("+ sign-in  tickets-token", "+ server   tickets", "+ app      support-assistant"):
+        assert line in run.stdout
+    assert "Applied: 6 to create" in run.stdout  # 2 sign-ins, 2 servers, 1 app, 1 host
+
+    servers = {s["name"]: s for s in gstack.api("GET", "/api/servers").json()}
+    assert servers["tickets"]["source"] == SOURCE and servers["tickets"]["state"] == "on"
+
+    # The health checks read the tools; nothing reaches an app before approval.
+    async def both_listed():
+        return await _pending(gstack, "tickets") and await _pending(gstack, "docs")
+
+    await eventually(both_listed, timeout=30)
+    gstack.approve_all()
+
+    # Keys are secrets, so they never live in Git: the admin makes one in the UI.
+    r = gstack.api("POST", "/api/apps/support-assistant/keys", json={"name": "first"})
+    assert r.status_code == 201, r.text
+    app_key = r.json()["key"]
+    gstack.wait_for_key(app_key)
+    for port in gstack.ports:  # both copies serve it
+
+        async def works(port=port):
+            async with Client(f"http://localhost:{port}/mcp", auth=app_key) as c:
+                names = {t.name for t in await c.list_tools()}
+                if "tickets_get_ticket" not in names or "docs_get_page" not in names:
+                    return False
+                ticket = await c.call_tool("tickets_get_ticket", {"number": 1})
+                page = await c.call_tool("docs_get_page", {"name": "start"})
+                return ticket.data["title"] == "Printer on fire" and page.content
+
+        assert await eventually(works, timeout=20)
+        async with Client(f"http://localhost:{port}/mcp", auth=app_key) as c:
+            assert "tickets_delete_ticket" not in {t.name for t in await c.list_tools()}
+
+
+async def _pending(stack, server: str) -> bool:
+    return any(a["server"] == server for a in stack.api("GET", "/api/approvals").json())
+
+
+async def test_a_second_apply_changes_nothing_and_keeps_the_token(
+    gstack, key, samples, tmp_path_factory, pg
+):
+    folder = write_folder(tmp_path_factory.mktemp("gitops"), files_for(samples))
+    before = db(gstack, pg, "SELECT name, updated_at FROM sign_in ORDER BY name")
+    changes = db(gstack, pg, "SELECT count(*) FROM change_log")
+    run = mcpgw(gstack, key, "apply", "-f", str(folder))
+    assert run.returncode == 0, run.stderr
+    assert "No changes: everything matches the files (5 entries)." in run.stdout
+    # Saving a sign-in would throw its token away; an unchanged one isn't saved.
+    assert db(gstack, pg, "SELECT name, updated_at FROM sign_in ORDER BY name") == before
+    assert db(gstack, pg, "SELECT count(*) FROM change_log") == changes
+
+
+async def test_a_changed_file_shows_its_diff_and_dry_run_changes_nothing(
+    gstack, key, samples, tmp_path_factory
+):
+    changed = files_for(
+        samples,
+        docs_title="Company docs",
+        rules=[
+            {"server": "tickets", "tools": ["get_ticket"]},
+            {"server": "docs", "tools": "all-approved"},
+        ],
+    )
+    folder = write_folder(tmp_path_factory.mktemp("gitops"), changed)
+    dry = mcpgw(gstack, key, "apply", "-f", str(folder), "--dry-run")
+    assert dry.returncode == 0, dry.stderr
+    assert "dry run, nothing was changed" in dry.stdout
+    assert "~ server   docs  change" in dry.stdout
+    assert "title: Docs -> Company docs" in dry.stdout
+    assert "rule - tickets: get_ticket, search_tickets" in dry.stdout
+    assert "rule + tickets: get_ticket" in dry.stdout
+    assert "Plan: 0 to create, 2 to change" in dry.stdout
+    assert gstack.api("GET", "/api/servers/docs").json()["title"] == "Docs"
+
+    run = mcpgw(gstack, key, "apply", "-f", str(folder))
+    assert run.returncode == 0, run.stderr
+    assert "Applied: 0 to create, 2 to change" in run.stdout
+    assert gstack.api("GET", "/api/servers/docs").json()["title"] == "Company docs"
+    rules = gstack.api("GET", "/api/apps/support-assistant").json()["rules"]
+    assert {"server": "tickets", "tools": ["get_ticket"]} in rules
+    changes = gstack.api("GET", "/api/activity/changes").json()
+    assert any(
+        c["action"] == "apply-update" and c["name"] == "docs" and SOURCE in c["actor"]
+        for c in changes
+    )
+
+
+async def test_an_admin_can_switch_a_file_entry_off_but_not_edit_it_and_apply_keeps_it_off(
+    gstack, key, samples, tmp_path_factory
+):
+    for path, what in (("/api/servers/docs", "server"), ("/api/apps/support-assistant", "app")):
+        r = gstack.api("PATCH", path, json={"title": "renamed in the UI"})
+        assert r.status_code == 409 and "change it there" in r.json()["detail"], what
+        assert gstack.api("DELETE", path).status_code == 409
+        assert gstack.api("PATCH", path, json={"state": "off"}).status_code == 200
+    assert gstack.api("PUT", "/api/apps/support-assistant/rules", json=[]).status_code == 409
+
+    # The files change something else on both; apply updates it and leaves both off.
+    content = files_for(samples, docs_title="Docs again")
+    content["apps.yaml"]["apps"][0]["calls_per_minute"] = 300
+    folder = write_folder(tmp_path_factory.mktemp("gitops"), content)
+    run = mcpgw(gstack, key, "apply", "-f", str(folder), "--prune")
+    assert run.returncode == 0, run.stderr
+    assert "! server   docs  switched off by an admin; apply leaves it off" in run.stdout
+    assert "! app      support-assistant  switched off by an admin" in run.stdout
+    assert gstack.api("GET", "/api/servers/docs").json()["state"] == "off"
+    app = gstack.api("GET", "/api/apps/support-assistant").json()
+    assert app["state"] == "off" and app["calls_per_minute"] == 300
+
+    # The admin's own off can be undone by the admin.
+    for path in ("/api/servers/docs", "/api/apps/support-assistant"):
+        assert gstack.api("PATCH", path, json={"state": "on"}).status_code == 200
+
+
+async def test_prune_switches_missing_entries_off_and_a_returning_one_on(
+    gstack, key, samples, tmp_path_factory
+):
+    extra = {"name": "legacy", "url": "http://legacy.invalid/mcp", "allow_http": True}
+    with_legacy = files_for(samples, extra_servers=[extra])
+    folder = write_folder(tmp_path_factory.mktemp("gitops"), with_legacy)
+    assert mcpgw(gstack, key, "apply", "-f", str(folder)).returncode == 0
+    assert gstack.api("GET", "/api/servers/legacy").json()["state"] == "on"
+
+    without = write_folder(
+        tmp_path_factory.mktemp("gitops"), files_for(samples, docs_title="Docs again")
+    )
+    run = mcpgw(gstack, key, "apply", "-f", str(without))
+    assert "Not in these files: server legacy. Apply with --prune" in run.stdout
+    assert gstack.api("GET", "/api/servers/legacy").json()["state"] == "on"
+    run = mcpgw(gstack, key, "apply", "-f", str(without), "--prune")
+    assert run.returncode == 0, run.stderr
+    assert "- server   legacy  switch off: not in the files" in run.stdout
+    assert gstack.api("GET", "/api/servers/legacy").json()["state"] == "pruned"
+    # Pruned is not the admin's off: the admin can't switch it on, but may delete it.
+    r = gstack.api("PATCH", "/api/servers/legacy", json={"state": "on"})
+    assert r.status_code == 409 and "Add it back" in r.json()["detail"]
+
+    run = mcpgw(gstack, key, "apply", "-f", str(folder), "--prune")
+    assert run.returncode == 0, run.stderr
+    assert "state: pruned -> on" in run.stdout
+    assert gstack.api("GET", "/api/servers/legacy").json()["state"] == "on"
+
+    assert mcpgw(gstack, key, "apply", "-f", str(without), "--prune").returncode == 0
+    assert gstack.api("DELETE", "/api/servers/legacy").status_code == 200
+
+
+async def test_an_admins_off_sticks_across_prune_and_return(gstack, key, samples, tmp_path_factory):
+    extra = {"name": "held", "url": "http://held.invalid/mcp", "allow_http": True}
+    folder = write_folder(
+        tmp_path_factory.mktemp("gitops"),
+        files_for(samples, docs_title="Docs again", extra_servers=[extra]),
+    )
+    without = write_folder(
+        tmp_path_factory.mktemp("gitops"), files_for(samples, docs_title="Docs again")
+    )
+    assert mcpgw(gstack, key, "apply", "-f", str(folder)).returncode == 0
+    assert gstack.api("PATCH", "/api/servers/held", json={"state": "off"}).status_code == 200
+    # Prune leaves the admin's off alone, and the entry's return doesn't switch it on.
+    run = mcpgw(gstack, key, "apply", "-f", str(without), "--prune")
+    assert "held" not in run.stdout
+    assert gstack.api("GET", "/api/servers/held").json()["state"] == "off"
+    run = mcpgw(gstack, key, "apply", "-f", str(folder), "--prune")
+    assert "switched off by an admin" in run.stdout
+    assert gstack.api("GET", "/api/servers/held").json()["state"] == "off"
+
+
+async def test_a_key_cannot_touch_another_sources_entries_servers_or_hosts(
+    gstack, samples, tmp_path_factory
+):
+    team_b = admin_key(gstack, "team-b")
+    folder = tmp_path_factory.mktemp("team-b")
+
+    def apply(text: str) -> subprocess.CompletedProcess:
+        (folder / "team-b.yaml").write_text(textwrap.dedent(text))
+        return mcpgw(gstack, team_b, "apply", "-f", str(folder / "team-b.yaml"))
+
+    # Another source's server, by name. The message points at the file and line.
+    run = apply(
+        """\
+        source: team-b
+        servers:
+          - name: docs
+            url: http://docs-b.invalid/mcp
+        """
+    )
+    assert run.returncode == 1
+    assert "team-b.yaml:3: the server docs belongs to support-platform" in run.stderr
+    assert "Nothing was changed" in run.stderr
+
+    # Another source's host, and another source's files.
+    run = apply(
+        f"""\
+        source: team-b
+        servers:
+          - name: tickets-b
+            url: http://127.0.0.1:{samples.tickets_port}/other
+        """
+    )
+    assert "team-b.yaml:4: the host 127.0.0.1 is allowed for support-platform only" in run.stderr
+    run = apply("source: support-platform\n")
+    assert (
+        run.returncode == 1 and "belongs to team-b; it can't apply files of support" in run.stderr
+    )
+
+    # Even on a shared host, an address another source registered stays theirs.
+    r = gstack.api(
+        "POST",
+        "/api/settings/hosts",
+        json={"host": "127.0.0.1", "allow_http": True, "sources": [SOURCE, "team-b"]},
+    )
+    assert r.status_code == 201, r.text
+    run = apply(
+        f"""\
+        source: team-b
+        servers:
+          - name: tickets-b
+            url: http://127.0.0.1:{samples.tickets_port}/mcp
+            allow_http: true
+        """
+    )
+    assert (
+        "already registered as the server tickets, which belongs to support-platform" in run.stderr
+    )
+
+    # Rules may name only the source's servers, unless an admin added one to the key.
+    rule_on_docs = """\
+        source: team-b
+        apps:
+          - name: helper-b
+            rules:
+              - server: docs
+                tools: all-approved
+        """
+    run = apply(rule_on_docs)
+    assert "team-b.yaml:5: rules may name only servers of team-b" in run.stderr
+    shared = admin_key(gstack, "team-b", servers=["docs"])
+    (folder / "team-b.yaml").write_text(textwrap.dedent(rule_on_docs))
+    run = mcpgw(gstack, shared, "apply", "-f", str(folder / "team-b.yaml"))
+    assert run.returncode == 0, run.stderr
+
+    # Another team's secrets, by variable or by file, and UI entries.
+    run = apply(
+        """\
+        source: team-b
+        sign_ins:
+          - name: borrowed
+            type: fixed
+            secrets:
+              value: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}
+          - name: borrowed-file
+            type: fixed
+            secrets:
+              value: ${file:team-b/../support-platform/docs-key}
+        """
+    )
+    assert (
+        "team-b.yaml:6: the variable 'MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET' must start"
+        in run.stderr
+    )
+    assert (
+        "team-b.yaml:10: 'team-b/../support-platform/docs-key' must not contain '..'" in run.stderr
+    )
+    gstack.api("POST", "/api/apps", json={"name": "made-in-ui"})
+    run = apply("source: team-b\napps:\n  - name: made-in-ui\n")
+    assert "the app made-in-ui was added in the UI" in run.stderr
+    assert gstack.api("GET", "/api/apps/helper-b").json()["source"] == "team-b"
+
+
+async def test_expired_and_unknown_admin_keys_are_refused(gstack, pg):
+    old = admin_key(gstack, "team-c", days=1)
+    db(
+        gstack,
+        pg,
+        "UPDATE api_key SET expires_at = now() - interval '1 day' WHERE source = 'team-c'",
+    )
+    run = mcpgw(gstack, old, "export")
+    assert run.returncode == 1 and "expired on" in run.stderr
+    run = mcpgw(gstack, "mgwa_not-a-real-key", "export")
+    assert run.returncode == 1 and "needs an admin key" in run.stderr
+
+
+async def test_each_kind_of_key_is_refused_on_the_others_api(gstack, key):
+    app_key = gstack.add_app("plain-app", [])
+    url = gstack.url()
+    # A JWT-shaped bearer, as a company token for /mcp would look.
+    jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhcHAiLCJhdWQiOiJodHRwOi8vbG9jYWxob3N0L21jcCJ9.c2ln"
+    for token in (app_key, jwt, f"mgwa_{app_key[4:]}"):
+        for method, path in (
+            ("POST", "/api/apply"),
+            ("GET", "/api/export"),
+            ("GET", "/api/whoami"),
+        ):
+            r = httpx2.request(
+                method,
+                url + path,
+                json={"source": SOURCE},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 401, (token[:6], path, r.text)
+    # The admin key: not on /mcp, and not on the UI's admin API.
+    for port in gstack.ports:
+        r = httpx2.post(
+            f"http://localhost:{port}/mcp/",
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        assert r.status_code == 401
+    for method, path in (
+        ("GET", "/api/servers"),
+        ("POST", "/api/apps"),
+        ("GET", "/api/admin-keys"),
+    ):
+        r = httpx2.request(
+            method,
+            url + path,
+            json={"name": "x"},
+            headers={"Authorization": f"Bearer {key}", "x-mcpgw-csrf": "1"},
+        )
+        assert r.status_code == 401, path
+    # And each permission is its own.
+    proposer = admin_key(gstack, permissions=["propose"])
+    r = httpx2.post(
+        url + "/api/apply", json={"source": SOURCE}, headers={"Authorization": f"Bearer {proposer}"}
+    )
+    assert r.status_code == 403 and "may not apply" in r.json()["detail"]
+    r = httpx2.post(
+        url + "/api/propose",
+        json={"server": "tickets", "url": "http://x/mcp", "tools": []},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r.status_code == 403 and "may not propose" in r.json()["detail"]
+
+
+async def test_admin_keys_are_listed_without_the_key_audited_and_revocable(gstack, pg):
+    secret = admin_key(gstack, "team-d", permissions=["apply", "propose"], days=30)
+    keys = gstack.api("GET", "/api/admin-keys").json()
+    mine = next(k for k in keys if k["source"] == "team-d")
+    assert mine["permissions"] == ["apply", "propose"] and secret not in str(keys)
+    assert secret.startswith(mine["prefix"])
+    stored = db(gstack, pg, "SELECT hash FROM api_key WHERE source = 'team-d'")
+    assert stored and secret not in stored and len(stored) == 64
+    assert (
+        httpx2.get(
+            gstack.url() + "/api/whoami", headers={"Authorization": f"Bearer {secret}"}
+        ).json()["source"]
+        == "team-d"
+    )
+    assert gstack.api("DELETE", f"/api/admin-keys/{mine['id']}").status_code == 200
+    r = httpx2.get(gstack.url() + "/api/whoami", headers={"Authorization": f"Bearer {secret}"})
+    assert r.status_code == 401
+    actions = {(c["action"], c["kind"]) for c in gstack.api("GET", "/api/activity/changes").json()}
+    assert {("create", "admin_key"), ("revoke", "admin_key")} <= actions
+
+
+async def test_a_replaced_secret_file_is_read_again(gstack, pg, secrets_dir):
+    """Control reads references again (every second here, every minute by default)."""
+    path = secrets_dir / SOURCE / "docs-key"
+    before = int(db(gstack, pg, "SELECT count(*) FROM change_log WHERE action = 'refresh-secret'"))
+    path.write_text("a-replaced-key\n")
+    try:
+
+        async def refreshed():
+            n = db(gstack, pg, "SELECT count(*) FROM change_log WHERE action = 'refresh-secret'")
+            return int(n) > before
+
+        await eventually(refreshed, timeout=15)
+    finally:
+        path.write_text(SAMPLE_DOCS_KEY + "\n")
+
+    async def back():
+        n = db(gstack, pg, "SELECT count(*) FROM change_log WHERE action = 'refresh-secret'")
+        return int(n) >= before + 2
+
+    await eventually(back, timeout=15)
+    assert gstack.api("POST", "/api/servers/docs/test").json()["ok"]
+
+
+@pytest.fixture
+def staging(samples, tmp_path):
+    """A second ticket server, as a pipeline's test address, with a new description."""
+    port = free_port()
+    env = {
+        "SAMPLE_TOKENS_URL": samples.tokens,
+        "SAMPLE_TEST_HOOKS": "1",
+        "HOST": "127.0.0.1",
+        "PORT": str(port),
+    }
+    proc = Proc(
+        "staging", [sys.executable, "samples/tickets.py"], env, tmp_path / "staging.log"
+    ).start()
+    try:
+        wait_http(f"http://127.0.0.1:{port}/mcp")
+        httpx2.post(f"http://127.0.0.1:{port}/control", json={"suffix": " Now with history."})
+        token = httpx2.post(
+            f"{samples.tokens}/oauth/token",
+            headers={"X-Client-Id": "support-platform", "X-Client-Secret": SAMPLE_CLIENT_SECRET},
+        ).json()["serviceAccessToken"]
+        yield f"http://127.0.0.1:{port}/mcp", token
+    finally:
+        proc.stop()
+
+
+async def test_propose_puts_new_definitions_up_for_review_before_the_rollout(gstack, staging):
+    url, token = staging
+    proposer = admin_key(gstack, permissions=["propose"])
+    args = ("propose", "tickets", "--url", url, "--header", f"Authorization: Bearer {token}")
+    run = mcpgw(gstack, proposer, *args, "--fail-if-pending")
+    assert run.returncode == 4, run.stderr
+    assert "get_ticket: waits for review (new)" in run.stdout
+    assert "search_tickets: approved" in run.stdout
+    item = next(a for a in gstack.api("GET", "/api/approvals").json() if a["tool"] == "get_ticket")
+    assert "Now with history." in item["definition"]["description"]
+    assert item["previous"] and "Now with history." not in item["previous"]["description"]
+    assert url in item["proposed_by"] and item["refuses_old_inputs"] == []
+    # Apps still get the approved text: the production server didn't change.
+    tools = {t["tool"]: t for t in gstack.api("GET", "/api/tools").json()}
+    assert "history" not in tools["get_ticket"]["description"]
+
+    gstack.approve_all("tickets")
+    run = mcpgw(gstack, proposer, *args, "--fail-if-pending")
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "all approved" in run.stdout
+    # A server of another source can't be proposed for.
+    other = admin_key(gstack, "team-b", permissions=["propose"])
+    run = mcpgw(gstack, other, *args)
+    assert run.returncode == 1 and "isn't one of team-b's" in run.stderr
+
+
+async def test_export_writes_the_approved_state_the_same_way_every_time(gstack, key, pg, tmp_path):
+    first, second = tmp_path / "one.yaml", tmp_path / "two.yaml"
+    assert mcpgw(gstack, key, "export", "-o", str(first)).returncode == 0
+    assert mcpgw(gstack, key, "export", "--source", SOURCE, "-o", str(second)).returncode == 0
+    assert first.read_bytes() == second.read_bytes()
+    data = yaml.safe_load(first.read_text())
+    exported = {
+        (server, tool, d["fingerprint"])
+        for server, entry in data["servers"].items()
+        for tool, defs in entry["tools"].items()
+        for d in defs
+    }
+    rows = db(
+        gstack,
+        pg,
+        "SELECT s.name, d.original_name, d.fingerprint FROM tool_definition d "
+        "JOIN server s ON s.id = d.server_id "
+        "WHERE s.source = 'support-platform' AND d.state = 'approved'",
+    )
+    assert exported == {tuple(line.split("|")) for line in rows.splitlines()}
+    assert {"tickets", "docs"} <= set(data["servers"])
+    assert "made-in-ui" not in first.read_text()
+    run = mcpgw(gstack, key, "export", "--source", "team-b")
+    assert run.returncode == 1 and "can export only that source" in run.stderr

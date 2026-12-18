@@ -24,6 +24,7 @@ from mcpgw.db.models import (
 )
 from mcpgw.egress import LOCAL_HOST_NAMES, host_of
 from mcpgw.names import check_name
+from mcpgw.registry import managed
 from mcpgw.registry.changes import record
 from mcpgw.registry.snapshot import TOKEN_TYPES, binding_problem
 from mcpgw.registry.snapshot import _sign_in as sign_in_snap
@@ -271,6 +272,8 @@ async def add_server(body: ServerIn, session: Session, state: State, user: Admin
             row = await session.scalar(select(SignIn).where(SignIn.name == choice.name))
             if row is None:
                 raise HTTPException(404, f"No sign-in is called {choice.name}.")
+            if problem := managed.edit_problem("sign-in", row):
+                raise HTTPException(409, problem)
             await store.bind_server(session, state.vault, row, body.name, body.url, choice.secrets)
             await store.drop_token(session, row)
             server.sign_in_id = row.id
@@ -358,12 +361,12 @@ async def change_server(
     """Change a server. A new address must be confirmed or needs the secret again."""
     server = await _get(session, name)
     before = {"state": server.state, "title": server.title}
-    if server.source != "ui" and body.model_dump(exclude_unset=True).keys() - {"state"}:
-        raise HTTPException(
-            409,
-            f"This server comes from the file source {server.source}; "
-            "change it there. Admins can still switch it off.",
-        )
+    if body.model_dump(exclude_unset=True).keys() - {"state"} and (
+        problem := managed.edit_problem("server", server)
+    ):
+        raise HTTPException(409, problem)
+    if problem := managed.switch_problem("server", server, body.state):
+        raise HTTPException(409, problem)
     for field in (
         "title",
         "description",
@@ -422,6 +425,8 @@ async def _change_sign_in(
         new = await session.scalar(select(SignIn).where(SignIn.name == name))
         if new is None:
             raise HTTPException(404, f"No sign-in is called {name}.")
+        if new.source != server.source and (problem := managed.edit_problem("sign-in", new)):
+            raise HTTPException(409, problem)
     if new is not None and new.id == server.sign_in_id:
         return
     copy = await _copy(session, server)
@@ -504,6 +509,8 @@ async def confirm_address(name: str, session: Session, state: State, user: Admin
 async def delete_server(name: str, session: Session, state: State, user: Admin) -> dict:
     """Delete a server with its rules and approvals. A new one with this name starts fresh."""
     server = await _get(session, name)
+    if problem := managed.delete_problem("server", server):
+        raise HTTPException(409, problem)
     if server.sign_in_id and (row := await session.get(SignIn, server.sign_in_id)):
         store.unbind_server(state.vault, row, server.name)
     await session.delete(server)

@@ -39,7 +39,18 @@ from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST
 
 from mcpgw import __version__, egress, secret_files, telemetry
-from mcpgw.api import activity, approvals, apps, auth, notifications, servers, sign_ins, system
+from mcpgw.api import (
+    activity,
+    admin_keys,
+    approvals,
+    apps,
+    auth,
+    gitops,
+    notifications,
+    servers,
+    sign_ins,
+    system,
+)
 from mcpgw.api.deps import ControlState
 from mcpgw.crypto import Vault
 from mcpgw.db.engine import Database
@@ -59,6 +70,7 @@ from mcpgw.logs import setup_logging
 from mcpgw.maintenance import Housekeeper, ensure_partitions
 from mcpgw.notify.delivery import Notifier
 from mcpgw.registry.holder import SnapshotHolder
+from mcpgw.registry.secret_refs import SecretRefresher
 from mcpgw.settings import Settings
 from mcpgw.sign_in.renewal import TokenKeeper
 
@@ -256,6 +268,7 @@ def create_app(settings: Settings) -> FastAPI:
     telemetry.watch(holder, keeper, gateway_state.calllog if gateway_state else None)
     # Only control sends notifications: gateway copies never wait for a webhook.
     notifier = Notifier(settings, db, vault)
+    refresher = SecretRefresher(db, vault, settings.secret_refresh.total_seconds())
     if not settings.runs_gateway:
 
         async def keep_hosts(new, old) -> None:
@@ -287,6 +300,7 @@ def create_app(settings: Settings) -> FastAPI:
             if settings.runs_control:
                 checker.start()
                 notifier.start()
+                refresher.start()
             housekeeper.start()
             ready["ok"] = not ready["stopping"]
             log.info(
@@ -300,6 +314,7 @@ def create_app(settings: Settings) -> FastAPI:
                 await housekeeper.stop()
                 await checker.stop()
                 await notifier.stop()
+                await refresher.stop()
                 await holder.stop()
                 if gateway_state:
                     await gateway_state.calllog.stop()
@@ -379,7 +394,18 @@ def create_app(settings: Settings) -> FastAPI:
         app.mount("/mcp", mcp_app)
     if settings.runs_control:
         app.state.control = ControlState(settings, db, vault, keeper, holder, checker)
-        for module in (auth, servers, sign_ins, approvals, apps, activity, system, notifications):
+        for module in (
+            auth,
+            servers,
+            sign_ins,
+            approvals,
+            apps,
+            activity,
+            system,
+            notifications,
+            admin_keys,
+            gitops,
+        ):
             app.include_router(module.router)
         _mount_ui(app, settings.ui_dir or UI_DIR)
     return app

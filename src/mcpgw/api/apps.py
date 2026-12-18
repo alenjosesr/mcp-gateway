@@ -15,6 +15,7 @@ from mcpgw import budget, identity
 from mcpgw.api.deps import Admin, Session, State
 from mcpgw.db.models import ApiKey, App, CallStats, Rule, Server
 from mcpgw.names import check_name
+from mcpgw.registry import managed
 from mcpgw.registry.changes import record
 
 router = APIRouter(prefix="/api/apps", tags=["apps"])
@@ -353,6 +354,10 @@ async def change_app(name: str, body: AppPatch, session: Session, user: Admin) -
     """Change an app, or switch it off."""
     app = await _get(session, name)
     changes = body.model_dump(exclude_unset=True)
+    if changes.keys() - {"state"} and (problem := managed.edit_problem("app", app)):
+        raise HTTPException(409, problem)
+    if problem := managed.switch_problem("app", app, body.state):
+        raise HTTPException(409, problem)
     for field, value in changes.items():
         setattr(app, field, value)
     await record(session, actor=user, action="update", kind="app", name=name, after=changes)
@@ -364,6 +369,8 @@ async def change_app(name: str, body: AppPatch, session: Session, user: Admin) -
 async def set_rules(name: str, rules: list[RuleIn], session: Session, user: Admin) -> dict:
     """Replace all rules of an app."""
     app = await _get(session, name)
+    if problem := managed.edit_problem("app", app):
+        raise HTTPException(409, problem)
     await _replace_rules(session, app, rules)
     await record(
         session,
@@ -430,6 +437,8 @@ async def delete_key(name: str, key_id: str, session: Session, user: Admin) -> d
 async def delete_app(name: str, session: Session, user: Admin) -> dict:
     """Delete an app, its rules and keys."""
     app = await _get(session, name)
+    if problem := managed.delete_problem("app", app):
+        raise HTTPException(409, problem)
     await session.delete(app)
     await record(session, actor=user, action="delete", kind="app", name=name)
     await session.commit()
