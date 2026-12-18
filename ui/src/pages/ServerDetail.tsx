@@ -445,6 +445,9 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
       if (newIsHttp && allowHttp) await post("/api/settings/hosts", { host: newHost, kind: "internal", allow_http: true });
       return patch(`/api/servers/${enc(server.name)}`, {
         ...v,
+        // Sent only when changed: automatic approval was chosen for the old address,
+        // and the gateway switches it off with a new one unless it is chosen again.
+        on_change: v.on_change !== initial.on_change ? v.on_change : undefined,
         url: urlChanged ? v.url.trim() : undefined,
         timeout_s: Number(v.timeout_s),
         max_in_flight: Number(v.max_in_flight),
@@ -504,7 +507,10 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
               {(p) => <Input {...p} type="number" min={1} max={10000} value={v.max_in_flight} onChange={(e) => setV({ ...v, max_in_flight: Number(e.target.value) })} />}
             </Field>
           </div>
-          <Field label="When a tool changes">
+          <Field
+            label="When a tool changes"
+            help={urlChanged && initial.on_change === "accept" && v.on_change === "accept" ? "A new address switches automatic approval off. Choose it again after saving if the new address is yours." : undefined}
+          >
             {(p) => (
               <Select {...p} value={v.on_change} onChange={(e) => setV({ ...v, on_change: e.target.value as "review" | "accept" })}>
                 <option value="review">Hide it until someone reviews it</option>

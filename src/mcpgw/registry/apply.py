@@ -21,7 +21,9 @@ Why this exists: ADR section 7, "Files and the UI don't fight". The rules:
   approve its own tools. Only the local setup allows it, or an admin who
   switches that server to ``accept`` in the UI. A file that leaves
   ``on_change`` out leaves the admin's choice alone, and a file may always
-  ask for ``review``.
+  ask for ``review``. The admin's ``accept`` holds for the address and
+  sign-in it was chosen for: a file that changes either switches it back to
+  ``review``, or a team could point the server somewhere else.
 * An app's rules are replaced as a whole.
 * ``prune`` switches entries of the source that are missing from the files to
   ``pruned`` (never deletes them), and ``apply`` switches a ``pruned`` entry
@@ -317,12 +319,20 @@ class Applier:
             return
         for i, s in enumerate(doc.servers):
             row = self.servers.get(s.name)
-            if s.on_change == "accept" and (row is None or row.on_change != "accept"):
+            kept = row is not None and row.on_change == "accept" and not self._moved(s, row)
+            if s.on_change == "accept" and not kept:
                 self._problem(
                     ["servers", i, "on_change"],
                     "on_change: accept needs an admin; servers from files are always reviewed. "
                     "An admin can switch this server to accept in the UI",
                 )
+
+    def _moved(self, s: files.ServerFile, row: Server) -> str | None:
+        """What the files change of the server an admin chose ``accept`` for, if anything."""
+        if (copy := self.copies.get(row.id)) is None or copy.url != s.url:
+            return "address"
+        current = next((r.name for r in self.sign_ins.values() if r.id == row.sign_in_id), None)
+        return "sign-in" if current != s.sign_in else None
 
     # -- changes -----------------------------------------------------------------------
 
@@ -383,6 +393,13 @@ class Applier:
                 self.servers[s.name], self.copies[row.id] = row, copy
                 self._change("server", s.name, "create").fields["url"] = {"after": s.url}
                 continue
+            # An admin's accept was chosen for this address and sign-in, not the next ones.
+            moved = None if self.local_setup else self._moved(s, row)
+            if moved and row.on_change == "accept":
+                values["on_change"] = "review"
+                self._change("server", s.name).fields["why"] = {
+                    "after": f"auto-accept switched off: {moved} changed by {self.source}"
+                }
             for attr, value in values.items():
                 self._set(row, "server", s.name, attr, value)
             copy = self.copies[row.id]

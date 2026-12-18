@@ -238,7 +238,8 @@ while definitions wait for review.
   `on_change: accept` (new tools approved automatically), or a team could
   approve its own tools; only the local setup allows it. An admin can choose
   it for a test server on the server's page, and files that leave
-  `on_change` out keep that choice.
+  `on_change` out keep that choice, until the files (or anyone) change the
+  server's address or sign-in: then it is back to review.
 - **An admin can switch any entry off**, and `apply` never switches it back
   on. `--prune` switches entries that left the files to *pruned* (never
   deletes them), and `apply` switches them on again when they return. Pruned

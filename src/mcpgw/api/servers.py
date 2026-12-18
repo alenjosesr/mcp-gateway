@@ -359,9 +359,15 @@ async def server_detail(name: str, session: Session, state: State, _: Viewer) ->
 async def change_server(
     name: str, body: ServerPatch, session: Session, state: State, user: Editor
 ) -> dict:
-    """Change a server. A new address must be confirmed or needs the secret again."""
+    """Change a server. A new address must be confirmed or needs the secret again.
+
+    ``on_change: accept`` was chosen for one address and sign-in: changing either
+    switches it back to ``review`` (outside the local setup), unless the same
+    request chooses ``accept`` again.
+    """
     server = await _get(session, name)
     before = {"state": server.state, "title": server.title}
+    old_sign_in, moved = server.sign_in_id, None
     # An admin may switch a file's server off, or choose how its tool changes are handled.
     if body.model_dump(exclude_unset=True).keys() - {"state", "on_change"} and (
         problem := managed.edit_problem("server", server)
@@ -383,6 +389,7 @@ async def change_server(
         if value is not None:
             setattr(server, field, value)
     if body.url and body.url != (copy := await _copy(session, server)).url:
+        moved = "address"
         # A new host gets the kind of the old one: a server on a public host stays
         # under the public-address check. New entries default to internal, which
         # is what the local setup and most company servers are.
@@ -404,6 +411,13 @@ async def change_server(
                 raise HTTPException(400, str(problem)) from None
     if "sign_in" in body.model_fields_set:
         await _change_sign_in(session, state, server, body.sign_in, body.secrets)
+        moved = moved or ("sign-in" if server.sign_in_id != old_sign_in else None)
+    after = body.model_dump(exclude_unset=True, exclude={"secrets"})
+    # Accept was chosen for the old address or sign-in. Only choosing it again keeps it.
+    kept = body.on_change == "accept" or state.settings.local_setup
+    if moved and server.on_change == "accept" and not kept:
+        server.on_change = after["on_change"] = "review"
+        after["why"] = f"auto-accept switched off: {moved} changed by {user.name}"
     server.updated_at = datetime.now(UTC)
     await record(
         session,
@@ -412,7 +426,7 @@ async def change_server(
         kind="server",
         name=name,
         before=before,
-        after=body.model_dump(exclude_unset=True, exclude={"secrets"}),
+        after=after,
     )
     await session.commit()
     return {"ok": True}

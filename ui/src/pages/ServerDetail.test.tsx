@@ -133,3 +133,16 @@ it("keeps that choice in Edit for a server made in the UI", async () => {
   await screen.findByRole("table", { name: "Tools of tickets" });
   expect(screen.queryByRole("combobox", { name: "When a tool changes" })).toBeNull();
 });
+
+it("doesn't choose automatic approval again for a new address unless the admin does", async () => {
+  const { backend } = open("admin", { ...SERVER, on_change: "accept" });
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.change(within(dialog).getByLabelText("Address"), { target: { value: "http://tickets:9002/mcp" } });
+  expect(within(dialog).getByText(/A new address switches automatic approval off/)).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(backend.calls.some((c) => c.method === "PATCH")).toBe(true));
+  const body = backend.calls.find((c) => c.method === "PATCH")?.body as Record<string, unknown>;
+  expect(body.url).toBe("http://tickets:9002/mcp");
+  expect("on_change" in body && body.on_change !== undefined).toBe(false);
+});

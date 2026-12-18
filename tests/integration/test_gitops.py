@@ -388,6 +388,71 @@ async def test_files_cannot_approve_their_own_tools_with_on_change_accept(
     assert "tickets|review" in db(gstack, pg, on_change).split()
 
 
+async def test_an_admins_accept_ends_when_the_server_moves(
+    gstack, key, samples, tmp_path_factory, pg
+):
+    # Accept was chosen for one address and sign-in. A team that points the server
+    # somewhere else must not keep it, or the new address's tools are approved unseen.
+    folder = tmp_path_factory.mktemp("gitops")
+    on_change = "SELECT on_change FROM server WHERE name = 'tickets'"
+    last_why = (
+        "SELECT after->>'why' FROM change_log WHERE kind = 'server' AND name = '{}' "
+        "ORDER BY id DESC LIMIT 1"
+    )
+    proposer = admin_key(gstack, permissions=["propose"])
+    tickets = f"http://127.0.0.1:{samples.tickets_port}/mcp"
+    for moved, change in (
+        ("address", {"url": tickets + "?v=2"}),
+        ("sign-in", {"sign_in": "docs-key"}),
+    ):
+        r = gstack.api("PATCH", "/api/servers/tickets", json={"on_change": "accept"})
+        assert r.status_code == 200, r.text
+        keep = _as_applied(samples, tickets={**change, "on_change": "accept"})
+        run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, keep)))
+        assert run.returncode == 1 and "on_change: accept needs an admin" in run.stderr, moved
+        run = mcpgw(
+            gstack,
+            key,
+            "apply",
+            "-f",
+            str(write_folder(folder, _as_applied(samples, tickets=change))),
+        )
+        why = f"auto-accept switched off: {moved} changed by {SOURCE}"
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert "on_change: accept -> review" in run.stdout and f"why: {why}" in run.stdout
+        assert db(gstack, pg, on_change) == "review", moved
+        assert db(gstack, pg, last_why.format("tickets")) == why
+        # A new tool from the new address waits for review.
+        tool = {"name": f"drop_{moved.replace('-', '_')}", "inputSchema": {}}
+        r = httpx2.post(
+            gstack.url() + "/api/propose",
+            json={"server": "tickets", "url": tickets, "tools": [tool]},
+            headers={"Authorization": f"Bearer {proposer}"},
+        )
+        assert r.status_code == 200 and r.json()["tools"][0]["state"] == "pending", r.text
+        item = next(
+            a for a in gstack.api("GET", "/api/approvals").json() if a["tool"] == tool["name"]
+        )
+        assert gstack.api("POST", f"/api/approvals/{item['id']}/reject").status_code == 200
+        run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, _as_applied(samples))))
+        assert run.returncode == 0, run.stdout + run.stderr
+
+    # The same in the UI: a new address ends accept, unless the admin chooses it again.
+    body = {"name": "ui-accept", "url": tickets, "allow_http": True, "on_change": "accept"}
+    assert gstack.api("POST", "/api/servers", json=body).status_code == 201
+    r = gstack.api("PATCH", "/api/servers/ui-accept", json={"url": tickets + "?v=2"})
+    assert r.status_code == 200, r.text
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "review"
+    assert (
+        db(gstack, pg, last_why.format("ui-accept"))
+        == "auto-accept switched off: address changed by admin"
+    )
+    again = {"url": tickets + "?v=3", "on_change": "accept"}
+    assert gstack.api("PATCH", "/api/servers/ui-accept", json=again).status_code == 200
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "accept"
+    assert gstack.api("DELETE", "/api/servers/ui-accept").status_code == 200
+
+
 async def test_an_admin_can_switch_a_file_entry_off_but_not_edit_it_and_apply_keeps_it_off(
     gstack, key, samples, tmp_path_factory
 ):
