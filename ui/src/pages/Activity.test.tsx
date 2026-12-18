@@ -43,7 +43,7 @@ describe("calls", () => {
 
   it("waits for a pause in typing before filtering by tool", async () => {
     const backend = open([call(1, "ok")]);
-    await screen.findByText("12 ms");
+    await screen.findAllByText("12 ms"); // in the row on wide screens, in the details on phones
     const box = screen.getByLabelText("Tool (server's own name)");
     for (const text of ["g", "ge", "get"]) fireEvent.change(box, { target: { value: text } });
     const toolCalls = () => backend.calls.filter((c) => c.path.includes("tool="));
@@ -59,7 +59,7 @@ describe("calls", () => {
 
   it("says nothing about a limit below it", async () => {
     open([call(1, "ok")]);
-    await screen.findByText("12 ms");
+    await screen.findAllByText("12 ms"); // in the row on wide screens, in the details on phones
     expect(screen.queryByText(/Showing the latest/)).toBeNull();
   });
 });
