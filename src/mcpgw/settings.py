@@ -49,7 +49,10 @@ class Settings(BaseSettings):
     role: Literal["gateway", "control", "all"] = "all"
     max_stale: timedelta = timedelta(minutes=5)
     log_days: int = Field(default=7, ge=1, le=366)
-    log_people: Literal["id", "hash", "none"] = "id"
+    log_people: Literal["id", "hash", "none"] = Field(
+        default="hash",
+        description="How the call log names people: id, hash (keyed, the default) or none",
+    )
     host: str = "0.0.0.0"  # noqa: S104 - inside a container; compose publishes on 127.0.0.1
     port: int = 8080
     local_setup: bool = Field(
@@ -105,6 +108,56 @@ class Settings(BaseSettings):
         description="Company HTTP(S) proxy for hosts marked public; internal hosts never use it. "
         "The proxy itself must block cloud metadata and internal ranges: it resolves the names",
     )
+    oidc_issuer: str | None = Field(
+        default=None,
+        description="Company login (OIDC issuer). Set, /mcp also accepts its tokens (ADR 10)",
+    )
+    oidc_audience: str | None = Field(
+        default=None, description="What company tokens must be issued for, default MCPGW_AUDIENCE"
+    )
+    oidc_preset: Literal["keycloak", "entra", "okta", "auth0", "generic"] | None = Field(
+        default=None,
+        description="Required with MCPGW_OIDC_ISSUER: where the login puts the client ID, "
+        "and how it marks a person (mcpgw.oidc)",
+    )
+    oidc_person_claim: str | None = Field(
+        default=None,
+        description="generic only: the claim that marks a person, as claim or claim=value",
+    )
+    oidc_client_id_claims: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Claims holding the client ID, comma separated; default from the preset",
+    )
+    oidc_groups_claim: str = Field(default="groups", description="Claim holding a person's groups")
+    ui_oidc_client_id: str | None = Field(
+        default=None,
+        description="Company login for the console: the client ID of the console's OIDC client. "
+        "Needs MCPGW_OIDC_ISSUER and MCPGW_ADMIN_GROUPS (ADR section 10)",
+    )
+    ui_oidc_client_secret: SecretStr | None = Field(
+        default=None, description="The console client's secret, when the client is confidential"
+    )
+    ui_oidc_client_secret_file: Path | None = Field(
+        default=None, description="File holding MCPGW_UI_OIDC_CLIENT_SECRET (a mounted secret)"
+    )
+    ui_oidc_name: str = Field(
+        default="company login",
+        max_length=60,
+        description='The name on the login button: "Sign in with <name>"',
+    )
+    ui_oidc_scopes: str = Field(
+        default="openid profile email",
+        description="Scopes the console asks for; add groups if your login needs it (Okta)",
+    )
+    admin_groups: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Groups whose people are console admins, comma separated, as the login "
+        "sends them. Required with MCPGW_UI_OIDC_CLIENT_ID",
+    )
+    viewer_groups: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Groups whose people may see the console but change nothing",
+    )
     secrets_dir: Path = Field(
         default=Path("/run/secrets/mcpgw"),
         description="The only folder token files and certificate files may come from",
@@ -129,14 +182,27 @@ class Settings(BaseSettings):
     def _duration(cls, value: object) -> timedelta:
         return parse_duration(value)  # type: ignore[arg-type]
 
-    @field_validator("allowed_hosts", mode="before")
+    @field_validator(
+        "allowed_hosts", "oidc_client_id_claims", "admin_groups", "viewer_groups", mode="before"
+    )
     @classmethod
     def _split_hosts(cls, value: object) -> object:
         if isinstance(value, str):
             return [h.strip() for h in value.split(",") if h.strip()]
         return value
 
-    @field_validator("metrics_token", "metrics_token_file", mode="before")
+    @field_validator(
+        "metrics_token",
+        "metrics_token_file",
+        "oidc_issuer",
+        "oidc_audience",
+        "oidc_preset",
+        "oidc_person_claim",
+        "ui_oidc_client_id",
+        "ui_oidc_client_secret",
+        "ui_oidc_client_secret_file",
+        mode="before",
+    )
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
@@ -198,6 +264,33 @@ class Settings(BaseSettings):
         self.public_url = self.public_url.rstrip("/")
         self.ui_url = (self.ui_url or self.public_url).rstrip("/")
         self.audience = self.audience or f"{self.public_url}/mcp"
+        self.oidc_audience = self.oidc_audience or self.audience
+        if self.oidc_issuer:
+            from mcpgw.oidc import check_issuer
+
+            try:
+                check_issuer(self.oidc_issuer)
+            except ValueError as error:
+                raise ValueError(f"MCPGW_OIDC_ISSUER: {error}") from None
+            if self.oidc_preset is None:
+                # No default: a wrong guess could read an app's token as a person's.
+                raise ValueError(
+                    "MCPGW_OIDC_PRESET must be set with MCPGW_OIDC_ISSUER: "
+                    "keycloak, entra, okta, auth0 or generic"
+                )
+        if self.oidc_person_claim:
+            if self.oidc_preset != "generic":
+                raise ValueError(
+                    "MCPGW_OIDC_PERSON_CLAIM is only for MCPGW_OIDC_PRESET=generic; "
+                    "the other presets have their own person test"
+                )
+            from mcpgw.oidc import person_claim_test
+
+            try:
+                person_claim_test(self.oidc_person_claim)
+            except ValueError as error:
+                raise ValueError(f"MCPGW_OIDC_PERSON_CLAIM: {error}") from None
+        self._check_console_login()
         for name, url in (("MCPGW_PUBLIC_URL", self.public_url), ("MCPGW_UI_URL", self.ui_url)):
             parts = urlsplit(url)
             if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -208,6 +301,59 @@ class Settings(BaseSettings):
                     "must not travel unprotected: put an HTTPS proxy in front and use https://"
                 )
         return self
+
+    def _check_console_login(self) -> None:
+        """Company login for the console: all of its settings, or none (ADR section 10).
+
+        ``MCPGW_ADMIN_GROUPS`` has no default: without it nobody could change
+        anything, or, worse, a guess would make everyone an admin.
+        """
+        if self.ui_oidc_client_secret_file is not None:
+            if self.ui_oidc_client_secret is not None:
+                raise ValueError(
+                    "set MCPGW_UI_OIDC_CLIENT_SECRET or MCPGW_UI_OIDC_CLIENT_SECRET_FILE, not both"
+                )
+            try:
+                text = self.ui_oidc_client_secret_file.read_text().strip()
+            except OSError as error:
+                raise ValueError(
+                    f"MCPGW_UI_OIDC_CLIENT_SECRET_FILE can't be read: {error.strerror}"
+                ) from None
+            if not text:
+                raise ValueError(
+                    f"MCPGW_UI_OIDC_CLIENT_SECRET_FILE {self.ui_oidc_client_secret_file} is empty"
+                )
+            self.ui_oidc_client_secret = SecretStr(text)
+        if not self.ui_oidc_client_id:
+            for name, value in (
+                ("MCPGW_ADMIN_GROUPS", self.admin_groups),
+                ("MCPGW_VIEWER_GROUPS", self.viewer_groups),
+                ("MCPGW_UI_OIDC_CLIENT_SECRET", self.ui_oidc_client_secret),
+            ):
+                if value:
+                    raise ValueError(
+                        f"{name} is set but MCPGW_UI_OIDC_CLIENT_ID isn't: set the console's "
+                        "client ID to turn company login for the console on"
+                    )
+            return
+        if not self.oidc_issuer:
+            raise ValueError(
+                "MCPGW_UI_OIDC_CLIENT_ID needs MCPGW_OIDC_ISSUER (and MCPGW_OIDC_PRESET): "
+                "the company login the console signs in with"
+            )
+        if not self.admin_groups:
+            raise ValueError(
+                "MCPGW_ADMIN_GROUPS must be set when company login for the console is on "
+                "(MCPGW_UI_OIDC_CLIENT_ID): the groups whose people are admins, comma "
+                "separated, as the login sends them (Keycloak with full group paths: /admins)"
+            )
+        if "openid" not in self.ui_oidc_scopes.split():
+            raise ValueError("MCPGW_UI_OIDC_SCOPES must include openid")
+
+    @property
+    def console_login(self) -> bool:
+        """Whether people can sign in to the console with the company login."""
+        return bool(self.ui_oidc_client_id)
 
     def _check_metrics_token(self) -> None:
         """Read ``MCPGW_METRICS_TOKEN_FILE`` once, and refuse a token that is easy to guess."""
@@ -273,7 +419,11 @@ def explain(error: ValidationError) -> str:
         name = "MCPGW_" + "_".join(str(p) for p in item["loc"]).upper() if item["loc"] else ""
         found = item.get("input")
         # A proxy address may carry a password.
-        hidden = found is None or isinstance(found, dict) or name == "MCPGW_PROXY"
+        hidden = (
+            found is None
+            or isinstance(found, dict)
+            or name in ("MCPGW_PROXY", "MCPGW_UI_OIDC_CLIENT_SECRET", "MCPGW_METRICS_TOKEN")
+        )
         found_text = "" if hidden else f" (found {found!r})"
         lines.append(f"  {name}: {item['msg']}{found_text}".replace("Value error, ", ""))
     return "\n".join(lines)

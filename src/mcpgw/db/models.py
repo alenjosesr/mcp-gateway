@@ -37,7 +37,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 #: The data format this code writes and understands. Raise it when a release
 #: adds a field that older code would misread (for example groups on rules).
 #: 2: sign-ins with a token file, a signed assertion or a client certificate.
-CODE_FORMAT = 2
+#: 3: rules with groups. Older code would ignore the groups and give the tool
+#:    to everyone using the app, so it must leave such rules out.
+CODE_FORMAT = 3
+#: The format a rule with groups is stored with.
+GROUPS_FORMAT = 3
 
 NAMING = {
     "ix": "ix_%(column_0_label)s",
@@ -224,6 +228,24 @@ class App(Base):
     created_at: Mapped[datetime] = _now()
 
 
+class AppClient(Base):
+    """A (company login, client ID) pair and the app it belongs to (ADR section 10).
+
+    A row without an app is a client whose valid token was refused because no
+    app has its client ID yet. Gateway copies write those (at most
+    ``calllog.MAX_UNKNOWN_CLIENTS``), so the Apps page can offer to add them.
+    """
+
+    __tablename__ = "app_client"
+    __table_args__ = (UniqueConstraint("issuer", "client_id"),)
+    id: Mapped[uuid.UUID] = _uuid()
+    issuer: Mapped[str] = mapped_column(String(500))
+    client_id: Mapped[str] = mapped_column(String(200))
+    app_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = _now()
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class ApiKey(Base):
     """App keys and admin keys. Only the hash is stored; the key is shown once.
 
@@ -287,11 +309,22 @@ class AdminUser(Base):
 
 
 class UiSession(Base):
-    """A UI login. Stored as a hash, lasts 8 hours, can be ended from the UI."""
+    """A UI login. Stored as a hash, lasts 8 hours, can be ended from the UI.
+
+    ``role`` is decided once, at login: ``admin`` (may change things) or
+    ``viewer``. ``method`` is ``password`` (the local admin) or ``oidc`` (the
+    company login). A company login also keeps ``roles_digest``, a digest of
+    ``MCPGW_ADMIN_GROUPS`` and ``MCPGW_VIEWER_GROUPS`` at login, so changing
+    those settings ends the sessions they made.
+    """
 
     __tablename__ = "ui_session"
     id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    username: Mapped[str] = mapped_column(String(100))
+    username: Mapped[str] = mapped_column(String(200))
+    role: Mapped[str] = mapped_column(String(20), default="admin", server_default="admin")
+    method: Mapped[str] = mapped_column(String(20), default="password", server_default="password")
+    display_name: Mapped[str | None] = mapped_column(String(200))
+    roles_digest: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _now()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = _now()

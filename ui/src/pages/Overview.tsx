@@ -19,6 +19,10 @@ const NEED_ACTION: Record<string, { label: string; why: string }> = {
   server: { label: "Open the server", why: "Apps can't use this server's tools right now." },
   left_out: { label: "Open settings", why: "This entry from a file source has a mistake, so the gateway runs without it." },
   key: { label: "Add a new key", why: "When the key expires, the app gets 401. Add a second key, switch the app over, then delete the old one." },
+  notify: {
+    label: "Open settings",
+    why: "Review requests and alerts sent to this channel don't arrive. Check its address in Settings, then send a test.",
+  },
   budget: {
     label: "Trim its tools",
     why: "Many clients put every tool into the model's context before the first question, and models choose tools less reliably past about 50. The app's page shows the tools it never calls, ready to remove.",
@@ -235,7 +239,7 @@ function Checklist({ o }: { o: Overview }) {
             </div>
             <p className="mt-2 text-[13px] text-muted">{s.text}</p>
             {i === next && (
-              <ButtonLink to={s.to} size="sm" className="mt-3">
+              <ButtonLink to={s.to} size="sm" className="mt-3" edits>
                 {s.cta}
               </ButtonLink>
             )}

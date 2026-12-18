@@ -150,7 +150,7 @@ function LevelBadge({ level }: { level: BudgetLevel }) {
 }
 
 /**
- * A bar with two marks: where a list gets heavy and where it gets too heavy.
+ * A bar with two marks: where a list gets heavy and where it goes over budget.
  * The scale runs a little past the upper mark, or to the value if it is higher.
  */
 function Meter({ label, value, warn, high, format }: { label: string; value: number; warn: number; high: number; format: (n: number) => string }) {
@@ -169,7 +169,7 @@ function Meter({ label, value, warn, high, format }: { label: string; value: num
         aria-valuemin={0}
         aria-valuemax={Math.round(max)}
         aria-valuenow={value}
-        aria-valuetext={`${format(value)}: ${LEVEL[level].label.toLowerCase()}. Heavy above ${format(warn)}, too heavy above ${format(high)}.`}
+        aria-valuetext={`${format(value)}: ${LEVEL[level].label.toLowerCase()}. Heavy above ${format(warn)}, over budget above ${format(high)}.`}
         className="relative mt-3 h-2 rounded-full bg-[var(--row-hover)]"
       >
         <span
@@ -251,7 +251,7 @@ function Unused({ b, unused, blocked, managedBy, onRemove }: { b: AppBudget; unu
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[14px] font-semibold text-ink">{b.unused_known ? `Not called in the last ${plural(days, "day")}` : "Not called yet"}</h3>
         {unused.length > 1 && (
-          <Button variant="danger" size="sm" disabled={blocked} onClick={() => onRemove(unused.map((t) => t.name))}>
+          <Button variant="danger" size="sm" disabled={blocked} onClick={() => onRemove(unused.map((t) => t.name))} edits>
             Remove all {unused.length} ({approxTokens(saved)} tokens)
           </Button>
         )}
@@ -270,7 +270,7 @@ function Unused({ b, unused, blocked, managedBy, onRemove }: { b: AppBudget; unu
               {t.name}
             </code>
             <span className="text-[12.5px] tabular-nums text-muted">{approxTokens(t.tokens)} tokens</span>
-            <Button variant="danger" size="sm" disabled={blocked} onClick={() => onRemove([t.name])} aria-label={`Remove ${t.name} from ${b.app}`}>
+            <Button variant="danger" size="sm" disabled={blocked} edits onClick={() => onRemove([t.name])} aria-label={`Remove ${t.name} from ${b.app}`}>
               Remove
             </Button>
           </li>

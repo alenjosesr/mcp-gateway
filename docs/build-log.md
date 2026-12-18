@@ -661,59 +661,52 @@ the right moment.
 refusal costs a query. New test:
 `test_a_host_allowed_after_the_last_snapshot_is_read_from_the_database`.
 
-## 33. Configuration in Git: five things that would have gone wrong
+## 33. Company tokens for apps (release 2, PR C)
 
-Release 2's files, `mcpgw apply`, `propose` and `export` were built on their
-own branch. Four surprises in the code, each with a test now:
+**What.** `/mcp` accepts a token from the company login as well as an app key
+(`src/mcpgw/oidc.py`, `CallerVerifier` in `gateway/server.py`). Client IDs
+belong to apps (`app_client`, migration 0005), refused clients show up under
+Apps as *unknown apps*, rules can name groups, and the call log names people
+with a keyed hash by default. Tested against a real Keycloak 26.8.3 in a
+container (`tests/keycloak.py`), with two realms.
 
-- **A second apply would have thrown tokens away.** Saving a sign-in drops
-  its stored token on purpose (section 8), so "apply writes everything again"
-  would have made every pipeline run fetch new tokens, and cancelled the old
-  ones on services with `new_token_cancels_old`. Apply now compares each
-  sign-in (type, settings, resolved secrets, servers) and saves only one that
-  differs. Test: `test_a_second_apply_changes_nothing_and_keeps_the_token`
-  checks `updated_at` and the change log.
-- **Apply could open the egress boundary.** The first version created an
-  allowed host for every host the files named, with the kind and plain-HTTP
-  choice the file asked for. A security review pointed out that any team with
-  an apply key could then point a server at an internal address or the
-  metadata service. Allowed hosts are the admin's boundary: apply now adds a
-  host only if it is a DNS name (no address in any form), public, HTTPS, and
-  resolves to public addresses at that moment; anything else needs an admin
-  to allow the host for that source first, and `--prune` only takes the
-  source off a host. The cost: "everything from files in Git" now has one
-  admin step per internal host. The same review found that the "address
-  already registered" check compared raw strings, so `//mcp/` or a default
-  port slipped past it; it compares `egress.normalise_url()` now, and
-  addresses with a user name or password are refused.
-- **The lockfile wasn't always the same text.** PyYAML writes `&id001` and
-  `*id001` when two values are one object in memory, so equal approvals could
-  give different files. The dumper never writes aliases now. Mutation testing
-  found it: removing `sort_keys` didn't fail the determinism test, because the
-  test only shuffled list order, not key order. Making the test shuffle keys
-  showed the aliases.
-- **"Off" needed two meanings.** An admin's off must stick through every
-  apply, but an entry removed from the files and later restored should come
-  back on. One state can't do both, so there is a second one, `pruned`. Older
-  copies load only servers and apps that are `on`, so they treat `pruned` as
-  off, and the schema format didn't need a bump.
+**FastMCP's `JWTVerifier` was not enough.** It accepts a token without `exp`
+(the ADR requires one), has no leeway on `exp`, checks a single algorithm and
+has no discovery. We check tokens with joserfc, which FastMCP already depends
+on, so no new dependency. The claim rules are ours, never FastMCP's
+`client_id`, which falls back to `sub`.
 
-A third review finding was in the example, not the gateway: the first
-GitHub Actions workflow gave the apply key to a job that ran on
-`pull_request`. Pull requests from branches of the same repository get its
-secrets, so code nobody had reviewed could read a key that changes
-production. Admin keys now have a `plan` permission that the gateway allows
-only for dry runs (403 otherwise). The pull-request job holds a plan key; the
-apply key is a secret of a `production` environment limited to `main`, read
-only by the job that runs on pushes there. The actions are pinned to full
-commits, and a unit test checks all of this in the example file.
+**A real service-account token had no `client_id` claim.** The Keycloak
+docs say the realm's `service_account` scope adds `client_id` to
+client-credentials tokens. In our imported realm, where the service-account
+user is defined in the realm file (to put it into a group), the token had no
+`client_id`, `clientHost` or roles at all. The `service-account-` user name
+caught it. Without the real container, a person test built on the docs alone
+would have read that token as a person who is in `/support-leads`.
 
-Mutation testing (break the code, see a test fail, restore) also found that
-the export test never had a pending definition in the database, so dropping
-the "approved only" filter passed. Two mutants survive on purpose: the `kind`
-filters on admin-key lookup and in the snapshot's key list can't be reached,
-because the `mgwa_` and `mgw_` prefix checks run first. They stay as a
-second lock.
+**The first person tests failed open (found by a security review).** The
+`generic` preset, which was also the default, called a token a person when
+`sub` wasn't the client ID (RFC 9068 says it SHOULD be the client for client
+credentials). But a Keycloak service account's `sub` is its user's UUID, and
+an Entra app-only token's `sub` is the service principal's object ID, so a
+client-credentials token would have counted as a person and matched group
+rules. Fix: every preset needs a positive, documented sign of a person
+(Keycloak: a login session `sid` and no service-account sign; Entra: `idtyp`
+or `scp`; Okta: `uid`; Auth0: a `provider|id` user ID and no
+client-credentials grant). `generic` has none unless
+`MCPGW_OIDC_PERSON_CLAIM` names one, and warns at start. There is no default
+preset: `MCPGW_OIDC_PRESET` is required with the issuer. The integration test
+decodes a real client-credentials token from a service account that is in the
+group and checks it is no person under both presets.
+
+**Shared sample state.** The first full run failed seven tests in other
+modules with "No ticket 2": the new test deleted ticket 2 on the sample
+server that every module shares. It now deletes a ticket nobody has.
+
+**Mutation checks.** Every new test was run against a deliberately broken
+copy of the code it guards. Two checks were already done by joserfc (a
+`crit` header, a key published for encryption), so our own copies of them
+were removed; the tests stay as guards on the library.
 
 ## Where the test suite stands
 
@@ -730,6 +723,9 @@ instructions per app on both eras, `/mcp/{server}` narrowing, capabilities per
 era, list-change notices across copies, result size and encoding limits,
 SIGTERM during a slow call and a listening client (real processes),
 connection pools against real sockets and TLS, and p95 buckets.
+Release 2 adds a real Keycloak container (`tests/keycloak.py`, two realms,
+removed with its volume even when a test fails) for company tokens on `/mcp`
+and groups in rules (entry 33).
 
 `make e2e`: builds both images, starts the compose stack (Postgres, two gateway
 copies, three samples) and runs `tests/e2e`: the section 5 path through both

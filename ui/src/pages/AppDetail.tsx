@@ -7,6 +7,8 @@ import type { AppDetail, NewKey, Rule } from "../api/types";
 import { AddKeyDialog } from "../components/AddKeyDialog";
 import { ConnectTabs } from "../components/ConnectTabs";
 import { ContextBudgetPanel } from "../components/ContextBudget";
+import { AppClients } from "../components/AppClients";
+import { emptyGroups } from "../components/RuleGroups";
 import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
 import { Traffic } from "../components/Traffic";
@@ -20,7 +22,11 @@ import { canDelete, fromFile, managedText, PrunedBadge, SourceBadge, switchState
 
 /** Rules in a stable order, so "changed?" ignores the order tools were ticked in. */
 const norm = (rs: Rule[]) =>
-  JSON.stringify(rs.map((r) => ({ server: r.server, tools: r.tools === "all-approved" ? r.tools : [...r.tools].sort() })).sort((x, y) => x.server.localeCompare(y.server)));
+  JSON.stringify(
+    rs
+      .map((r) => ({ server: r.server, tools: r.tools === "all-approved" ? r.tools : [...r.tools].sort(), groups: r.groups?.length ? [...r.groups].sort() : (r.groups ?? null) }))
+      .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
+  );
 
 export function AppDetailPage() {
   const { name = "" } = useParams();
@@ -46,19 +52,27 @@ export function AppDetailPage() {
     !!loaded && limits !== null && (limits.title !== loaded.title || limits.owner !== loaded.owner || limits.calls_per_minute !== loaded.calls_per_minute);
   const guard = useUnsavedGuard(dirty || limitsDirty);
 
-  const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ["app", name] });
-    queryClient.invalidateQueries({ queryKey: ["budget", name] });
+  /** Everything else that shows this app's rules, keys or state. */
+  const refreshOthers = () => {
     queryClient.invalidateQueries({ queryKey: ["apps"] });
     queryClient.invalidateQueries({ queryKey: ["tools"] });
     queryClient.invalidateQueries({ queryKey: ["overview"] });
   };
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["app", name] });
+    queryClient.invalidateQueries({ queryKey: ["budget", name] });
+    refreshOthers();
+  };
   const saveRules = useMutation({
     mutationFn: () => put(`/api/apps/${enc(name)}/rules`, rules),
-    onSuccess: () => {
+    onSuccess: async () => {
+      // Wait for what the server stored (it sorts the tools) before the editor
+      // resets to it; resetting first would reload the old rules and leave the
+      // page "unsaved", so a second Save would undo this one.
+      await Promise.all([queryClient.invalidateQueries({ queryKey: ["app", name] }), queryClient.invalidateQueries({ queryKey: ["budget", name] })]);
+      setRules(null);
+      refreshOthers();
       toast(`The rules of ${name} are saved. The app sees the change within seconds.`);
-      setRules(null); // reload what the server stored (it sorts the tools)
-      refresh();
     },
   });
   const setState = useMutation({
@@ -118,6 +132,7 @@ export function AppDetailPage() {
   const toggle = switchState(a.source, a.state);
   const deletable = canDelete(a.source, a.state);
   const empty = rules ? emptyRules(rules) : [];
+  const noGroups = rules ? emptyGroups(rules) : [];
   const keyToDelete = a.keys.find((k) => k.id === deletingKey);
 
   return (
@@ -128,14 +143,14 @@ export function AppDetailPage() {
         actions={
           <>
             <span className="mr-2 flex items-center gap-2 text-[13px] text-muted" title={toggle.why}>
-              <Switch checked={a.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${a.name} switched on`} disabled={setState.isPending || !toggle.canSwitch} />
+              <Switch checked={a.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${a.name} switched on`} disabled={setState.isPending || !toggle.canSwitch} edits />
               {a.state === "on" ? "On" : a.state === "pruned" ? "Pruned" : "Off"}
             </span>
             <ButtonLink variant="quiet" to={`/try?app=${enc(a.name)}`}>
               Try it
             </ButtonLink>
             {deletable.ok && (
-              <Button variant="danger" onClick={() => setDeleting(true)}>
+              <Button variant="danger" onClick={() => setDeleting(true)} edits>
                 Delete
               </Button>
             )}
@@ -171,12 +186,13 @@ export function AppDetailPage() {
                 <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
                   <UnsavedHint show={dirty} />
                   {empty.length > 0 && <span className="text-[13px] text-warn">Choose at least one tool of {empty.join(", ")}, or remove it.</span>}
+                  {noGroups.length > 0 && <span className="text-[13px] text-warn">Name at least one group for {noGroups.join(", ")}, or untick "only for people in these groups".</span>}
                   {dirty && (
                     <Button variant="ghost" onClick={() => setRules(a.rules)}>
                       Undo changes
                     </Button>
                   )}
-                  <Button onClick={() => saveRules.mutate()} busy={saveRules.isPending} disabled={!dirty || empty.length > 0}>
+                  <Button onClick={() => saveRules.mutate()} edits busy={saveRules.isPending} disabled={!dirty || empty.length > 0 || noGroups.length > 0}>
                     Save rules
                   </Button>
                 </div>
@@ -190,6 +206,8 @@ export function AppDetailPage() {
             <Traffic filter={{ app: a.name }} />
           </Panel>
 
+          <AppClients app={a.name} clients={a.clients} issuer={a.oidc_issuer} onChange={refresh} />
+
           <Panel className="p-6">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[20px]">Keys</h2>
@@ -201,6 +219,7 @@ export function AppDetailPage() {
                   setAddingKey(true);
                 }}
                 disabled={a.keys.length >= 2}
+                edits
               >
                 {a.keys.length === 0 ? "Add a key" : "Add a second key"}
               </Button>
@@ -235,7 +254,7 @@ export function AppDetailPage() {
                       </Td>
                       <Td className="text-muted">{ago(k.last_used_at)}</Td>
                       <Td className="text-right">
-                        <Button variant="danger" size="sm" onClick={() => setDeletingKey(k.id)}>
+                        <Button variant="danger" size="sm" onClick={() => setDeletingKey(k.id)} edits>
                           Delete
                         </Button>
                       </Td>
@@ -264,7 +283,7 @@ export function AppDetailPage() {
                       <ErrorBox error={saveLimits.error} what="Saving" />
                       <div className="flex items-center justify-end gap-3">
                         <UnsavedHint show={limitsDirty} />
-                        <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending}>
+                        <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending} disabled={!limitsDirty} edits>
                           Save
                         </Button>
                       </div>
@@ -331,6 +350,7 @@ function ReadOnlyRules({ rules, source }: { rules: Rule[]; source: string }) {
             <li key={i}>
               <code className="font-mono text-ink">{r.server}</code>
               <span className="text-muted">: {r.tools === "all-approved" ? "all approved tools" : r.tools.join(", ")}</span>
+              {r.groups && r.groups.length > 0 && <span className="text-muted"> (only for people in {r.groups.join(", ")})</span>}
             </li>
           ))}
         </ul>

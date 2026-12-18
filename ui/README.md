@@ -10,8 +10,10 @@ npm run build      # type-check, then build into ../src/mcpgw/ui_dist
 npm run dev        # Vite on :5173; proxies /api and /mcp to http://localhost:8095
 npm test           # unit tests (vitest): diff, schema form, formatting, API client
 npm run e2e        # end-to-end tests in Google Chrome against a running gateway
-npm run gen:api    # regenerate src/api/schema.d.ts from the running backend
+npm run gen:api    # regenerate src/api/schema.d.ts from a running backend
 ```
+
+`gen:api` reads `http://localhost:8095/api/openapi.json`; set `MCPGW_OPENAPI` for another address. It runs openapi-typescript from `tools/`, a small workspace with its own lockfile that pins openapi-typescript 7.13.0 and TypeScript 5.9.3, because the UI's TypeScript 7 has no JavaScript compiler API (build log 7 below). Regenerate after changing a request model in `src/mcpgw/api/`; `types.ts` re-exports the request types from it and holds the hand-written response types.
 
 If you browse through Vite (`npm run dev`), start the backend with `MCPGW_ALLOWED_HOSTS=localhost:5173`. The backend checks the Host header. The simpler way is to run `npm run build` and browse the backend directly.
 
@@ -20,7 +22,7 @@ If you browse through Vite (`npm run dev`), start the backend with `MCPGW_ALLOWE
 ```
 src/
   api/client.ts        fetch wrapper: cookie session, X-MCPGW-CSRF on every change, 401 -> login
-  api/schema.d.ts      generated from /api/openapi.json (request bodies)
+  api/schema.d.ts      generated from /api/openapi.json (request bodies) by npm run gen:api
   api/types.ts         hand-written response types (most endpoints return plain dicts)
   lib/diff.ts          word diff, JSON line diff, hidden-character reveal (approvals)
   lib/schemaForm.ts    sign-in forms built from each type's JSON schema
@@ -98,6 +100,7 @@ Kept so the next person doesn't trip over the same things.
 | 4 | `POST /api/auth/setup` returned 500 `DiskFullError` | The Podman VM disk (93 GB) was full, so Postgres in the container couldn't write. The container then got stuck and still held port 55433. | Used a native Postgres 16 from the `pgserver` wheel on port 55434 for UI work. Did not prune anyone's images. The coordinator freed space separately. |
 | 5 | The chrome-devtools MCP couldn't start a browser | Another session already held its Chrome profile. | Used Playwright with the installed Chrome (`channel: "chrome"`) instead. The checks became the e2e suite. |
 | 6 | E2E: `getByLabel("Client secret")` matched 2 elements | The Show/Hide button's label is "Show Client secret". | Locators use `{ exact: true }`. |
+| 7 | `npm run gen:api` crashed again, and `schema.d.ts` was stale since 1.1 | The fix in 1 stopped working when the project moved to TypeScript 7: the `overrides` entry forced openapi-typescript onto it. npm can't install a second TypeScript for a peer dependency. | `tools/package.json` and its `package-lock.json` pin openapi-typescript 7.13.0 with TypeScript 5.9.3; `gen:api` runs `npm ci --prefix tools` (locked, with integrity hashes, no install scripts) and then `npm exec --prefix tools -- openapi-typescript`. openapi-typescript is no longer a dev dependency of the UI. `schema.d.ts` regenerated. |
 | 7 | E2E: Activity had no row named `tickets_get_ticket` | The call log stores the server's original tool name (`get_ticket`) and the server, not the exposed name. | Activity shows `tickets · get_ticket`. The tool filter is labelled "server's own name". |
 | 8 | E2E: Try it selected the Activity page's "App" filter | React Router 7 runs navigation in a transition, so the old page stays on screen for a moment after the click. | The test waits for the new page's heading after each navigation. |
 | 9 | Tab left the delete dialog for the browser's address bar | A native `<dialog>` keeps focus off the page behind it, but Chrome lets Tab move on to the browser itself. | `Dialog` cycles Tab and Shift+Tab inside itself. |

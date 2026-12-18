@@ -57,7 +57,7 @@ export function AdminKeys() {
         id="admin-keys-title"
         aside={
           rows.length > 0 && (
-            <Button size="sm" onClick={() => (add.reset(), setAdding(true))}>
+            <Button size="sm" onClick={() => (add.reset(), setAdding(true))} edits>
               Make an admin key
             </Button>
           )
@@ -72,7 +72,11 @@ export function AdminKeys() {
       {keys.isPending ? (
         <LoadingRows rows={2} />
       ) : rows.length === 0 && !keys.isError ? (
-        <Empty title="No admin keys" text="Make one for each team's pipeline, with the source name its files use." action={{ label: "Make an admin key", onClick: () => (add.reset(), setAdding(true)) }} />
+        <Empty
+          title="No admin keys"
+          text="Make one for each team's pipeline, with the source name its files use."
+          action={{ label: "Make an admin key", onClick: () => (add.reset(), setAdding(true)), edits: true }}
+        />
       ) : (
         <Table label="Admin keys">
           <thead>
@@ -116,7 +120,7 @@ export function AdminKeys() {
                 </Td>
                 <Td className="text-muted">{ago(k.last_used_at)}</Td>
                 <Td className="text-right">
-                  <Button variant="danger" size="sm" onClick={() => (revoke.reset(), setRevoking(k))}>
+                  <Button variant="danger" size="sm" onClick={() => (revoke.reset(), setRevoking(k))} edits>
                     Revoke
                   </Button>
                 </Td>

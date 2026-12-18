@@ -419,24 +419,45 @@ Only the server that changed stops until this is done. Others on the same sign-i
 
 ### Company tokens (release 2)
 
-A token is accepted only if it is signed by your company login, has an expiry time, and was issued **for this gateway**. The audience is `MCPGW_AUDIENCE`, by default `<public URL>/mcp`, because that is the address MCP apps ask for.
+A token is accepted only if it is signed by your company login, has an expiry time, and was issued **for this gateway**. The audience is `MCPGW_OIDC_AUDIENCE`, by default `MCPGW_AUDIENCE`, which is `<public URL>/mcp`, because that is the address MCP apps ask for. Up to 30 seconds of clock difference is allowed on `exp`, `nbf` and `iat`. Only public-key signatures count (RS, PS, ES and EdDSA), never `HS*` or `none`.
 
-We read identity from the checked token with these rules:
+We read identity from the checked token with these rules (`src/mcpgw/oidc.py`):
 
-- **An app is the pair (where the token came from, client ID).** Claim names are configurable: `azp`, `client_id` or `appid`.
-- **A person is the pair (issuer, `sub`)**, and only if a configured test says the token is for a person. There are presets for Keycloak, Entra ID, Okta and Auth0. If the test doesn't match, it is an app.
-- **Groups** are matched by the ID your company login sends, not by display name, because people can often rename groups. The UI shows the name next to the ID.
-- An unknown client ID is refused. It appears under Apps as *unknown app*, so an admin can add it with one click.
+- **An app is the pair (where the token came from, client ID).** The claim names come from the preset (`azp`, `client_id`, `appid` or `cid`) and can be overridden with `MCPGW_OIDC_CLIENT_ID_CLAIMS`. A token without one is refused; we never read `sub` in its place.
+- **A person is the pair (issuer, `sub`)**, and only if the preset's test says the token is for a person. If the test doesn't match, it is an app. Each test is taken from the vendor's documented token format:
 
-We can't use FastMCP's `client_id` value here. If a token has no client ID, FastMCP falls back to `sub`. In our test, a person whose `sub` was `support-assistant-prod` was read as the app with that name.
+| `MCPGW_OIDC_PRESET` | Client ID | A person when |
+|---|---|---|
+| `keycloak` | `azp` | a login session (`sid`), no `client_id` claim (added to client-credentials tokens by the realm's `service_account` scope since Keycloak 26.1), and the user isn't `service-account-…` |
+| `entra` | `azp` (v2.0), `appid` (v1.0) | `idtyp` is `user`; without that optional claim, `scp` is present ("only included for user tokens") |
+| `okta` | `cid` | `uid` is present ("It isn't included in the access token if there is no user bound to it") |
+| `auth0` | `azp`, `client_id` (RFC 9068 profile) | `sub` is a user ID, `{identity provider id}\|{id}`, and `gty` isn't `client-credentials` |
+| `generic` | `client_id` | only when `MCPGW_OIDC_PERSON_CLAIM` (`claim` or `claim=value`) is set and present; without it never, with a warning at start |
+
+  Each test needs a positive sign of a person; without one the answer is "no person". That only removes access, because rules with groups then don't match. "`sub` isn't the client ID" is not a sign: a Keycloak service account's `sub` is its user's UUID, and an Entra app-only token's `sub` is the service principal's object ID. A security review caught an early version that used it as the default. So there is no default preset either: `MCPGW_OIDC_PRESET` is required with `MCPGW_OIDC_ISSUER`.
+- **Groups** are matched by the ID your company login sends, not by display name, because people can often rename groups. They are read only for a person, from `MCPGW_OIDC_GROUPS_CLAIM` (default `groups`).
+- An unknown client ID is refused with the same plain 401 as any bad token. It appears under Apps as *unknown app*, so an admin can add it with one click. Only fully checked tokens are recorded, so a stranger can't fill the list; each copy notes at most 100 clients per second, logs a refused client at most once every 10 minutes, and the database keeps the newest 100.
+- The form of the credential picks its path: an app key starts with `mgw_` and is only ever looked up as a key; anything else is only ever checked as a company token.
+
+We can't use FastMCP's `client_id` value here. If a token has no client ID, FastMCP falls back to `sub`. In our test, a person whose `sub` was `support-assistant-prod` was read as the app with that name. FastMCP's `JWTVerifier` also accepts a token without `exp` and checks one algorithm only, so we check tokens with joserfc, which FastMCP already uses.
+
+**Keys.** The discovery document and the key set are read on first use, again every hour, and when a token names a key we don't know (the login rotated its keys), at most once every 30 seconds. If the login is away, the keys we have keep working. The discovery document must name exactly the configured issuer.
+
+**People in the call log.** `MCPGW_LOG_PEOPLE` defaults to `hash`: an HMAC of `sub` with a key derived from the encryption key. The Activity page can still group one person's calls, every copy gives the same label, and nobody can turn a label back into a name by hashing a list of email addresses (Okta's `sub` is often the login name). `id` writes `sub` itself, `none` nothing. Changing the encryption key changes the labels.
 
 ### Admins
 
 - **Without company login:** one local admin with a password (hashed with scrypt, attempts limited). `mcpgw admin-link` keeps working later too, as the way in when the company login is down.
 - **With company login (release 2):** `MCPGW_ADMIN_GROUPS` says who is an admin. It must be set. Everyone else who logs in is a viewer only if they are in `MCPGW_VIEWER_GROUPS`, otherwise they get no access.
+
+  How it works (`src/mcpgw/console_login.py`): the console has its own OIDC client (`MCPGW_UI_OIDC_CLIENT_ID`, and a secret when the client is confidential) at the same issuer and preset as company tokens. It uses the authorization code flow with PKCE (S256). `state`, `nonce` and the PKCE verifier travel in a cookie only the two login endpoints see: encrypted and signed with a key derived from the encryption key, valid for 10 minutes, HttpOnly, SameSite=Lax (it must come back on the login's redirect, which is a navigation from another site). The redirect URI is `MCPGW_UI_URL` plus `/api/auth/oidc/callback`. The callback refuses a `state` that isn't the cookie's, an `iss` parameter naming another login (RFC 9207), and a code the login won't exchange, such as a replayed one. The ID token is checked by the same code as company tokens on `/mcp` (signature with a public key, issuer, expiry with 30 s of leeway), with the console's client ID as audience, the cookie's `nonce`, and `azp`, when present, equal to the client ID. Groups come from the ID token's groups claim, or from userinfo when the ID token has none and userinfo names the same `sub`.
+
+  The result is an ordinary UI session (below) that records the role, the login method and the person's name. The role is decided once, at login: a session doesn't follow group changes at the login, which take effect at the next login. A session also records a digest of `MCPGW_ADMIN_GROUPS` and `MCPGW_VIEWER_GROUPS`, so changing those settings, or switching company login for the console off, ends the company sessions made under the old ones. Someone in neither group sees a "no access" page, and no session is made. Logging out ends the session and, when the discovery document names an `end_session_endpoint`, sends the browser there (RP-initiated logout with `client_id` and `post_logout_redirect_uri`; we keep no ID token, so the login may ask to confirm). A company user whose name is `admin` is recorded as `admin (company login)`, so the change log can't confuse them with the local admin.
 - **Scripts** use an **admin key** (`mgwa_…`) with named permissions (`plan`, `apply`, `propose`), an expiry date (at most a year) and exactly one source. It is made in Settings, shown once, stored as a hash, and its creation and revocation are in the change log. It works only on the pipeline endpoints (`/api/apply`, `/api/propose`, `/api/export`, `/api/whoami`): never on `/mcp`, never on the rest of the admin API. App keys and company tokens never work there. A `plan` key may only make dry runs and is refused (403) for any real change: a pull request's pipeline runs code nobody reviewed, so it gets a `plan` key, and the `apply` key lives in a protected environment that only the main branch's job can read.
 
-**The admin API never accepts a token or key made for `/mcp`.** An AI app may hold an admin's token. If that token worked on the admin API, a tricked model could give itself new rules. UI logins are stored in Postgres, last 8 hours and can be ended from the UI.
+**The admin API never accepts a token or key made for `/mcp`.** An AI app may hold an admin's token. If that token worked on the admin API, a tricked model could give itself new rules. UI logins are stored in Postgres, last 8 hours and can be ended from the UI. The console's session cookie never works on `/mcp` either.
+
+**Roles on the server.** Every admin endpoint says what it needs, not how it was proven: `current_viewer` (anyone logged in, for reads that hold no secret) or `current_editor` (may change things, for every POST, PUT, PATCH and DELETE). Both resolve a *principal*: a name for the change log, a role and a method. A test walks every route of the app and fails for a change without `current_editor`, or a read without a login; the only exceptions are the login endpoints and Try it's explanation, which changes nothing. Admin keys (`apply`, `propose`) plug in as one more way to resolve a principal, with editor rights limited to their own source.
 
 ### People in desktop AI apps (release 4)
 
@@ -465,7 +486,8 @@ apps:
 
 - Nothing is allowed unless a rule allows it. There are no "deny" rules, so the order never matters.
 - `all-approved` includes tools approved later. The approval screen therefore lists every app that will get the tool.
-- A rule with `groups` never matches a call without a person. Groups need company login, so they arrive in release 2.
+- A rule with `groups` never matches a call without a person: not an app key, and not a client-credentials token. Groups need company login, so they arrive in release 2. Such rules are stored with `min_format = 3` (and `CODE_FORMAT` is 3), so older copies leave them out instead of giving the tool to everyone (section 17).
+- The person's groups go into the same check at list time and at call time. Lists differ per caller, so the list-change notice is worked out per group set as well as per app, and the list cache hint stays private to one sign-in.
 - The same function filters the list and checks the call, so they can't disagree.
 
 The check plugs into FastMCP as an `auth` function on each tool. FastMCP then hides the tool and refuses the call.
@@ -670,7 +692,8 @@ This route gives up real protection. The UI says so when you switch it on:
 | Role | Can | Release |
 |---|---|---|
 | Admin | Everything | 1 |
-| Viewer | See everything except secrets | 2 |
+| Viewer | See everything except secrets. The UI dims every control that changes something ("Viewers can't change this"); the server refuses the change anyway | 2 |
+| Admin key (`mgwa_…`, for a pipeline) | `plan`: dry runs of `apply`. `apply`, `propose`: change, or propose for, its own source's entries only. Only on `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami`; never on the console's other routes, such as approving tools, settings or keys | 2 |
 | Server owner (the server's *owner group*) | Edit that server's title, description and limits. Approve its tools if an admin allows it. Not its address, sign-in, review settings or direct access | 2 |
 
 **How it's built.** React, TypeScript and Vite, with Tailwind, shadcn/ui components and TanStack Query. The API client is generated from FastAPI's OpenAPI description, so the two can't drift apart. Sign-in forms are generated from each type's settings model. The finished files are copied into the Python image.
@@ -730,7 +753,7 @@ A tool that answers with an error counts as an error, even though the call itsel
 
 - **No arguments, no results, no credentials**, in any signal.
 - **No person in metrics or traces.** FastMCP adds the caller's identity to its traces, which can be an email address. It also records error texts, and those can contain a secret. So we export only a fixed list of fields. Everything else is dropped, also fields that a later library version adds.
-- **The call log is the one exception**, because an audit needs "who". `MCPGW_LOG_PEOPLE` chooses between the person's ID (default), a hash, or nothing. Choose the hash if your company login uses email addresses as IDs.
+- **The call log is the one exception**, because an audit needs "who". `MCPGW_LOG_PEOPLE` chooses between a keyed hash of the person's ID (default), the ID, or nothing. The hash still groups one person's calls without putting names, often email addresses, into every log system.
 
 **Monitoring must never break a call.** Sending happens in the background with a fixed-size buffer. If your monitoring is down, data is dropped and calls continue. In our test, calls were equally fast with telemetry off, on, and pointing at an address where nothing answered.
 
@@ -760,7 +783,7 @@ Twenty-one small tables. The OAuth proxy in release 4 adds its own encrypted sto
 | `tool_definition` | Original name, name shown to apps, fingerprint, full definition, state, who decided and when, who proposed it (2) | 1 |
 | `copy_tool` | Which server copy offers which definition right now | 1 |
 | `app` | Name, owner, limits, state (on, off, pruned), source | 1 |
-| `app_client` | Which (token source, client ID) pairs belong to an app. Each pair only once | 2 |
+| `app_client` | Which (token source, client ID) pairs belong to an app. Each pair only once. A row without an app is a client that was refused (*unknown app*) | 2 |
 | `api_key` | App keys. Later also admin keys (2) and registration keys (3): kind, hash, permissions, expiry, last used; for admin keys the source and the other servers its rules may name | 1 |
 | `rule` | App, server, tools, groups, direct, source | 1 |
 | `allowed_host` | Host, public or internal, whether plain HTTP is accepted, which sources may use it | 1 |
@@ -803,14 +826,22 @@ There are two kinds, kept apart on purpose.
 | `MCPGW_LOG_DAYS` | `7` | How long Activity keeps calls |
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB), at least `1024` | Largest tool result passed on. Counted while reading; compressed answers are refused, because their size can't be counted before unpacking |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls; then it closes list-change streams and running calls get 35 s |
-| `MCPGW_LOG_PEOPLE` | `id` | How the call log names people: `id`, `hash` or `none` |
+| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names people: `hash` (keyed, section 10), `id` or `none` |
 | `MCPGW_METRICS_TOKEN` | empty | Bearer token for `/metrics`; empty means `/metrics` is off. Or `MCPGW_METRICS_TOKEN_FILE` (release 2) |
 | `MCPGW_TRACE_LINK` | empty | Address of a trace in your tool, with `{trace_id}` in it (release 2) |
 | `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names, sent over OTLP/HTTP (port 4318) (release 2) |
 | `MCPGW_PROXY` | empty | Company proxy for public hosts, token services included. Internal hosts never use it. The gateway can't pin a public host's address behind it, because the proxy resolves the name. The host rules still apply, and a name our DNS resolves to an internal or metadata address is refused, but the proxy must block metadata and internal ranges itself (release 2) |
 | `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The folder for `${file:…}` references, token files and client certificate files (release 2) |
 | `MCPGW_SECRET_REFRESH` | `1m` | How often `control` reads secret references again (release 2) |
-| `MCPGW_OIDC_…`, `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Company login (release 2) |
+| `MCPGW_OIDC_ISSUER` | empty | Company login. Set, `/mcp` also accepts its tokens (section 10) |
+| `MCPGW_OIDC_AUDIENCE` | `MCPGW_AUDIENCE` | What company tokens must be issued for |
+| `MCPGW_OIDC_PRESET` | required with the issuer | `keycloak`, `entra`, `okta`, `auth0` or `generic`: client ID claims and the person test |
+| `MCPGW_OIDC_PERSON_CLAIM` | empty | `generic` only: the claim that marks a person, `claim` or `claim=value` |
+| `MCPGW_OIDC_CLIENT_ID_CLAIMS`, `MCPGW_OIDC_GROUPS_CLAIM` | from the preset, `groups` | Other claim names |
+| `MCPGW_UI_OIDC_CLIENT_ID` | empty | Company login for the console: its own OIDC client at `MCPGW_OIDC_ISSUER` (release 2) |
+| `MCPGW_UI_OIDC_CLIENT_SECRET` | empty | That client's secret when it is confidential. Or `MCPGW_UI_OIDC_CLIENT_SECRET_FILE` |
+| `MCPGW_UI_OIDC_NAME`, `MCPGW_UI_OIDC_SCOPES` | `company login`, `openid profile email` | The name on the "Sign in with" button; the scopes asked for |
+| `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Who is an admin or a viewer of the console. `MCPGW_ADMIN_GROUPS` is required with `MCPGW_UI_OIDC_CLIENT_ID` (release 2) |
 
 **What it manages: servers, sign-ins, apps and rules.** These live in the database and come from the UI or a file.
 
@@ -877,6 +908,8 @@ Plain Kustomize first, because `kubectl` and `oc` include it.
 | A redirect carries a key to another site | Redirects are never followed. FastMCP switches them on by default, so a test guards this |
 | Someone skips the gateway | Network rules, plus servers that accept only the gateway's tokens |
 | Another website uses the admin's browser or a local gateway | Strict `Host` and `Origin` checks on `/mcp` and the UI, same-site cookies, a required header on every change |
+| Someone slips their own company login into an admin's browser, or replays a login | The login's `state` and `nonce` are bound to a short-lived cookie in the browser that started it; PKCE; the login refuses a used code; a redirect naming another issuer is refused |
+| A viewer changes something | Every changing endpoint needs the editor role on the server; a test fails for a route without it |
 | The database is stolen | Secrets and tokens are encrypted, and the key isn't in the database. Keys and sessions are stored as hashes |
 | A secret appears in an error or a log | Every credential we sent is replaced with `***` in results, errors, UI messages and logs. Secrets have their own type that prints as `***`. The HTTP library's request log is off. A test searches all output for known secrets |
 | A server uses the app's model, or sends the user a link | Both are refused. Form questions always start with the server's name |
@@ -1017,6 +1050,7 @@ We build our own because we want a **small** one: one image, one database, tool 
 - **Tools only** in the first releases. Prompts, resources and interactive MCP Apps come later.
 - **Limits count per gateway copy.** With 3 copies, an app can make up to 3 times its limit. An exact shared limit would put the database in every call.
 - **FastMCP moves fast.** We pin the exact version and upgrade on purpose, with the tests from section 22.
+- **A console session keeps its role for up to 8 hours.** Someone removed from an admin group at the company login stays an admin until their session ends or they log out. Changing `MCPGW_ADMIN_GROUPS` or `MCPGW_VIEWER_GROUPS` ends every company session at once.
 - **The gateway is in front of every tool.** If all copies stop, all calls stop. That is the price of one place to check.
 
 ---

@@ -39,8 +39,9 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mcpgw.api.apps import _replace_rules, _rules_out
+from mcpgw.api.deps import Principal
 from mcpgw.crypto import Vault
-from mcpgw.db.models import AllowedHost, ApiKey, App, Rule, Server, ServerCopy, SignIn
+from mcpgw.db.models import AllowedHost, App, Rule, Server, ServerCopy, SignIn
 from mcpgw.egress import (
     LOCAL_HOST_NAMES,
     EgressDenied,
@@ -110,7 +111,7 @@ def _rules(rules: list[dict]) -> list[dict]:
 class Applier:
     """Applies one document for one admin key, inside the caller's transaction."""
 
-    def __init__(self, session: AsyncSession, vault: Vault, key: ApiKey, *, local_setup: bool):
+    def __init__(self, session: AsyncSession, vault: Vault, key: Principal, *, local_setup: bool):
         self.session, self.vault, self.key, self.local_setup = session, vault, key, local_setup
         self.problems: list[dict] = []
         self.notes: list[dict] = []
@@ -173,7 +174,7 @@ class Applier:
         if prune:
             self._prune_hosts()
         self._fail_if_problems()
-        actor = f"admin key {self.key.name or self.key.prefix} ({src})"
+        actor = self.key.name  # "admin key <name> (<source>)"
         for c in self.changes.values():
             await record(
                 s,
@@ -520,7 +521,7 @@ _LABEL = {"sign_in": "sign-in", "server": "server", "app": "app"}
 
 
 async def apply(
-    session: AsyncSession, vault: Vault, key: ApiKey, raw: Any, *, prune: bool, local_setup: bool
+    session: AsyncSession, vault: Vault, key: Principal, raw: Any, *, prune: bool, local_setup: bool
 ) -> Result:
     """Apply one document in the caller's transaction. The caller commits or rolls back."""
     return await Applier(session, vault, key, local_setup=local_setup).run(raw, prune=prune)

@@ -6,6 +6,7 @@ import type { AdminKey, AppDetail, Approval, SettingsPage as SettingsData } from
 import { AppDetailPage } from "../pages/AppDetail";
 import { ApprovalsPage } from "../pages/Approvals";
 import { SettingsPage } from "../pages/Settings";
+import { RoleProvider, type Role } from "../lib/role";
 import { fakeBackend, renderPage } from "../test/render";
 import { canDelete, switchState } from "./SourceBadge";
 
@@ -20,11 +21,16 @@ const FILE_APP: AppDetail = {
   calls_per_minute: 60,
   source: "support-platform",
   last_used_at: null,
-  rules: [{ server: "tickets", tools: ["get_ticket", "search_tickets"] }],
+  rules: [
+    { server: "tickets", tools: ["get_ticket", "search_tickets"] },
+    { server: "tickets", tools: ["delete_ticket"], groups: ["/support-leads"] },
+  ],
   keys: [],
   connected: false,
   connect,
   connect_servers: {},
+  clients: [],
+  oidc_issuer: null,
 };
 
 function openApp(app: AppDetail) {
@@ -43,6 +49,7 @@ describe("an app from files in Git", () => {
     const badge = await screen.findByTitle("Managed by support-platform; change it in Git.");
     expect(badge.textContent).toContain("Git: support-platform");
     expect(document.body.textContent).toContain("get_ticket, search_tickets");
+    expect(document.body.textContent).toContain("delete_ticket (only for people in /support-leads)");
     expect(screen.queryByRole("button", { name: "Save rules" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
@@ -87,7 +94,7 @@ describe("the rules for file entries", () => {
 
 const SETTINGS: SettingsData = {
   version: "0.2.0",
-  hosts: [{ host: "tickets.internal", kind: "internal", allow_http: false, sources: ["support-platform", "ui"] }],
+  hosts: [{ host: "tickets.internal", kind: "internal", allow_http: false, sources: ["support-platform", "ui"], channels: [] }],
   copies: [],
   runtime: {
     public_url: "https://mcp.example.com",
@@ -95,9 +102,16 @@ const SETTINGS: SettingsData = {
     audience: "https://mcp.example.com/mcp",
     max_stale: "0:05:00",
     log_days: 7,
-    log_people: true,
+    log_people: "id",
     local_setup: false,
-    company_login: false,
+    company_login: { issuer: null, preset: null, apps: false, console: false, name: null, client_id: null, admin_groups: [], viewer_groups: [], answers: null },
+    metrics: true,
+    trace_link: null,
+    proxy: false,
+    secrets_dir: "/run/secrets/mcpgw",
+    notify_retry: "0:00:30",
+    notify_attempts: 6,
+    notify_repeat: "0:30:00",
   },
   left_out: [],
 };
@@ -115,14 +129,19 @@ const KEY: AdminKey = {
   last_used_at: null,
 };
 
-function openSettings(keys: AdminKey[], extra: Record<string, unknown> = {}) {
+function openSettings(keys: AdminKey[], extra: Record<string, unknown> = {}, role: Role = "admin") {
   const backend = fakeBackend({
     "GET /api/settings": SETTINGS,
     "GET /api/notifications": { events: [], channels: [] },
     "GET /api/admin-keys": () => keys,
     ...extra,
   });
-  renderPage(<SettingsPage />, { path: "/settings", url: "/settings" });
+  renderPage(
+    <RoleProvider role={role}>
+      <SettingsPage />
+    </RoleProvider>,
+    { path: "/settings", url: "/settings" },
+  );
   return backend;
 }
 
@@ -170,6 +189,16 @@ describe("admin keys in Settings", () => {
     expect(backend.calls.filter((c) => c.method === "POST").map((c) => (c.body as { permissions: string[] }).permissions)).toEqual([["plan"]]);
   });
 
+  it("lets a viewer see the keys but not make or revoke one", async () => {
+    openSettings([KEY], {}, "viewer");
+    await screen.findByText("mgwa_abc123…");
+    for (const name of ["Make an admin key", "Revoke"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(button.getAttribute("title")).toBe("Viewers can't change this");
+    }
+  });
+
   it("revokes a key after asking", async () => {
     const backend = openSettings([KEY], { "DELETE /api/admin-keys/k1": { ok: true } });
     fireEvent.click(await screen.findByRole("button", { name: "Revoke" }));
@@ -181,7 +210,7 @@ describe("admin keys in Settings", () => {
 describe("allowed hosts and sources", () => {
   it("shows which sources may use a host and sends the sources an admin adds", async () => {
     const backend = openSettings([], { "POST /api/settings/hosts": { ok: true } });
-    expect(await screen.findByText("support-platform, ui")).toBeTruthy();
+    expect(await screen.findByText("support-platform, UI")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Host"), { target: { value: "wiki.internal" } });
     fireEvent.change(screen.getByLabelText(/^Sources/), { target: { value: " team-b, ui ,," } });
     fireEvent.click(screen.getByRole("button", { name: "Allow host" }));

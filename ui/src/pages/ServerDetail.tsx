@@ -86,23 +86,25 @@ export function ServerDetailPage() {
         actions={
           <>
             {s.state === "draft" ? (
-              <ButtonLink to={`/servers/new?continue=${enc(name)}`}>Continue setup</ButtonLink>
+              <ButtonLink to={`/servers/new?continue=${enc(name)}`} edits>
+                Continue setup
+              </ButtonLink>
             ) : (
               <span className="mr-2 flex items-center gap-2 text-[13px] text-muted" title={toggle.why}>
-                <Switch checked={s.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${name} switched on`} disabled={setState.isPending || !toggle.canSwitch} />
+                <Switch checked={s.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${name} switched on`} disabled={setState.isPending || !toggle.canSwitch} edits />
                 {s.state === "on" ? "On" : s.state === "pruned" ? "Pruned" : "Off"}
               </span>
             )}
-            <Button variant="quiet" onClick={() => test.mutate()} busy={test.isPending}>
+            <Button variant="quiet" onClick={() => test.mutate()} busy={test.isPending} edits>
               Test
             </Button>
             {!fromFile && (
-              <Button variant="quiet" onClick={() => setEditing(true)}>
+              <Button variant="quiet" onClick={() => setEditing(true)} edits>
                 Edit
               </Button>
             )}
             {deletable.ok && (
-              <Button variant="danger" onClick={() => setDeleting(true)}>
+              <Button variant="danger" onClick={() => setDeleting(true)} edits>
                 Delete
               </Button>
             )}
@@ -127,7 +129,7 @@ export function ServerDetailPage() {
             <p>{s.problem}</p>
             {needsConfirm && (
               <div className="mt-2.5 flex items-center gap-3">
-                <Button size="sm" onClick={() => confirm.mutate()} busy={confirm.isPending}>
+                <Button size="sm" onClick={() => confirm.mutate()} busy={confirm.isPending} edits>
                   Confirm address
                 </Button>
                 <span className="text-[13px] text-muted">
@@ -179,7 +181,7 @@ export function ServerDetailPage() {
           <Panel className="p-5">
             <Accordion heading="h2" region defaultOpen summary={<Heading title="Tools" sub={`${s.tools_approved} approved, ${s.tools_pending} to review`} />} bodyClassName="pt-3">
               {s.tools.length === 0 ? (
-                <Empty title="No tools yet" text="Tools appear after a successful test. Press Test to check the server now." action={{ label: "Test now", onClick: () => test.mutate() }} />
+                <Empty title="No tools yet" text="Tools appear after a successful test. Press Test to check the server now." action={{ label: "Test now", onClick: () => test.mutate() , edits: true }} />
               ) : (
                 <Table label={`Tools of ${s.name}`}>
                   <thead>
@@ -227,7 +229,7 @@ export function ServerDetailPage() {
           <Panel className="p-5">
             <Accordion heading="h2" region defaultOpen summary={<Heading title="Apps that use it" sub={`${s.apps.length}`} />} bodyClassName="pt-3">
               {s.apps.length === 0 ? (
-                <Empty title="No app uses this server" text="Create an app and give it some of this server's tools." action={{ label: "Create an app", to: `/apps/new?server=${enc(s.name)}` }} />
+                <Empty title="No app uses this server" text="Create an app and give it some of this server's tools." action={{ label: "Create an app", to: `/apps/new?server=${enc(s.name)}` , edits: true }} />
               ) : (
                 <ul className="divide-y divide-rule">
                   {s.apps.map((a) => (
@@ -494,7 +496,7 @@ function EditDialog({ server, onClose, onSaved }: { server: ServerDetail; onClos
             <Button variant="quiet" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" busy={save.isPending} disabled={!!urlError}>
+            <Button type="submit" busy={save.isPending} disabled={!!urlError} edits>
               Save changes
             </Button>
           </div>

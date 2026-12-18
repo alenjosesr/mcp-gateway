@@ -13,6 +13,23 @@ export type StepOut = components["schemas"]["StepOut"];
 export type AppIn = components["schemas"]["AppIn"];
 export type RuleIn = components["schemas"]["RuleIn"];
 export type AuthState = components["schemas"]["AuthState"];
+export type LogoutOut = components["schemas"]["LogoutOut"];
+
+/** Company login for the console and for apps (src/mcpgw/api/system.py, `_company_login`). */
+export interface CompanyLoginStatus {
+  issuer: string | null;
+  preset: string | null;
+  /** /mcp accepts company tokens (MCPGW_OIDC_ISSUER). */
+  apps: boolean;
+  /** People sign in to the console with it (MCPGW_UI_OIDC_CLIENT_ID). */
+  console: boolean;
+  name: string | null;
+  client_id: string | null;
+  admin_groups: string[];
+  viewer_groups: string[];
+  /** Whether the login's discovery document can be read now; null when console login is off. */
+  answers: boolean | null;
+}
 
 export type ISODate = string;
 export type SignInType = "none" | "fixed" | "basic" | "service_token" | "token_file";
@@ -113,6 +130,8 @@ export interface ToolRow {
 export interface Rule {
   server: string;
   tools: string[] | "all-approved";
+  /** Only for people in one of these groups (IDs as the company login sends them). Absent or null: everyone using the app. */
+  groups?: string[] | null;
 }
 
 export interface AppSummary {
@@ -189,8 +208,25 @@ export interface AppKey {
   expires_soon: boolean;
 }
 
+/** A client ID of the company login that belongs to an app (src/mcpgw/api/apps.py). */
+export interface AppClient {
+  id: string;
+  issuer: string;
+  client_id: string;
+  last_seen_at: ISODate | null;
+}
+
+/** GET /api/unknown-clients: valid company tokens refused because no app has their client ID. */
+export interface UnknownClient extends AppClient {
+  first_seen_at: ISODate;
+}
+
 export interface AppDetail extends Omit<AppSummary, "budget"> {
   keys: AppKey[];
+  /** Company token clients of this app. */
+  clients: AppClient[];
+  /** MCPGW_OIDC_ISSUER; null when company tokens are off. */
+  oidc_issuer: string | null;
   connected: boolean;
   connect: ConnectSnippets;
   connect_servers: Record<string, ConnectSnippets>;
@@ -277,7 +313,7 @@ export interface Stats {
 }
 
 export interface NeedsYou {
-  kind: "approvals" | "sign_in" | "server" | "left_out" | "key" | "budget" | string;
+  kind: "approvals" | "sign_in" | "server" | "left_out" | "key" | "budget" | "notify" | string;
   text: string;
   link: string;
   since?: ISODate;
@@ -308,7 +344,8 @@ export interface TryResult {
 
 export interface SettingsPage {
   version: string;
-  hosts: { host: string; kind: "internal" | "public"; allow_http: boolean; sources: string[] }[];
+  /** `sources`: "ui", or "channel:<name>" for a host a notification channel added. `channels`: the channels that use it now. */
+  hosts: { host: string; kind: "internal" | "public"; allow_http: boolean; sources: string[]; channels: string[] }[];
   copies: GatewayCopy[];
   runtime: {
     public_url: string;
@@ -316,9 +353,18 @@ export interface SettingsPage {
     audience: string;
     max_stale: string;
     log_days: number;
-    log_people: boolean;
+    /** How the logs name the person behind a call (MCPGW_LOG_PEOPLE). */
+    log_people: "id" | "hash" | "none";
     local_setup: boolean;
-    company_login: boolean;
+    company_login: CompanyLoginStatus;
+    /** Only whether they are set: never the metrics token or the proxy address. */
+    metrics: boolean;
+    trace_link: string | null;
+    proxy: boolean;
+    secrets_dir: string;
+    notify_retry: string;
+    notify_attempts: number;
+    notify_repeat: string;
   };
   left_out: [string, string, string][];
 }

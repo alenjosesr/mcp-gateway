@@ -1,15 +1,17 @@
 /** Settings: allowed hosts, notifications, company login state, versions, the health of our own copies. */
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { del, enc, get, post } from "../api/client";
-import type { SettingsPage as SettingsData } from "../api/types";
+import type { CompanyLoginStatus, SettingsPage as SettingsData } from "../api/types";
 import { AdminKeys } from "../components/AdminKeys";
 import { NotificationChannels } from "../components/NotificationChannels";
 import { Table, Td, Th } from "../components/Table";
 import { Empty, ErrorBox, Notice, OneLine, PageHeader, SectionTitle } from "../components/ui/feedback";
 import { ConfirmDialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, Checkbox, Dot, Field, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
-import { ago } from "../lib/format";
+import { EditOnly } from "../lib/role";
+import { ago, duration } from "../lib/format";
 import { LIVE } from "../lib/live";
 
 export function SettingsPage() {
@@ -42,6 +44,12 @@ export function SettingsPage() {
       queryClient.invalidateQueries({ queryKey: ["settings"] });
     },
   });
+  // Overview links to #notifications; scroll there once the page has drawn.
+  const { hash } = useLocation();
+  const loaded = settings.isSuccess;
+  useEffect(() => {
+    if (loaded && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: "start" });
+  }, [loaded, hash]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (host.trim()) add.mutate();
@@ -80,29 +88,31 @@ export function SettingsPage() {
         <Panel className="p-6">
           <SectionTitle aside={`${s.hosts.length} hosts`}>Allowed hosts</SectionTitle>
           <p className="mb-4 text-[13px] text-muted">The gateway connects only to these hosts, for servers and token services alike. Removing one stops its servers at once.</p>
-          <form onSubmit={submit} className="mb-5 grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_170px_auto]">
-            <Field label="Host">{(p) => <Input {...p} mono placeholder="tickets.example.com" value={host} onChange={(e) => setHost(e.target.value)} />}</Field>
-            <Field label="Where">
-              {(p) => (
-                <Select {...p} value={kind} onChange={(e) => setKind(e.target.value as "internal" | "public")}>
-                  <option value="internal">Our network</option>
-                  <option value="public">Public internet</option>
-                </Select>
-              )}
-            </Field>
-            <Button type="submit" busy={add.isPending} disabled={!host.trim()}>
-              Allow host
-            </Button>
-            <Field
-              className="sm:col-span-3"
-              label="Sources"
-              optional
-              help="Whose files may use this host: ui is the web UI, the others are sources in Git. Files can add public HTTPS hosts themselves; an internal host, an address or plain HTTP needs you to list their source here. Leave empty to keep the current list (ui for a new host)."
-            >
-              {(p) => <Input {...p} mono placeholder="ui, support-platform" value={sources} onChange={(e) => setSources(e.target.value)} />}
-            </Field>
-            <Checkbox className="sm:col-span-3" label="Allow plain HTTP" help="Only for a laptop or traffic inside one cluster." checked={http} onChange={(e) => setHttp(e.target.checked)} />
-          </form>
+          <EditOnly>
+            <form onSubmit={submit} className="mb-5 grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_170px_auto]">
+              <Field label="Host">{(p) => <Input {...p} mono placeholder="tickets.example.com" value={host} onChange={(e) => setHost(e.target.value)} />}</Field>
+              <Field label="Where">
+                {(p) => (
+                  <Select {...p} value={kind} onChange={(e) => setKind(e.target.value as "internal" | "public")}>
+                    <option value="internal">Our network</option>
+                    <option value="public">Public internet</option>
+                  </Select>
+                )}
+              </Field>
+              <Button type="submit" busy={add.isPending} disabled={!host.trim()}>
+                Allow host
+              </Button>
+              <Field
+                className="sm:col-span-3"
+                label="Sources"
+                optional
+                help="Whose files may use this host: ui is the web UI, the others are sources in Git. Files can add public HTTPS hosts themselves; an internal host, an address or plain HTTP needs you to list their source here. Leave empty to keep the current list (ui for a new host)."
+              >
+                {(p) => <Input {...p} mono placeholder="ui, support-platform" value={sources} onChange={(e) => setSources(e.target.value)} />}
+              </Field>
+              <Checkbox className="sm:col-span-3" label="Allow plain HTTP" help="Only for a laptop or traffic inside one cluster." checked={http} onChange={(e) => setHttp(e.target.checked)} />
+            </form>
+          </EditOnly>
           <ErrorBox error={add.error} what="Allowing the host" className="mb-4" />
           {s.hosts.length === 0 ? (
             <Empty title="No hosts allowed" text="Hosts are added when you add a server. You can also add one here." />
@@ -127,9 +137,14 @@ export function SettingsPage() {
                     </Td>
                     <Td className="text-muted">{h.kind === "internal" ? "our network" : "public"}</Td>
                     <Td>{h.allow_http ? <Badge tone="warn">plain HTTP allowed</Badge> : <span className="text-muted">HTTPS only</span>}</Td>
-                    <Td className="text-muted">{h.sources.join(", ")}</Td>
+                    <Td className="text-muted">
+                      {h.sources.map(sourceLabel).join(", ") || "–"}
+                      {h.channels.length > 0 && !h.sources.every((x) => x.startsWith("channel:")) && (
+                        <div className="text-[12px]">Used by {h.channels.map((c) => `notification channel ${c}`).join(", ")}</div>
+                      )}
+                    </Td>
                     <Td className="text-right">
-                      <Button variant="danger" size="sm" onClick={() => setRemoving(h.host)}>
+                      <Button variant="danger" size="sm" onClick={() => setRemoving(h.host)} edits>
                         Remove
                       </Button>
                     </Td>
@@ -165,6 +180,7 @@ export function SettingsPage() {
           </Panel>
           <Panel className="p-5">
             <SectionTitle>This installation</SectionTitle>
+            <p className="mb-3 text-[12.5px] text-muted">Set where the gateway runs, with MCPGW_ environment variables. Secrets show only as on or off.</p>
             <dl className="grid gap-2 text-[13px]">
               <Row label="Version">{s.version}</Row>
               <Row label="Gateway address" stacked>
@@ -176,11 +192,23 @@ export function SettingsPage() {
               <Row label="Token audience" stacked>
                 <OneLine value={r.audience} copyLabel="Copy token audience" />
               </Row>
-              <Row label="Runs without database for">{r.max_stale}</Row>
+              <Row label="Runs without database for">{duration(r.max_stale)}</Row>
               <Row label="Logs kept">{r.log_days} days</Row>
-              <Row label="Logs name people">{r.log_people ? "yes" : "no"}</Row>
+              <Row label="Logs name people">{{ id: "by user ID", hash: "by a hash of the user ID", none: "no" }[r.log_people] ?? String(r.log_people)}</Row>
               <Row label="Local setup">{r.local_setup ? <Badge tone="warn">on</Badge> : "off"}</Row>
-              <Row label="Company login">{r.company_login ? "on" : "off (arrives in release 2)"}</Row>
+              <CompanyLogin status={r.company_login} />
+              <Row label="Metrics">{r.metrics ? "on, with a bearer token" : "off"}</Row>
+              <Row label="Trace link" stacked={!!r.trace_link}>
+                {r.trace_link ? <OneLine value={r.trace_link} copyLabel="Copy trace link" /> : "not set"}
+              </Row>
+              <Row label="Company proxy">{r.proxy ? "on, for public hosts" : "off"}</Row>
+              <Row label="Secrets folder" stacked>
+                <code className="font-mono text-[12.5px] [overflow-wrap:anywhere]">{r.secrets_dir}</code>
+              </Row>
+              <Row label="Notification retries">
+                {r.notify_attempts} attempts, first after {duration(r.notify_retry)}
+              </Row>
+              <Row label="Same alert at most">once per {duration(r.notify_repeat)}</Row>
             </dl>
           </Panel>
         </div>
@@ -188,7 +216,7 @@ export function SettingsPage() {
       <div className="mt-5">
         <AdminKeys />
       </div>
-      <div className="mt-5">
+      <div id="notifications" className="mt-5 scroll-mt-6">
         <NotificationChannels />
       </div>
       <ConfirmDialog
@@ -204,6 +232,43 @@ export function SettingsPage() {
       </ConfirmDialog>
     </>
   );
+}
+
+/** Company login: where it is, what uses it, who may use the console, and whether it answers. */
+function CompanyLogin({ status: c }: { status: CompanyLoginStatus }) {
+  if (!c.issuer) return <Row label="Company login">not set up</Row>;
+  const groups = (list: string[]) => (list.length ? list.map((g) => <code key={g} className="mr-2 font-mono text-[12.5px]">{g}</code>) : "none");
+  return (
+    <>
+      <Row label="Company login" stacked>
+        <OneLine value={c.issuer} copyLabel="Copy company login address" />
+      </Row>
+      <Row label="Apps">{c.apps ? "may call /mcp with its tokens" : "off"}</Row>
+      <Row label="Console sign-in">
+        {c.console ? (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            on, as {c.client_id && <code className="font-mono text-[12.5px]">{c.client_id}</code>}
+            {c.answers === false ? <Badge tone="bad">not answering</Badge> : <Badge tone="ok">answering</Badge>}
+          </span>
+        ) : (
+          "off"
+        )}
+      </Row>
+      {c.console && (
+        <>
+          <Row label="Admin groups">{groups(c.admin_groups)}</Row>
+          <Row label="Viewer groups">{groups(c.viewer_groups)}</Row>
+        </>
+      )}
+    </>
+  );
+}
+
+/** "ui" → "UI", "channel:ops" → "Notification channel ops". */
+function sourceLabel(source: string): string {
+  if (source === "ui") return "UI";
+  if (source.startsWith("channel:")) return `Notification channel ${source.slice(8)}`;
+  return source;
 }
 
 /** `stacked`: the label sits above the value, so a long address gets the full width. */

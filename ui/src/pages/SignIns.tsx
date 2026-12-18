@@ -37,7 +37,7 @@ export function SignInsPage() {
         </Panel>
       ) : signIns.data?.length === 0 ? (
         <Panel>
-          <Empty title="No sign-ins yet" text="A sign-in is made when you add a server that needs one: a client ID and secret, an API key, a password or a token file." action={{ label: "Add a server", to: "/servers/new" }} />
+          <Empty title="No sign-ins yet" text="A sign-in is made when you add a server that needs one: a client ID and secret, an API key, a password or a token file." action={{ label: "Add a server", to: "/servers/new" , edits: true }} />
         </Panel>
       ) : (
         <ul className="stagger grid gap-4">
@@ -105,15 +105,15 @@ function SignInCard({ s, onEdit, onDelete }: { s: SignInRow; onEdit: () => void;
           </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="quiet" size="sm" onClick={() => test.mutate()} busy={test.isPending}>
+          <Button variant="quiet" size="sm" onClick={() => test.mutate()} busy={test.isPending} edits>
             Test
           </Button>
           {s.source === "ui" && (
-            <Button variant="quiet" size="sm" onClick={onEdit}>
+            <Button variant="quiet" size="sm" onClick={onEdit} edits>
               Edit
             </Button>
           )}
-          <Button variant="danger" size="sm" onClick={onDelete}>
+          <Button variant="danger" size="sm" onClick={onDelete} edits>
             Delete
           </Button>
         </div>
@@ -262,7 +262,7 @@ function EditSignIn({ row, onClose }: { row: SignInRow; onClose: () => void }) {
             <Button variant="quiet" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" busy={save.isPending}>
+            <Button type="submit" busy={save.isPending} edits>
               Save changes
             </Button>
           </div>

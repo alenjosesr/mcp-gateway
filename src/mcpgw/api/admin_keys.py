@@ -1,9 +1,9 @@
 """Admin keys on the Settings page: make one for a pipeline, see them, revoke one.
 
 Why this exists: ADR section 10, "Scripts use an admin key with named
-permissions (``apply``, ``propose``), an expiry date and one source". Only a
-logged-in admin manages them; a key is shown once and stored as a hash, like
-an app key, and every change is in the change log.
+permissions, an expiry date and one source". Only a logged-in admin (never a
+viewer, never an admin key) makes or revokes them; a key is shown once and
+stored as a hash, like an app key, and every change is in the change log.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
 from mcpgw import identity
-from mcpgw.api.deps import Admin, Session
+from mcpgw.api.deps import Editor, Session, Viewer
 from mcpgw.db.models import ApiKey, Server
 from mcpgw.names import check_name
 from mcpgw.registry.changes import record
@@ -63,7 +63,7 @@ def _out(row: ApiKey, now: datetime) -> dict:
 
 
 @router.get("")
-async def list_admin_keys(session: Session, _: Admin) -> list[dict]:
+async def list_admin_keys(session: Session, _: Viewer) -> list[dict]:
     """Every admin key, never the key itself."""
     rows = (
         await session.scalars(
@@ -76,7 +76,7 @@ async def list_admin_keys(session: Session, _: Admin) -> list[dict]:
 
 @router.post("", status_code=201)
 async def add_admin_key(
-    body: AdminKeyIn, response: Response, session: Session, user: Admin
+    body: AdminKeyIn, response: Response, session: Session, user: Editor
 ) -> dict:
     """Make an admin key. The answer holds the key once; it is never shown again."""
     if body.servers:
@@ -93,7 +93,7 @@ async def add_admin_key(
     )
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="create",
         kind="admin_key",
         name=body.name,
@@ -111,7 +111,7 @@ async def add_admin_key(
 
 
 @router.delete("/{key_id}")
-async def revoke_admin_key(key_id: str, session: Session, user: Admin) -> dict:
+async def revoke_admin_key(key_id: str, session: Session, user: Editor) -> dict:
     """Revoke an admin key. The next request with it is refused."""
     try:
         row = await session.get(ApiKey, uuid.UUID(key_id))
@@ -122,7 +122,7 @@ async def revoke_admin_key(key_id: str, session: Session, user: Admin) -> dict:
     await session.delete(row)
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="revoke",
         kind="admin_key",
         name=row.name,

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import func, select, text
 
 from mcpgw import budget, latency
-from mcpgw.api.deps import Admin, Session, State
+from mcpgw.api.deps import Session, State, Viewer
 from mcpgw.db.models import (
     ApiKey,
     App,
@@ -17,6 +17,7 @@ from mcpgw.db.models import (
     CallStats,
     ChangeLog,
     GatewayCopy,
+    NotifyChannel,
     Server,
     ServerCopy,
     SignIn,
@@ -47,7 +48,7 @@ _ERRORS = (
 async def calls(
     session: Session,
     state: State,
-    _: Admin,
+    _: Viewer,
     app: str | None = None,
     server: str | None = None,
     tool: str | None = None,
@@ -73,6 +74,8 @@ async def calls(
             "ts": r.ts,
             "id": str(r.id),
             "app": r.app,
+            # The person behind a company token, as MCPGW_LOG_PEOPLE names them.
+            "person": r.person,
             "server": r.server,
             "tool": r.tool,
             "result": r.result,
@@ -88,7 +91,7 @@ async def calls(
 
 
 @router.get("/activity/changes")
-async def changes(session: Session, _: Admin, limit: int = Query(default=100, le=500)) -> list:
+async def changes(session: Session, _: Viewer, limit: int = Query(default=100, le=500)) -> list:
     """Who changed which setting. Never secrets."""
     rows = (
         await session.scalars(select(ChangeLog).order_by(ChangeLog.id.desc()).limit(limit))
@@ -110,7 +113,7 @@ async def changes(session: Session, _: Admin, limit: int = Query(default=100, le
 @router.get("/activity/stats")
 async def stats(
     session: Session,
-    _: Admin,
+    _: Viewer,
     window: Literal["1h", "24h", "7d"] = "1h",
     app: str | None = None,
     server: str | None = None,
@@ -199,7 +202,7 @@ async def _p95(session, where: list) -> float | None:
 
 
 @router.get("/overview")
-async def overview(session: Session, state: State, _: Admin) -> dict:
+async def overview(session: Session, state: State, _: Viewer) -> dict:
     """What needs a person first, then the numbers."""
     needs: list[dict] = []
     pending = await session.scalar(
@@ -229,6 +232,22 @@ async def overview(session: Session, state: State, _: Admin) -> dict:
                 "text": f"{name}: {error or 'failing'}",
                 "since": since,
                 "link": "/sign-ins",
+            }
+        )
+    broken = (
+        await session.execute(
+            select(NotifyChannel.name, NotifyChannel.last_error, NotifyChannel.last_attempt_at)
+            .where(NotifyChannel.enabled, NotifyChannel.last_ok.is_(False))
+            .order_by(NotifyChannel.name)
+        )
+    ).all()
+    for name, error, since in broken:
+        needs.append(
+            {
+                "kind": "notify",
+                "text": f"Notification channel {name} can't deliver: {error or 'failing'}",
+                "since": since,
+                "link": "/settings#notifications",
             }
         )
     copies = (

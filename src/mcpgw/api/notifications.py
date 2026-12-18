@@ -23,7 +23,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
 
-from mcpgw.api.deps import Admin, Session, State
+from mcpgw.api.deps import Editor, Session, State, Viewer
 from mcpgw.db.models import AllowedHost, NotifyChannel, NotifyOutbox
 from mcpgw.egress import LOCAL_HOST_NAMES, EgressDenied, HostRule, check_url, host_of
 from mcpgw.names import check_name
@@ -86,11 +86,14 @@ async def _get(session, name: str) -> NotifyChannel:
     return row
 
 
-async def _check_and_allow(session, state, url: str, kind: str, allow_http: bool) -> str:
+async def _check_and_allow(
+    session, state, url: str, kind: str, allow_http: bool, channel: str
+) -> str:
     """Refuse an address the gateway may not reach; otherwise allow its host. Returns the host.
 
     The check runs against the host rule as it will be after saving, so a
-    refusal leaves nothing behind (the caller doesn't commit).
+    refusal leaves nothing behind (the caller doesn't commit). A new host
+    records the channel that added it, so Settings can say where it came from.
     """
     host = host_of(url)
     local = state.settings.local_setup
@@ -99,7 +102,12 @@ async def _check_and_allow(session, state, url: str, kind: str, allow_http: bool
     if row is None:
         rule = HostRule(host, kind, allow_http or (local and host in LOCAL_HOST_NAMES))
         session.add(
-            AllowedHost(host=host, kind=rule.kind, allow_http=rule.allow_http, sources=["ui"])
+            AllowedHost(
+                host=host,
+                kind=rule.kind,
+                allow_http=rule.allow_http,
+                sources=[f"channel:{channel}"],
+            )
         )
     else:
         rule = HostRule(host, row.kind, row.allow_http or allow_http)
@@ -146,7 +154,7 @@ def _public(row: NotifyChannel, counts: dict, recent: list[NotifyOutbox]) -> dic
 
 
 @router.get("")
-async def list_channels(session: Session, _: Admin) -> dict:
+async def list_channels(session: Session, _: Viewer) -> dict:
     """Every channel with its latest delivery, counts for the last day, and recent messages."""
     rows = (await session.scalars(select(NotifyChannel).order_by(NotifyChannel.name))).all()
     since = datetime.now(UTC) - timedelta(days=1)
@@ -184,11 +192,13 @@ async def list_channels(session: Session, _: Admin) -> dict:
 
 
 @router.post("", status_code=201)
-async def add_channel(body: ChannelIn, session: Session, state: State, user: Admin) -> dict:
+async def add_channel(body: ChannelIn, session: Session, state: State, user: Editor) -> dict:
     """Save a channel. Its host becomes an allowed host, after the egress check."""
     if await session.scalar(select(NotifyChannel).where(NotifyChannel.name == body.name)):
         raise HTTPException(409, f"A channel called {body.name} already exists.")
-    host = await _check_and_allow(session, state, body.url, body.host_kind, body.allow_http)
+    host = await _check_and_allow(
+        session, state, body.url, body.host_kind, body.allow_http, body.name
+    )
     session.add(
         NotifyChannel(
             name=body.name,
@@ -201,7 +211,7 @@ async def add_channel(body: ChannelIn, session: Session, state: State, user: Adm
     )
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="create",
         kind="channel",
         name=body.name,
@@ -213,7 +223,7 @@ async def add_channel(body: ChannelIn, session: Session, state: State, user: Adm
 
 @router.patch("/{name}")
 async def change_channel(
-    name: str, body: ChannelPatch, session: Session, state: State, user: Admin
+    name: str, body: ChannelPatch, session: Session, state: State, user: Editor
 ) -> dict:
     """Change which events a channel gets, switch it on or off, or give it a new address."""
     row = await _get(session, name)
@@ -222,7 +232,7 @@ async def change_channel(
         row.events = after["events"] = list(dict.fromkeys(body.events))
     if body.url is not None:
         row.host = after["host"] = await _check_and_allow(
-            session, state, body.url, body.host_kind, body.allow_http
+            session, state, body.url, body.host_kind, body.allow_http, name
         )
         row.url = state.vault.encrypt(body.url.encode())
         row.last_attempt_at = row.last_ok = row.last_ok_at = row.last_error = None
@@ -236,23 +246,23 @@ async def change_channel(
                 .values(state="dropped", last_error="the channel was switched off")
             )
     row.updated_at = datetime.now(UTC)
-    await record(session, actor=user, action="change", kind="channel", name=name, after=after)
+    await record(session, actor=user.name, action="change", kind="channel", name=name, after=after)
     await session.commit()
     return {"ok": True}
 
 
 @router.delete("/{name}")
-async def delete_channel(name: str, session: Session, user: Admin) -> dict:
+async def delete_channel(name: str, session: Session, user: Editor) -> dict:
     """Delete a channel and its queued messages. Its host stays allowed."""
     row = await _get(session, name)
     await session.delete(row)
-    await record(session, actor=user, action="delete", kind="channel", name=name)
+    await record(session, actor=user.name, action="delete", kind="channel", name=name)
     await session.commit()
     return {"ok": True}
 
 
 @router.post("/{name}/test")
-async def test_channel(name: str, session: Session, state: State, _: Admin) -> TestResult:
+async def test_channel(name: str, session: Session, state: State, _: Editor) -> TestResult:
     """Send a test message now and say what happened. Works on a switched-off channel too."""
     row = await _get(session, name)
     outcome = await send_now(state.settings, state.vault, session, row, messages.channel_check())

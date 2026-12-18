@@ -11,23 +11,30 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
+import hmac
 import logging
+import time
 import uuid
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import func, literal_column, update
+from sqlalchemy import delete, func, literal_column, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
 from mcpgw import latency, telemetry
 from mcpgw.db.engine import Database
-from mcpgw.db.models import ApiKey, CallLog, CallStats
+from mcpgw.db.models import ApiKey, AppClient, CallLog, CallStats
 
 log = logging.getLogger("mcpgw.call")
 MAX_WAITING = 10_000
+#: Clients of company tokens remembered between two flushes, per copy.
+MAX_CLIENTS_WAITING = 100
+#: Refused clients the database keeps for the Apps page; the oldest go first.
+MAX_UNKNOWN_CLIENTS = 100
+#: A refused client is logged at most once per this long, per copy.
+UNKNOWN_LOG_S = 600.0
 #: Column sizes in ``call_log``. An app chooses the tool name it sends, so every
 #: field is cut to fit before it is logged or stored.
 _LIMITS = {
@@ -58,12 +65,19 @@ class CallRecord:
     person: str | None = None
 
 
-def person_label(person: str | None, mode: str) -> str | None:
-    """How the log names a person: their ID, a hash, or nothing (``MCPGW_LOG_PEOPLE``)."""
+def person_label(person: str | None, mode: str, key: bytes = b"") -> str | None:
+    """How the log names a person: their ID, a hash, or nothing (``MCPGW_LOG_PEOPLE``).
+
+    The hash is keyed (HMAC-SHA256 with a key derived from the encryption
+    key), so the same person gets the same label on every copy and the
+    Activity page can still group their calls, but a label can't be turned
+    back into an ID by hashing a list of email addresses, which a plain hash
+    allows (Okta's ``sub`` is often the login name).
+    """
     if person is None or mode == "none":
         return None
     if mode == "hash":
-        return hashlib.sha256(person.encode()).hexdigest()[:16]
+        return hmac.new(key, person.encode(), "sha256").hexdigest()[:24]
     return person
 
 
@@ -95,11 +109,15 @@ class _Minute:
 class CallLogWriter:
     """Writes call records to standard output at once and to Postgres every second."""
 
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, *, people: str = "hash", people_key: bytes = b""):
         self.db = db
+        self.people = people
+        self._people_key = people_key
         self.waiting: deque[CallRecord] = deque(maxlen=MAX_WAITING)
         self.dropped = 0
         self._used_keys: set[uuid.UUID] = set()
+        self._clients: set[tuple[str, str]] = set()
+        self._warned: dict[tuple[str, str], float] = {}
         self._task: asyncio.Task | None = None
 
     def write(
@@ -113,6 +131,7 @@ class CallLogWriter:
         time spent waiting for the server.
         """
         telemetry.call_done(record, exposed=exposed, upstream_s=upstream_s)
+        record.person = person_label(record.person, self.people, self._people_key)
         for name, limit in _LIMITS.items():
             value = getattr(record, name)
             if isinstance(value, str) and len(value) > limit:
@@ -129,6 +148,31 @@ class CallLogWriter:
         """Remember that a key was used, to update ``last_used_at`` in the next batch."""
         self._used_keys.add(key_id)
         del app_id
+
+    def client_seen(self, issuer: str, client_id: str, *, known: bool) -> None:
+        """Remember a company token's client, to note when it was last seen.
+
+        A client no app has yet is stored without an app, so the Apps page can
+        offer to add it. Only clients of fully checked tokens get here, so a
+        stranger can't fill the list. It is bounded anyway: at most
+        ``MAX_CLIENTS_WAITING`` per flush per copy, and the database keeps the
+        newest ``MAX_UNKNOWN_CLIENTS`` refused ones.
+        """
+        pair = (issuer, client_id)
+        if len(self._clients) < MAX_CLIENTS_WAITING:
+            self._clients.add(pair)
+        if known:
+            return
+        now = time.monotonic()
+        if now - self._warned.get(pair, -UNKNOWN_LOG_S) >= UNKNOWN_LOG_S:
+            if len(self._warned) >= 1000:
+                self._warned = {p: t for p, t in self._warned.items() if now - t < UNKNOWN_LOG_S}
+            if len(self._warned) < 1000:
+                self._warned[pair] = now
+                log.warning(
+                    "Refused a company token: no app has its client ID",
+                    extra={"issuer": issuer, "client_id": client_id},
+                )
 
     def start(self) -> None:
         """Start the background flush loop."""
@@ -153,6 +197,12 @@ class CallLogWriter:
 
     async def flush(self) -> None:
         """Write waiting rows, per-minute counts and key usage in one transaction."""
+        if self._clients:
+            clients, self._clients = self._clients, set()
+            try:
+                await self._write_clients(clients)
+            except Exception:
+                log.debug("Couldn't note company token clients; they are noted on next use")
         if not self.waiting and not self._used_keys:
             return
         batch = list(self.waiting)
@@ -171,6 +221,29 @@ class CallLogWriter:
         except BaseException:
             self._put_back(batch, keys)
             raise
+
+    async def _write_clients(self, clients: set[tuple[str, str]]) -> None:
+        """Note when each client was seen; keep only the newest refused ones."""
+        now = datetime.now(UTC)
+        async with self.db.session() as session, session.begin():
+            stmt = insert(AppClient).values(
+                [{"issuer": i, "client_id": c, "last_seen_at": now} for i, c in sorted(clients)]
+            )
+            await session.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["issuer", "client_id"],
+                    set_={"last_seen_at": stmt.excluded.last_seen_at},
+                )
+            )
+            newest = (
+                select(AppClient.id)
+                .where(AppClient.app_id.is_(None))
+                .order_by(AppClient.last_seen_at.desc())
+                .limit(MAX_UNKNOWN_CLIENTS)
+            )
+            await session.execute(
+                delete(AppClient).where(AppClient.app_id.is_(None), AppClient.id.not_in(newest))
+            )
 
     def _put_back(self, batch: list[CallRecord], keys: set[uuid.UUID]) -> None:
         """Put rows back in front of newer ones; the deque drops the oldest if full."""

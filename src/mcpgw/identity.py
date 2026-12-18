@@ -4,8 +4,10 @@ Why this exists: ADR section 10. App keys are shown once and stored as a hash.
 The local admin has a scrypt password with limited attempts, and
 ``mcpgw admin-link`` always works as the way back in. Attempts are limited per
 client address, so a stranger's wrong guesses never lock the admin out. UI logins last 8 hours,
-are stored as hashes, and can be ended. The admin API never accepts anything
-made for ``/mcp``: it reads the UI session cookie, and a few endpoints for
+are stored as hashes, and can be ended. Each session has a role (``admin`` or
+``viewer``) and the method it came from: the local admin's password, or the
+company login (``mcpgw.console_login``). The admin API never accepts anything
+made for ``/mcp``: it reads the UI session cookie, and the few endpoints for
 pipelines take an admin key (``mgwa_…``), which ``/mcp`` never accepts.
 """
 
@@ -222,27 +224,43 @@ async def check_password(
     return row.username
 
 
-async def start_session(session: AsyncSession, username: str) -> str:
-    """Create a UI session; returns the cookie value. Only its hash is stored."""
+async def start_session(
+    session: AsyncSession,
+    username: str,
+    *,
+    role: str = "admin",
+    method: str = "password",
+    display_name: str | None = None,
+    roles_digest: str | None = None,
+) -> str:
+    """Create a UI session; returns the cookie value. Only its hash is stored.
+
+    The defaults are the local admin's. A company login passes the role it
+    decided, its display name, and ``roles_digest`` (see ``UiSession``).
+    """
     token = new_token(nbytes=32)
     session.add(
         UiSession(
             id_hash=token_hash(token),
             username=username,
+            role=role,
+            method=method,
+            display_name=display_name,
+            roles_digest=roles_digest,
             expires_at=datetime.now(UTC) + timedelta(hours=SESSION_HOURS),
         )
     )
     return token
 
 
-async def session_user(session: AsyncSession, token: str | None) -> str | None:
-    """The username behind a session cookie, or ``None``."""
+async def session_row(session: AsyncSession, token: str | None) -> UiSession | None:
+    """The live session behind a cookie, or ``None``."""
     if not token:
         return None
     row = await session.scalar(select(UiSession).where(UiSession.id_hash == token_hash(token)))
     if row is None or row.expires_at < datetime.now(UTC):
         return None
-    return row.username
+    return row
 
 
 async def end_session(session: AsyncSession, token: str | None) -> None:

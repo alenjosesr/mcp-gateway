@@ -161,6 +161,12 @@ def files_for(samples, *, docs_title="Docs", rules=None, extra_servers=()) -> di
                     or [
                         {"server": "tickets", "tools": ["get_ticket", "search_tickets"]},
                         {"server": "docs", "tools": "all-approved"},
+                        # Never matches an app key; here so a second apply proves groups compare.
+                        {
+                            "server": "tickets",
+                            "tools": ["delete_ticket"],
+                            "groups": ["/support-leads"],
+                        },
                     ],
                 }
             ],
@@ -361,6 +367,7 @@ async def test_prune_switches_missing_entries_off_and_a_returning_one_on(
         "kind": "public",
         "allow_http": False,
         "sources": [SOURCE],
+        "channels": [],
     }
 
     without = write_folder(
@@ -469,7 +476,7 @@ async def test_files_add_only_public_https_hosts_and_never_change_an_admins_host
     run = mcpgw(gstack, team_h, "apply", "-f", str(path))
     assert run.returncode == 0, run.stderr
     assert "host" not in run.stdout
-    wiki = {"kind": "internal", "allow_http": False, "sources": ["team-h", "ui"]}
+    wiki = {"kind": "internal", "allow_http": False, "sources": ["team-h", "ui"], "channels": []}
     assert hosts(gstack)["wiki.corp.invalid"] == {"host": "wiki.corp.invalid", **wiki}
 
     # Prune takes team-h off the admin's host, and leaves the host and "ui" on it.
@@ -609,9 +616,8 @@ async def test_expired_and_unknown_admin_keys_are_refused(gstack, pg):
 async def test_each_kind_of_key_is_refused_on_the_others_api(gstack, key):
     app_key = gstack.add_app("plain-app", [])
     url = gstack.url()
-    # A JWT-shaped bearer, as a company token for /mcp would look.
-    jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhcHAiLCJhdWQiOiJodHRwOi8vbG9jYWxob3N0L21jcCJ9.c2ln"
-    for token in (app_key, jwt, f"mgwa_{app_key[4:]}"):
+    # Real company tokens are refused here in test_company_tokens.py, which has Keycloak.
+    for token in (app_key, f"mgwa_{app_key[4:]}"):
         for method, path in (
             ("POST", "/api/apply"),
             ("GET", "/api/export"),
@@ -623,8 +629,11 @@ async def test_each_kind_of_key_is_refused_on_the_others_api(gstack, key):
                 json={"source": SOURCE},
                 headers={"Authorization": f"Bearer {token}"},
             )
-            assert r.status_code == 401, (token[:6], path, r.text)
-    # The admin key: not on /mcp, and not on the UI's admin API.
+            # 401, or 403 for a change without the UI's CSRF header: never let in.
+            assert r.status_code in (401, 403), (token[:6], path, r.text)
+            assert "admin key" in r.json()["detail"] or "CSRF" in r.json()["detail"]
+    # The admin key: not on /mcp, and not on the UI's admin API, where it is
+    # recognised and refused (403), whatever its permissions.
     for port in gstack.ports:
         r = httpx2.post(
             f"http://localhost:{port}/mcp/",
@@ -636,18 +645,25 @@ async def test_each_kind_of_key_is_refused_on_the_others_api(gstack, key):
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
         assert r.status_code == 401
+    pending = gstack.api("GET", "/api/approvals").json()
     for method, path in (
         ("GET", "/api/servers"),
         ("POST", "/api/apps"),
         ("GET", "/api/admin-keys"),
+        ("POST", "/api/admin-keys"),
+        ("POST", "/api/settings/hosts"),
+        ("POST", f"/api/approvals/{pending[0]['id'] if pending else 'x'}/approve"),
+        ("PATCH", "/api/servers/docs"),
     ):
         r = httpx2.request(
             method,
             url + path,
-            json={"name": "x"},
+            json={"name": "x", "host": "evil.example.com", "state": "off"},
             headers={"Authorization": f"Bearer {key}", "x-mcpgw-csrf": "1"},
         )
-        assert r.status_code == 401, path
+        assert r.status_code == 403, (path, r.text)
+        assert "only for mcpgw apply, propose and export" in r.json()["detail"]
+    assert gstack.api("GET", "/api/servers/docs").json()["state"] == "on"
     # And each permission is its own.
     proposer = admin_key(gstack, permissions=["propose"])
     r = httpx2.post(

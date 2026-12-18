@@ -8,7 +8,11 @@ import { ToastProvider } from "../components/ui/overlay";
 
 type Handler = (body: unknown) => unknown;
 
-/** `routes` maps "GET /api/x" to a value or a function of the request body. Unknown calls get a 404. */
+/**
+ * `routes` maps "GET /api/x" to a value or a function of the request body; the
+ * function may return a promise, to answer slowly like a real network. Unknown
+ * calls get a 404.
+ */
 export function fakeBackend(routes: Record<string, unknown | Handler>) {
   const calls: { method: string; path: string; body: unknown }[] = [];
   const fetch = vi.fn(async (path: string, init: RequestInit = {}) => {
@@ -19,7 +23,7 @@ export function fakeBackend(routes: Record<string, unknown | Handler>) {
     const key = `${method} ${path}` in routes ? `${method} ${path}` : `${method} ${path.split("?")[0]}`;
     if (!(key in routes)) return new Response(JSON.stringify({ detail: `no fake for ${key}` }), { status: 404 });
     const value = routes[key];
-    const out = typeof value === "function" ? (value as Handler)(body) : value;
+    const out = await (typeof value === "function" ? (value as Handler)(body) : value);
     return new Response(JSON.stringify(out), { status: 200 });
   });
   vi.stubGlobal("fetch", fetch);

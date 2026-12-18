@@ -30,7 +30,7 @@ export function ToolsPage() {
         {tools.isPending ? (
           <LoadingRows />
         ) : tools.data?.length === 0 ? (
-          <Empty title="No tools yet" text="Tools appear when a server is switched on and its tools are approved." action={{ label: "Add a server", to: "/servers/new" }} />
+          <Empty title="No tools yet" text="Tools appear when a server is switched on and its tools are approved." action={{ label: "Add a server", to: "/servers/new" , edits: true }} />
         ) : rows.length === 0 ? (
           <Empty title="Nothing matches" text={`No tool, server or app contains “${q}”.`} action={{ label: "Clear the search", onClick: () => setQ("") }} />
         ) : (
@@ -38,7 +38,8 @@ export function ToolsPage() {
             <thead>
               <tr>
                 <Th>Tool as apps see it</Th>
-                <Th>Server</Th>
+                {/* The tool name starts with its server, so narrow screens drop this column. */}
+                <Th className="hidden lg:table-cell">Server</Th>
                 <Th>State</Th>
                 <Th>Apps that can call it</Th>
                 <Th>Description</Th>
@@ -47,8 +48,11 @@ export function ToolsPage() {
             <tbody className="stagger">
               {rows.map((t, i) => (
                 <tr key={t.name} style={{ ["--i" as string]: i }} className="hover:bg-[var(--row-hover)]">
-                  <Td>
-                    <code className="font-mono text-[12.5px] font-medium text-ink">{t.name}</code>
+                  <Td className="whitespace-nowrap">
+                    {/* Identifiers never break at a hyphen or underscore; a very long one is cut, whole in the tooltip. */}
+                    <code title={t.name} className="block w-max max-w-[22rem] truncate font-mono text-[12.5px] font-medium text-ink">
+                      {t.name}
+                    </code>
                     {(t.may_change_data || t.destructive) && (
                       <div className="mt-1 flex flex-wrap gap-1">
                         {t.may_change_data && <ChangesData />}
@@ -60,19 +64,19 @@ export function ToolsPage() {
                       </div>
                     )}
                   </Td>
-                  <Td>
-                    <Link to={`/servers/${t.server}`} className="font-mono text-[12.5px] text-muted hover:text-ink hover:underline">
+                  <Td className="hidden lg:table-cell">
+                    <Link to={`/servers/${t.server}`} title={t.server} className="block max-w-[12rem] truncate font-mono text-[12.5px] text-muted hover:text-ink hover:underline">
                       {t.server}
                     </Link>
                   </Td>
                   <Td>
                     <ToolState state={t.state} />
                   </Td>
-                  <Td>
+                  <Td className="whitespace-nowrap">
                     {t.apps.length ? (
-                      <span className="flex flex-wrap gap-x-2 gap-y-0.5">
+                      <span className="grid gap-y-0.5">
                         {t.apps.map((a) => (
-                          <Link key={a} to={`/apps/${a}`} className="font-mono text-[12.5px] text-ink hover:text-accent-ink hover:underline">
+                          <Link key={a} to={`/apps/${a}`} title={a} className="block w-max max-w-[14rem] truncate font-mono text-[12.5px] text-ink hover:text-accent-ink hover:underline">
                             {a}
                           </Link>
                         ))}
@@ -81,8 +85,10 @@ export function ToolsPage() {
                       <span className="text-faint">no app</span>
                     )}
                   </Td>
-                  <Td className="max-w-[380px] text-[13px] text-muted">
-                    <span className="line-clamp-2">{t.description}</span>
+                  <Td className="min-w-[12rem] max-w-[380px] text-[13px] text-muted">
+                    <span className="line-clamp-2" title={t.description}>
+                      {t.description}
+                    </span>
                     {t.definition_pending && <span className="mt-1 block text-[12px] text-faint">From the definition waiting for review</span>}
                   </Td>
                 </tr>

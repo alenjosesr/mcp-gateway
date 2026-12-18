@@ -18,9 +18,26 @@ const SETTINGS: SettingsData = {
     audience: "https://mcp.example.com/mcp",
     max_stale: "0:05:00",
     log_days: 7,
-    log_people: true,
+    log_people: "id",
     local_setup: false,
-    company_login: false,
+    company_login: {
+      issuer: null,
+      preset: null,
+      apps: false,
+      console: false,
+      name: null,
+      client_id: null,
+      admin_groups: [],
+      viewer_groups: [],
+      answers: null,
+    },
+    metrics: true,
+    trace_link: "https://grafana.example.com/explore?trace={trace_id}",
+    proxy: true,
+    secrets_dir: "/run/secrets/mcpgw",
+    notify_retry: "0:00:30",
+    notify_attempts: 6,
+    notify_repeat: "0:30:00",
   },
   left_out: [],
 };
@@ -162,5 +179,75 @@ describe("notification channels", () => {
     fireEvent.click(await screen.findByRole("switch", { name: "Send to platform-team" }));
     await waitFor(() => expect(backend.calls.some((c) => c.method === "PATCH")).toBe(true));
     expect(backend.calls.find((c) => c.method === "PATCH")?.body).toEqual({ enabled: false });
+  });
+});
+
+describe("this installation", () => {
+  it("shows the release 2 settings honestly, secrets only as on or off", async () => {
+    open([]);
+    const panel = (await screen.findByText("Company login")).closest("dl") as HTMLElement;
+    const row = (label: string) => within(panel).getByText(label).nextElementSibling?.textContent;
+    expect(row("Company login")).toBe("not set up");
+    expect(row("Metrics")).toBe("on, with a bearer token");
+    expect(row("Company proxy")).toBe("on, for public hosts");
+    expect(row("Secrets folder")).toBe("/run/secrets/mcpgw");
+    expect(row("Notification retries")).toBe("6 attempts, first after 30 s");
+    expect(row("Same alert at most")).toBe("once per 30 min");
+    expect(row("Runs without database for")).toBe("5 min");
+    expect(row("Logs name people")).toBe("by user ID");
+    expect(within(panel).getByText("https://grafana.example.com/explore?trace={trace_id}")).toBeTruthy();
+    expect(panel.textContent).not.toMatch(/release 2/);
+  });
+
+  it("shows company login for the console as it is: issuer, client, groups, and whether it answers", async () => {
+    fakeBackend({
+      "GET /api/settings": {
+        ...SETTINGS,
+        runtime: {
+          ...SETTINGS.runtime,
+          company_login: {
+            issuer: "https://sso.example.com/realms/acme",
+            preset: "keycloak",
+            apps: true,
+            console: true,
+            name: "Acme",
+            client_id: "console",
+            admin_groups: ["/console-admins"],
+            viewer_groups: [],
+            answers: false,
+          },
+        },
+      },
+      "GET /api/notifications": () => ({ events: EVENTS, channels: [] }),
+    });
+    renderPage(<SettingsPage />, { path: "/settings", url: "/settings" });
+    const panel = (await screen.findByText("Console sign-in")).closest("dl") as HTMLElement;
+    const row = (label: string) => within(panel).getByText(label).nextElementSibling?.textContent;
+    expect(within(panel).getByText("https://sso.example.com/realms/acme")).toBeTruthy();
+    expect(row("Apps")).toBe("may call /mcp with its tokens");
+    expect(row("Console sign-in")).toBe("on, as consolenot answering");
+    expect(row("Admin groups")).toBe("/console-admins");
+    expect(row("Viewer groups")).toBe("none");
+    expect(panel.textContent).not.toMatch(/not set up/);
+  });
+
+  it("names the notification channel that added a host", async () => {
+    fakeBackend({
+      "GET /api/settings": {
+        ...SETTINGS,
+        hosts: [
+          { host: "hooks.slack.com", kind: "public", allow_http: false, sources: ["channel:approvers"], channels: ["approvers"] },
+          { host: "tickets", kind: "internal", allow_http: true, sources: ["ui"], channels: ["ops"] },
+        ],
+      },
+      "GET /api/notifications": () => ({ events: EVENTS, channels: [] }),
+    });
+    renderPage(<SettingsPage />, { path: "/settings", url: "/settings" });
+    const table = await screen.findByRole("table", { name: "Allowed hosts" });
+    const [slack, tickets] = within(table).getAllByRole("row").slice(1);
+    expect(within(slack).getByText("Notification channel approvers")).toBeTruthy();
+    expect(within(slack).queryByText(/Used by/)).toBeNull();
+    expect(within(tickets).getByText("UI")).toBeTruthy();
+    expect(within(tickets).getByText("Used by notification channel ops")).toBeTruthy();
   });
 });

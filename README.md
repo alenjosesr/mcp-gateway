@@ -216,12 +216,16 @@ without installing anything (pin a tag or commit). Exit codes: 0 done, 1 the fil
 command line, 3 the gateway can't be reached, 4 `propose --fail-if-pending`
 while definitions wait for review.
 
-- **Admin keys** (`mgwa_…`) are made under Settings › Admin keys, shown once,
-  stored as a hash, and expire. Each belongs to one source and may `plan`
-  (dry runs only), `apply` (which includes the plan), `propose`, or a mix. A key changes only its own source's entries, its rules
-  may name only its own servers (plus servers an admin adds to the key), and
-  it never works on `/mcp` or the rest of the admin API. App keys and company
-  tokens never work on these endpoints.
+- **Admin keys** (`mgwa_…`) are made by an admin under Settings › Admin keys
+  (viewers can see them, not make or revoke them), shown once, stored as a
+  hash, and expire. Each belongs to one source and may `plan` (dry runs only),
+  `apply` (which includes the plan), `propose`, or a mix. A key with `apply`
+  or `propose` is an editor for its own source only: it changes only that
+  source's entries, and its rules may name only its own servers (plus servers
+  an admin adds to the key). It works only on `/api/apply`, `/api/propose`,
+  `/api/export` and `/api/whoami`; everywhere else in the admin API (approving
+  tools, settings, keys) it is refused with 403, and on `/mcp` with 401. App
+  keys, company tokens and console logins never work on these four endpoints.
 - **Secrets are references**, never values: `${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}`
   from control's environment, or `${file:support-platform/docs-key}` from
   `MCPGW_SECRETS_DIR`. They must start with the file's source. Control stores
@@ -263,6 +267,19 @@ checks without starting.
 | `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files, client certificate files and `${file:…}` references are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
 | `MCPGW_SECRET_REFRESH` | `1m` | How often control reads `${env:…}` and `${file:…}` references of sign-ins from files again, and stores a changed secret |
 | `MCPGW_SECRET_<SOURCE>__<NAME>` | | Secrets for `${env:…}` references in a source's files, in control's environment. `<SOURCE>` is the source in capitals with `-` as `_` |
+| `MCPGW_OIDC_ISSUER` | | Your company login's issuer, such as `https://sso.example.com/realms/acme`. Set, `/mcp` also accepts its tokens (see below). Must be HTTPS unless it is `localhost` |
+| `MCPGW_OIDC_AUDIENCE` | `<public URL>/mcp` | What company tokens must be issued for (`aud`). For Entra ID, the gateway API's client ID |
+| `MCPGW_OIDC_PRESET` | required with the issuer | `keycloak`, `entra`, `okta`, `auth0` or `generic` (RFC 9068): where the token names the client, and how to tell a person from an app. There is no default, because a wrong guess could read an app's token as a person's |
+| `MCPGW_OIDC_PERSON_CLAIM` | | `generic` only: the claim that marks a person, as `claim` or `claim=value` (for example `uid` or `idtyp=user`). Without it, no `generic` token is a person, so rules with groups match nobody |
+| `MCPGW_OIDC_CLIENT_ID_CLAIMS` | from the preset | Claims holding the client ID, comma separated, first found wins. Never `sub` |
+| `MCPGW_OIDC_GROUPS_CLAIM` | `groups` | Claim holding a person's groups. A namespaced name like `https://example.com/groups` works |
+| `MCPGW_UI_OIDC_CLIENT_ID` | | Company login for the console: the client ID of the console's own OIDC client. Needs `MCPGW_OIDC_ISSUER`, `MCPGW_OIDC_PRESET` and `MCPGW_ADMIN_GROUPS` (see below) |
+| `MCPGW_UI_OIDC_CLIENT_SECRET` | | That client's secret, when it is confidential. `MCPGW_UI_OIDC_CLIENT_SECRET_FILE` reads it from a file, such as a mounted secret |
+| `MCPGW_UI_OIDC_NAME` | `company login` | The name on the login button: "Sign in with *Acme*" |
+| `MCPGW_UI_OIDC_SCOPES` | `openid profile email` | Scopes the console asks for. Add `groups` if your login only sends groups for that scope (Okta) |
+| `MCPGW_ADMIN_GROUPS` | required with the console client | Groups whose people may change everything, comma separated, as the login sends them (Keycloak: `/console-admins`; Entra ID: the group's object ID). No default: the gateway doesn't start without it |
+| `MCPGW_VIEWER_GROUPS` | | Groups whose people may see everything except secrets and change nothing. Everyone else gets no access |
+| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names the person behind a company token: `hash` (a keyed hash: the same person gets the same label on every copy, but it can't be turned back into a name), `id` (their `sub`) or `none` |
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
@@ -270,6 +287,109 @@ checks without starting.
 
 The `mcpgw apply`, `propose` and `export` commands read `MCPGW_URL` (the
 gateway's address) and `MCPGW_ADMIN_KEY` (or `--key-file`).
+
+### Company tokens for apps
+
+With `MCPGW_OIDC_ISSUER` set, an app may send a token from your company login
+on `/mcp` instead of an app key, for example a service that already gets
+tokens with the client credentials grant. App keys keep working.
+
+- A token counts only if your login signed it, it has an expiry time (30 s of
+  clock difference is allowed), and its audience is `MCPGW_OIDC_AUDIENCE`.
+  Configure your login to put that audience into tokens for the gateway (in
+  Keycloak, an *Audience* mapper; in Auth0 and Okta, the API's identifier).
+- **The app** is the client ID from the token (`azp`, `client_id`, `appid` or
+  `cid`, as the preset says). Add it on the app's page under *Company
+  tokens*. A valid token whose client ID no app has gets 401 and shows up on
+  the Apps page under *Unknown apps*, where one click adds it to an app.
+- **The person** is the token's `sub`, but only when the preset says a
+  person is behind the token. A client-credentials token has no person.
+- **Groups on rules.** A rule can say "only for people in these groups", by
+  the ID your login sends (Keycloak: the group path such as `/support-leads`;
+  Entra ID: the group's object ID). Such a rule never matches an app key or a
+  token without a person. Entra ID leaves the groups out when a person is in
+  more than 200; those people then match no group rule.
+- Tokens made for `/mcp` never work on the admin API.
+
+| Preset | Client ID | A person when |
+|---|---|---|
+| `keycloak` | `azp` | the token has a login session (`sid`), no `client_id` claim, and the user isn't `service-account-…` |
+| `entra` | `azp` (v2.0), `appid` (v1.0) | `idtyp` is `user`, or without `idtyp`, the token has `scp` |
+| `okta` | `cid` | the token has `uid` (custom authorization servers) |
+| `auth0` | `azp`, `client_id` | `sub` is a user ID (`provider\|id`) and `gty` isn't `client-credentials` |
+| `generic` | `client_id` | only when `MCPGW_OIDC_PERSON_CLAIM` is set and present |
+
+Each test needs a positive, documented sign of a person. "`sub` isn't the
+client ID" is not one: a Keycloak service account's `sub` is its user's ID,
+and an Entra app-only token's is the service principal's.
+
+For Entra ID, set the gateway API's `requestedAccessTokenVersion` to `2` and
+use the tenant's v2.0 issuer, `https://login.microsoftonline.com/<tenant>/v2.0`.
+One issuer is accepted; multi-tenant logins are not supported. The keys are
+read from the login's discovery document, again every hour and when a token
+names a key the gateway doesn't know (at most every 30 s). The gateway
+reaches the login directly, not through `MCPGW_PROXY`.
+
+### Company login for the console
+
+People can sign in to the console with your company login instead of the
+local admin's password. It uses the authorization code flow with PKCE, and
+what each person may do follows their groups:
+
+- people in `MCPGW_ADMIN_GROUPS` are **admins**: they may change everything;
+- people in `MCPGW_VIEWER_GROUPS` are **viewers**: they see every page, but
+  every button that changes something is dimmed with "Viewers can't change
+  this", and the server refuses their changes (403) anyway;
+- anyone else gets a "You don't have access to this console yet" page, and
+  no session.
+
+The role is decided at each sign-in and kept for the session (8 hours, or
+until they log out). Changing `MCPGW_ADMIN_GROUPS` or `MCPGW_VIEWER_GROUPS`
+ends every company session at the next restart, so a removed group can't
+linger; removing a person from a group at the login takes effect at their next
+sign-in. Logging out ends the console session and, if the login supports it,
+sends the browser to the login's own logout.
+
+**The local admin stays.** The login page keeps a small *Local admin* link: the
+way in when the company login is down, with the password from
+`mcpgw admin-link`. Keep that password somewhere safe for that day.
+
+Nothing made for `/mcp` works on the console or its API (app keys and company
+tokens alike), and the console's session cookie never works on `/mcp`.
+
+**Keycloak example.** In the realm the gateway already uses for
+`MCPGW_OIDC_ISSUER`, create a client for the console:
+
+| Setting | Value |
+|---|---|
+| Client ID | `mcp-gateway-console` |
+| Client authentication | On (confidential); copy the secret from *Credentials* |
+| Authentication flow | *Standard flow* only (no direct access grants, no service account) |
+| Valid redirect URIs | `https://gateway.example.com/api/auth/oidc/callback` |
+| Valid post logout redirect URIs | `https://gateway.example.com/login` |
+| Advanced > Proof Key for Code Exchange | `S256` |
+
+Then, under *Client scopes > mcp-gateway-console-dedicated > Add mapper > By
+configuration > Group Membership*: token claim name `groups`, *Full group path*
+on, *Add to ID token* on. Create the groups `console-admins` and
+`console-viewers` and put people in them. Then:
+
+```sh
+MCPGW_OIDC_ISSUER=https://sso.example.com/realms/acme
+MCPGW_OIDC_PRESET=keycloak
+MCPGW_UI_OIDC_CLIENT_ID=mcp-gateway-console
+MCPGW_UI_OIDC_CLIENT_SECRET_FILE=/run/secrets/mcpgw/console-client-secret
+MCPGW_UI_OIDC_NAME=Acme
+MCPGW_ADMIN_GROUPS=/console-admins
+MCPGW_VIEWER_GROUPS=/console-viewers
+```
+
+The redirect URI is `MCPGW_UI_URL` (by default the public URL) plus
+`/api/auth/oidc/callback`. Other logins work the same way: register a web
+application with that redirect URI, and make sure its ID token (or, failing
+that, its userinfo answer) carries the groups claim (`MCPGW_OIDC_GROUPS_CLAIM`).
+In Entra ID, turn on *groups* in the token configuration and use the groups'
+object IDs; in Okta, add a groups claim to the ID token.
 
 **Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus
 metrics at `/metrics` (`mcpgw_calls_total`, `mcpgw_call_duration_seconds`,
@@ -312,7 +432,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and
 
 The integration tests start their own Postgres container (in memory, removed
 afterwards) and run two gateway copies as separate processes. Each of the
-seven rules in ADR section 22 has its own test.
+seven rules in ADR section 22 has its own test. The company login tests start
+a Keycloak container (`quay.io/keycloak/keycloak`) with a throwaway realm; the
+browser test of the console's company login also needs the built UI
+(`make ui`) and Google Chrome, and is skipped without them.
 
 What failed while building this, why, and what we changed is in the
 [build log](docs/build-log.md). Read it before changing renewal, health checks

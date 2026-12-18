@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Auth State
-         * @description Whether the admin password is set, and who is logged in.
+         * @description Whether the admin password is set, who is logged in, and whether company login is on.
          */
         get: operations["auth_state_api_auth_state_get"];
         put?: never;
@@ -55,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * Login
-         * @description Log in with the admin password.
+         * @description Log in with the local admin's password: the way in when the company login is down.
          */
         post: operations["login_api_auth_login_post"];
         delete?: never;
@@ -75,7 +75,7 @@ export interface paths {
         put?: never;
         /**
          * Logout
-         * @description End this UI session.
+         * @description End this UI session; for a company login, also say where to end the login's session.
          */
         post: operations["logout_api_auth_logout_post"];
         delete?: never;
@@ -148,6 +148,9 @@ export interface paths {
         /**
          * Test Server
          * @description Check the server now, step by step, and store the result like a regular check.
+         *
+         *     A sign-in that may not be used at this address is reported without
+         *     contacting the server, so Test never sends a token to an unconfirmed address.
          */
         post: operations["test_server_api_servers__name__test_post"];
         delete?: never;
@@ -354,6 +357,10 @@ export interface paths {
         /**
          * List Tools
          * @description Every tool apps might see, and which apps can call it ("who can call delete_ticket?").
+         *
+         *     A tool waiting for review has no approved definition yet; it shows the pending one,
+         *     so its description and "may change data" marks are there before anyone approves it.
+         *     A ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.
          */
         get: operations["list_tools_api_tools_get"];
         put?: never;
@@ -373,7 +380,7 @@ export interface paths {
         };
         /**
          * List Apps
-         * @description Every app with its rules and when it last connected.
+         * @description Every app with its rules, when it last connected, and its context budget.
          */
         get: operations["list_apps_api_apps_get"];
         put?: never;
@@ -414,6 +421,32 @@ export interface paths {
          * @description Change an app, or switch it off.
          */
         patch: operations["change_app_api_apps__name__patch"];
+        trace?: never;
+    };
+    "/api/apps/{name}/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * App Budget
+         * @description How much of a model's context this app's tool list takes, and which tools go unused.
+         *
+         *     The tools are exactly what ``tools/list`` on ``/mcp`` gives the app; the
+         *     tokens are an estimate (``mcpgw.budget``). Calls come from the per-minute
+         *     counts, which are kept for ``MCPGW_LOG_DAYS``, so the window is the shorter
+         *     of that and 30 days. "Unused" is only claimed when the app is older than
+         *     the window; otherwise ``unused_known`` is false and the UI says so.
+         */
+        get: operations["app_budget_api_apps__name__budget_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/apps/{name}/rules": {
@@ -476,6 +509,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/apps/{name}/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Client
+         * @description Let this app call ``/mcp`` with company tokens issued to this client ID.
+         *
+         *     A client that was refused before (listed under unknown apps) is taken over.
+         */
+        post: operations["add_client_api_apps__name__clients_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apps/{name}/clients/{client_row}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Client
+         * @description Stop accepting this client ID's company tokens for the app. Takes seconds.
+         */
+        delete: operations["delete_client_api_apps__name__clients__client_row__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/activity/calls": {
         parameters: {
             query?: never;
@@ -526,6 +601,9 @@ export interface paths {
         /**
          * Stats
          * @description Totals and a time series for charts, from the per-minute counts.
+         *
+         *     ``app`` and ``server`` narrow every figure to one app or one server, for the
+         *     traffic panels on their pages. Nothing here reads the raw call log.
          */
         get: operations["stats_api_activity_stats_get"];
         put?: never;
@@ -586,6 +664,9 @@ export interface paths {
         /**
          * Settings Page
          * @description Allowed hosts, our own copies, and how this installation runs.
+         *
+         *     Never a secret: the metrics token and the proxy address (which may carry a
+         *     password) are reported only as on or off.
          */
         get: operations["settings_page_api_settings_get"];
         put?: never;
@@ -631,6 +712,97 @@ export interface paths {
          * @description Stop allowing a host. Servers on it stop working at once.
          */
         delete: operations["remove_host_api_settings_hosts__host__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Channels
+         * @description Every channel with its latest delivery, counts for the last day, and recent messages.
+         */
+        get: operations["list_channels_api_notifications_get"];
+        put?: never;
+        /**
+         * Add Channel
+         * @description Save a channel. Its host becomes an allowed host, after the egress check.
+         */
+        post: operations["add_channel_api_notifications_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/notifications/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Channel
+         * @description Delete a channel and its queued messages. Its host stays allowed.
+         */
+        delete: operations["delete_channel_api_notifications__name__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Change Channel
+         * @description Change which events a channel gets, switch it on or off, or give it a new address.
+         */
+        patch: operations["change_channel_api_notifications__name__patch"];
+        trace?: never;
+    };
+    "/api/notifications/{name}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Channel
+         * @description Send a test message now and say what happened. Works on a switched-off channel too.
+         */
+        post: operations["test_channel_api_notifications__name__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/unknown-clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Unknown Clients
+         * @description Client IDs whose valid company tokens were refused because no app has them.
+         *
+         *     Only the current company login's, newest first. Gateway copies keep at
+         *     most ``calllog.MAX_UNKNOWN_CLIENTS``.
+         */
+        get: operations["unknown_clients_api_unknown_clients_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -693,6 +865,82 @@ export interface components {
             setup_needed: boolean;
             /** User */
             user: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /** Role */
+            role?: ("admin" | "viewer") | null;
+            /** Method */
+            method?: ("password" | "oidc") | null;
+            /** Company Login */
+            company_login?: string | null;
+        };
+        /**
+         * ChannelIn
+         * @description A new channel. ``url`` is never returned once saved.
+         */
+        ChannelIn: {
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @default webhook
+             * @enum {string}
+             */
+            kind: "webhook" | "slack";
+            /** Url */
+            url: string;
+            /** Events */
+            events?: ("review_needed" | "alert")[];
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Host Kind
+             * @default public
+             * @enum {string}
+             */
+            host_kind: "internal" | "public";
+            /**
+             * Allow Http
+             * @default false
+             */
+            allow_http: boolean;
+        };
+        /**
+         * ChannelPatch
+         * @description Changes to a channel. Only the fields that are sent change.
+         */
+        ChannelPatch: {
+            /** Events */
+            events?: ("review_needed" | "alert")[] | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /**
+             * Url
+             * @description A new address replaces the old one
+             */
+            url?: string | null;
+            /**
+             * Host Kind
+             * @default public
+             * @enum {string}
+             */
+            host_kind: "internal" | "public";
+            /**
+             * Allow Http
+             * @default false
+             */
+            allow_http: boolean;
+        };
+        /**
+         * ClientIn
+         * @description A client ID of the company login (``MCPGW_OIDC_ISSUER``) that belongs to this app.
+         */
+        ClientIn: {
+            /** Client Id */
+            client_id: string;
         };
         /**
          * Decision
@@ -758,8 +1006,21 @@ export interface components {
             password: string;
         };
         /**
+         * LogoutOut
+         * @description ``logout_url``: where to end the company login's session too, if it supports that.
+         */
+        LogoutOut: {
+            /** Ok */
+            ok: boolean;
+            /** Logout Url */
+            logout_url?: string | null;
+        };
+        /**
          * RuleIn
          * @description App may use ``tools`` (original names) on ``server``, or ``all-approved``.
+         *
+         *     ``groups``: only for people in one of these groups, by the ID the company
+         *     login sends. Such a rule never matches an app key or a token without a person.
          */
         RuleIn: {
             /** Server */
@@ -769,6 +1030,8 @@ export interface components {
              * @default all-approved
              */
             tools: string[] | "all-approved";
+            /** Groups */
+            groups?: string[] | null;
         };
         /**
          * ServerIn
@@ -853,6 +1116,16 @@ export interface components {
             secrets?: {
                 [key: string]: string;
             } | null;
+            /**
+             * Allow Http
+             * @description Accept plain HTTP for the new address's host
+             */
+            allow_http?: boolean | null;
+            /**
+             * Sign In
+             * @description Name of an existing sign-in to use instead; null for none. A sign-in that sends its secret as it is needs `secrets` too.
+             */
+            sign_in?: string | null;
         };
         /**
          * SetupIn
@@ -956,6 +1229,16 @@ export interface components {
              * @default []
              */
             warnings: string[];
+        };
+        /**
+         * TestResult
+         * @description The outcome of "Send test".
+         */
+        TestResult: {
+            /** Ok */
+            ok: boolean;
+            /** Text */
+            text: string;
         };
         /**
          * TryIn
@@ -1090,9 +1373,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["LogoutOut"];
                 };
             };
         };
@@ -1810,6 +2091,39 @@ export interface operations {
             };
         };
     };
+    app_budget_api_apps__name__budget_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     set_rules_api_apps__name__rules_put: {
         parameters: {
             query?: never;
@@ -1918,6 +2232,77 @@ export interface operations {
             };
         };
     };
+    add_client_api_apps__name__clients_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_client_api_apps__name__clients__client_row__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                client_row: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     calls_api_activity_calls_get: {
         parameters: {
             query?: {
@@ -1991,6 +2376,8 @@ export interface operations {
         parameters: {
             query?: {
                 window?: "1h" | "24h" | "7d";
+                app?: string | null;
+                server?: string | null;
             };
             header?: never;
             path?: never;
@@ -2163,6 +2550,186 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_channels_api_notifications_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    add_channel_api_notifications_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_channel_api_notifications__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_channel_api_notifications__name__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_channel_api_notifications__name__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unknown_clients_api_unknown_clients_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
                 };
             };
         };
