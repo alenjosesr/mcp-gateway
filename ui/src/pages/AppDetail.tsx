@@ -18,6 +18,7 @@ import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/ove
 import { Badge, Button, ButtonLink, Dot, Field, Input, LoadingRows, Panel, Switch } from "../components/ui/primitives";
 import { ago, dateTime, until } from "../lib/format";
 import { LIVE } from "../lib/live";
+import { useCanEdit } from "../lib/role";
 import { canDelete, fromFile, managedText, PrunedBadge, SourceBadge, switchState } from "../components/SourceBadge";
 
 /** Rules in a stable order, so "changed?" ignores the order tools were ticked in. */
@@ -129,6 +130,7 @@ export function AppDetailPage() {
     );
   const a = app.data;
   const managed = fromFile(a.source);
+  const canEdit = useCanEdit();
   const toggle = switchState(a.source, a.state);
   const deletable = canDelete(a.source, a.state);
   const empty = rules ? emptyRules(rules) : [];
@@ -176,8 +178,8 @@ export function AppDetailPage() {
         <div className="grid content-start gap-5">
           <Panel className="p-6">
             <h2 className="text-[20px]">What it may use</h2>
-            {managed ? (
-              <ReadOnlyRules rules={a.rules} source={a.source} />
+            {managed || !canEdit ? (
+              <ReadOnlyRules rules={a.rules} note={managed ? `${managedText(a.source)} An app's rules are replaced as a whole by each apply.` : "Viewers see the rules; an admin changes them."} />
             ) : (
               <>
                 <p className="mb-4 mt-1 text-muted">Saving replaces all rules of this app.</p>
@@ -271,10 +273,10 @@ export function AppDetailPage() {
             <Accordion defaultOpen summary={<span className="font-display text-[17px] font-extrabold tracking-[-0.02em] text-ink">Limits and details</span>} bodyClassName="grid gap-3 pt-3">
               {limits && (
                 <>
-                  <Field label="Title">{(p) => <Input {...p} readOnly={managed} value={limits.title} onChange={(e) => setLimits({ ...limits, title: e.target.value })} />}</Field>
-                  <Field label="Owner">{(p) => <Input {...p} readOnly={managed} value={limits.owner} onChange={(e) => setLimits({ ...limits, owner: e.target.value })} />}</Field>
+                  <Field label="Title">{(p) => <Input {...p} readOnly={managed || !canEdit} value={limits.title} onChange={(e) => setLimits({ ...limits, title: e.target.value })} />}</Field>
+                  <Field label="Owner">{(p) => <Input {...p} readOnly={managed || !canEdit} value={limits.owner} onChange={(e) => setLimits({ ...limits, owner: e.target.value })} />}</Field>
                   <Field label="Calls per minute" help="Per gateway copy. Over it, the app is told to wait.">
-                    {(p) => <Input {...p} readOnly={managed} type="number" min={1} max={100000} value={limits.calls_per_minute} onChange={(e) => setLimits({ ...limits, calls_per_minute: Number(e.target.value) })} />}
+                    {(p) => <Input {...p} readOnly={managed || !canEdit} type="number" min={1} max={100000} value={limits.calls_per_minute} onChange={(e) => setLimits({ ...limits, calls_per_minute: Number(e.target.value) })} />}
                   </Field>
                   {managed ? (
                     <p className="text-[13px] text-muted">{managedText(a.source)}</p>
@@ -337,11 +339,11 @@ export function AppDetailPage() {
   );
 }
 
-/** The rules of an app whose files own them: shown, not edited (ADR section 7). */
-function ReadOnlyRules({ rules, source }: { rules: Rule[]; source: string }) {
+/** The rules, shown and not edited: for an app whose files own them (ADR section 7), and for viewers. */
+function ReadOnlyRules({ rules, note }: { rules: Rule[]; note: string }) {
   return (
     <>
-      <p className="mb-4 mt-1 text-muted">{managedText(source)} An app's rules are replaced as a whole by each apply.</p>
+      <p className="mb-4 mt-1 text-muted">{note}</p>
       {rules.length === 0 ? (
         <p className="text-[13px] text-faint">Nothing yet.</p>
       ) : (

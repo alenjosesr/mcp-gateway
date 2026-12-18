@@ -104,7 +104,8 @@ export function Th({ children, className, cardLabel, ...rest }: ThHTMLAttributes
 export function Td({ children, className, primary, actions, ...rest }: TdHTMLAttributes<HTMLTableCellElement> & { primary?: boolean; actions?: boolean }) {
   return (
     <td data-primary={primary || undefined} data-actions={actions || undefined} className={cx("border-b border-rule px-4 py-3 align-top", className)} {...rest}>
-      {children}
+      {/* One box for the value, so a card puts all of it beside the column name. */}
+      <div className="td-value">{children}</div>
     </td>
   );
 }

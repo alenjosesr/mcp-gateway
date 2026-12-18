@@ -57,17 +57,28 @@ export const Button = forwardRef<
     <button
       ref={ref}
       type={locked ? "button" : (type ?? "button")}
-      className={buttonClass(variant, size, cx(className, locked && "opacity-50 cursor-not-allowed active:translate-y-0"))}
+      className={buttonClass(variant, size, cx(className, locked && "opacity-60 cursor-not-allowed active:translate-y-0"))}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
       {...rest}
       {...(locked && lockedProps)}
     >
       {busy && <Spinner />}
+      {locked && size !== "icon" && <LockGlyph />}
       {children}
     </button>
   );
 });
+
+/** A small padlock on a control a viewer can't use, so it reads as locked rather than broken. */
+function LockGlyph() {
+  return (
+    <svg data-lock viewBox="0 0 16 16" className="size-3.5 flex-none" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+    </svg>
+  );
+}
 
 /** `edits`: the link leads to a form that changes something, so viewers don't see it. */
 export function ButtonLink({

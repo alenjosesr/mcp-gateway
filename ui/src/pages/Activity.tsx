@@ -96,7 +96,7 @@ function Calls({ live, onOlder }: { live: boolean; onOlder: () => void }) {
 
   return (
     <>
-      <div className="mb-4 grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]">
+      <div className="mb-4 grid grid-cols-2 items-end gap-3 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]">
         <FilterSelect label="App" value={filters.app} onChange={(v) => setFilter("app", v)} options={(apps.data ?? []).map((a) => a.name)} />
         <FilterSelect label="Server" value={filters.server} onChange={(v) => setFilter("server", v)} options={(servers.data ?? []).map((s) => s.name)} />
         <div className="grid gap-1">
@@ -106,7 +106,7 @@ function Calls({ live, onOlder }: { live: boolean; onOlder: () => void }) {
           <Input id="f-tool" mono placeholder="get_ticket" value={tool} onChange={(e) => setTool(e.target.value)} />
         </div>
         <FilterSelect label="Result" value={filters.result} onChange={(v) => setFilter("result", v)} options={Object.keys(RESULTS)} labels={Object.fromEntries(Object.entries(RESULTS).map(([k, v]) => [k, v.label]))} />
-        <Button variant="ghost" onClick={() => setParams(new URLSearchParams(), { replace: true })} disabled={!anyFilter}>
+        <Button variant="ghost" className="justify-self-start lg:justify-self-auto" onClick={() => setParams(new URLSearchParams(), { replace: true })} disabled={!anyFilter}>
           Clear
         </Button>
       </div>
@@ -144,16 +144,16 @@ function Calls({ live, onOlder }: { live: boolean; onOlder: () => void }) {
                 <li key={c.id} style={{ ["--i" as string]: i % PAGE_SIZE }} data-result={resultKind(c.result) ?? undefined} className={cx("px-4 py-1.5 hover:bg-[var(--row-hover)]", ROW_TINT[resultKind(c.result) ?? "ok"])}>
                   <Accordion
                     summary={
-                      <span className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 md:grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] md:gap-3">
-                        <span className="tabular-nums text-muted" title={dateTime(c.ts)}>
+                      <span className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 md:grid-cols-[110px_minmax(0,1fr)_minmax(0,1.4fr)_140px_80px] md:gap-3">
+                        <span className="col-start-1 row-start-1 tabular-nums text-muted md:col-start-auto md:row-start-auto" title={dateTime(c.ts)}>
                           <span className="visually-hidden">Time: </span>
                           {time(c.ts)}
                         </span>
-                        <span className="col-span-2 row-start-2 truncate font-mono text-[12.5px] text-ink md:col-span-1 md:row-start-auto">
+                        <span className="col-start-2 row-start-1 truncate font-mono text-[12.5px] text-ink md:col-start-auto md:row-start-auto">
                           <span className="visually-hidden">App: </span>
                           {c.app ?? "–"}
                         </span>
-                        <span className="col-span-2 row-start-3 truncate font-mono text-[12.5px] md:col-span-1 md:row-start-auto">
+                        <span className="col-span-3 row-start-2 truncate font-mono text-[12.5px] md:col-span-1 md:row-start-auto">
                           <span className="visually-hidden">Tool: </span>
                           {c.server && <span className="text-muted">{c.server} · </span>}
                           <span className="text-ink">{c.tool ?? "–"}</span>
@@ -163,7 +163,7 @@ function Calls({ live, onOlder }: { live: boolean; onOlder: () => void }) {
                             </Badge>
                           )}
                         </span>
-                        <span className="col-start-2 row-start-1 md:col-start-auto md:row-start-auto">
+                        <span className="col-start-3 row-start-1 md:col-start-auto md:row-start-auto">
                           <span className="visually-hidden">Result: </span>
                           <ResultBadge result={c.result} />
                         </span>

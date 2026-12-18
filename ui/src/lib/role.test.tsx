@@ -42,6 +42,8 @@ describe("a viewer", () => {
     expect(del.getAttribute("aria-disabled")).toBe("true");
     expect(del.getAttribute("title")).toBe(VIEWER_HINT);
     expect(del.hasAttribute("disabled")).toBe(false); // a disabled button shows no tooltip
+    expect(del.querySelector("svg[data-lock]")).not.toBeNull(); // a padlock: locked, not broken
+    expect(screen.getByRole("button", { name: "Show more" }).querySelector("svg[data-lock]")).toBeNull();
     fireEvent.click(del);
     expect(clicked).not.toHaveBeenCalled();
 

@@ -254,7 +254,7 @@ pre,
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 0.3rem;
-    padding: 0.875rem 1.25rem;
+    padding: 0.875rem 1rem;
     border-bottom: 1px solid var(--rule);
   }
   .table-cards tr:last-child {
@@ -271,6 +271,9 @@ pre,
     min-width: 0;
     text-align: left;
     white-space: normal;
+  }
+  .table-cards td > .td-value {
+    min-width: 0;
   }
   .table-cards td::before {
     content: attr(data-label);

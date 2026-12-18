@@ -85,7 +85,7 @@ export function ToolsPage() {
                       <span className="text-faint">no app</span>
                     )}
                   </Td>
-                  <Td className="min-w-[12rem] max-w-[380px] text-[13px] text-muted">
+                  <Td className="max-w-[380px] text-[13px] text-muted lg:min-w-[12rem]">
                     <span className="line-clamp-2" title={t.description}>
                       {t.description}
                     </span>
