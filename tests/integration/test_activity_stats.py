@@ -6,6 +6,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
+from mcpgw import latency
 from tests.helpers import eventually
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -111,3 +112,39 @@ async def test_rows_from_before_buckets_still_work(stack, keys):
     figures = _stats(stack, app="stats-old")
     assert figures["calls"] == 7
     assert figures["p95_ms"] is not None
+
+
+async def test_p95_value_through_the_api(stack):
+    """Known buckets in, the bucket estimate of the slowest 5% out.
+
+    100 calls in two minutes: 90 at 8 ms and 10 slower than the last bound
+    (60 s), the slowest 80 s. The 95th call is halfway through the open last
+    bucket, which the slowest call closes: 60 s + (80 s - 60 s) * 5 / 10 = 70 s.
+    A row with no buckets, another app's row and a row outside the window
+    must not change it.
+    """
+    db = stack.db_url.rsplit("/", 1)[-1]
+
+    def row(ago: str, app: str, count: int, max_ms: float, durations: list[float] | None):
+        buckets = (
+            "'{" + ",".join(map(str, latency.counts_for(durations))) + "}'"
+            if durations is not None
+            else "NULL"
+        )
+        stack.pg.sql(  # the values are this test's own constants
+            "INSERT INTO call_stats "  # noqa: S608
+            "(minute, app, server, tool, result, count, total_ms, max_ms, buckets) "
+            f"VALUES (date_trunc('minute', now()) - interval '{ago}', '{app}', 'tickets', "
+            f"'get_ticket', 'ok', {count}, 0, {max_ms}, {buckets})",
+            db=db,
+        )
+
+    row("1 minute", "stats-p95", 90, 8, [8] * 90)
+    row("2 minutes", "stats-p95", 10, 80_000, [70_000] * 10)
+    row("3 minutes", "stats-p95", 1000, 500_000, None)  # from before 0003
+    row("1 minute", "stats-p95-other", 50, 900_000, [900_000] * 50)
+    row("2 hours", "stats-p95", 50, 900_000, [900_000] * 50)
+
+    figures = _stats(stack, app="stats-p95")
+    assert figures["calls"] == 1100
+    assert figures["p95_ms"] == 70_000.0

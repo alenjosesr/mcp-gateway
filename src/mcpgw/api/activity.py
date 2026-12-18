@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Query
-from sqlalchemy import func, select, text, true
+from sqlalchemy import func, select, text
 
 from mcpgw import latency
 from mcpgw.api.deps import Admin, Session, State
@@ -169,27 +169,28 @@ async def stats(
 
 
 async def _p95(session, where: list) -> float | None:
-    """The slowest 5% from the per-minute duration buckets (mcpgw.latency)."""
-    cell = func.unnest(CallStats.buckets).table_valued("n", with_ordinality="i").render_derived()
-    rows = (
+    """The slowest 5% from the per-minute duration buckets (mcpgw.latency).
+
+    One pass over the stats rows, adding up each bucket in its own column:
+    ``sum(buckets[1]), ..., sum(buckets[29])``. Unnesting the arrays instead
+    would make 29 rows out of every stats row and group them, which over a
+    week is too slow. Rows from before 0003 have no buckets and add nothing.
+    """
+    has_buckets = CallStats.buckets.is_not(None)
+    row = (
         await session.execute(
-            select(cell.c.i, func.sum(cell.c.n))
-            .select_from(CallStats)
-            .join(cell, true())
-            .where(*where)
-            .group_by(cell.c.i)
+            select(
+                # Postgres arrays start at 1; SQLAlchemy passes the index through as is.
+                *(
+                    func.coalesce(func.sum(CallStats.buckets[i]), 0)
+                    for i in range(1, latency.SIZE + 1)
+                ),
+                func.max(CallStats.max_ms).filter(has_buckets),
+            ).where(*where)
         )
-    ).all()
-    if not rows:
-        return None
-    counts = [0] * latency.SIZE
-    for i, n in rows:
-        if 1 <= i <= latency.SIZE:
-            counts[i - 1] = int(n or 0)
-    peak = await session.scalar(
-        select(func.max(CallStats.max_ms)).where(*where, CallStats.buckets.is_not(None))
-    )
-    return latency.percentile(counts, 0.95, peak)
+    ).one()
+    *counts, peak = row
+    return latency.percentile([int(n) for n in counts], 0.95, peak)
 
 
 @router.get("/overview")
