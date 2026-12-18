@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gzip
+import uuid
+from types import SimpleNamespace
 
 import httpx2
 import pytest
@@ -11,7 +13,10 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import TextContent
 
 from mcpgw.gateway import errors
-from mcpgw.gateway.tool import _error_kind, classify, result_size
+from mcpgw.gateway import tool as tool_module
+from mcpgw.gateway.limits import Limits
+from mcpgw.gateway.tool import GatewayTool, _error_kind, classify, result_size
+from mcpgw.sign_in.headers import SignedRequest
 from mcpgw.upstream import SizeLimit, StatusLog, TooLarge
 
 
@@ -117,3 +122,134 @@ def test_bad_encoding_tells_the_model_an_admin_must_look():
         "An admin must check the server."
     )
     assert refused.detail == "Content-Encoding: gzip"
+
+
+def _streamed(data: bytes):
+    """A body httpx reads chunk by chunk, as from a network (plain bytes are read up front)."""
+
+    async def body():
+        if data:
+            yield data
+
+    return body()
+
+
+async def _read(limit: SizeLimit, response: httpx2.Response, method: str = "GET") -> bytes:
+    """Send one request whose answer is ``response``, through ``limit``'s hook; return the body."""
+    transport = httpx2.MockTransport(lambda request: response)
+    async with httpx2.AsyncClient(
+        transport=transport, event_hooks={"response": [limit.hook]}
+    ) as client:
+        return (await client.request(method, "http://server.example/mcp")).content
+
+
+async def test_an_encoding_httpx_cannot_unpack_is_counted_like_a_plain_answer():
+    """httpx passes a wrong ``Content-Encoding: utf-8`` through as it is, so the count is right."""
+    limit = SizeLimit(1024)
+    body = await _read(
+        limit,
+        httpx2.Response(200, headers={"Content-Encoding": "utf-8"}, content=_streamed(b"z" * 100)),
+    )
+    assert body == b"z" * 100
+    assert limit.read == 100 and limit.bad_encoding is None
+
+    with pytest.raises(TooLarge):
+        await _read(
+            limit,
+            httpx2.Response(
+                200, headers={"Content-Encoding": "utf-8"}, content=_streamed(b"z" * 2000)
+            ),
+        )
+    assert limit.exceeded and limit.bad_encoding is None
+
+
+async def test_a_compressed_answer_nobody_reads_is_not_refused():
+    """A 202 to a notification is never read, so nothing is unpacked and the call stands."""
+    limit = SizeLimit(1024)
+    response = httpx2.Response(
+        202, headers={"Content-Encoding": "gzip"}, content=_streamed(gzip.compress(b"{}"))
+    )
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(lambda request: response),
+        event_hooks={"response": [limit.hook]},
+    ) as client:
+        async with client.stream("POST", "http://server.example/mcp") as answer:
+            assert answer.status_code == 202
+    assert limit.bad_encoding is None
+
+
+async def test_an_empty_compressed_answer_is_not_refused():
+    """A session DELETE's empty answer is read, but there is nothing in it to unpack."""
+    limit = SizeLimit(1024)
+    for status, headers in ((200, {"Content-Length": "0"}), (204, {})):
+        response = httpx2.Response(
+            status, headers={"Content-Encoding": "gzip", **headers}, content=_streamed(b"")
+        )
+        assert await _read(limit, response, "DELETE") == b""
+    assert limit.bad_encoding is None
+
+
+def _gateway_call(monkeypatch, run):
+    """``GatewayTool._call`` with one copy, a token sign-in, and ``run`` as the server."""
+    renewed = []
+
+    async def sign(sign_in, keeper, token=None):
+        return SignedRequest(headers={}, token=token or "old token", secrets=[])
+
+    async def renew_after_refusal(sign_in, token):
+        renewed.append(token)
+        return "new token"
+
+    async def check_url(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(tool_module, "sign", sign)
+    monkeypatch.setattr(tool_module, "check_url", check_url)
+    monkeypatch.setattr(tool_module.ProxyTool, "run", run)
+    copy = SimpleNamespace(id=uuid.uuid4(), url="https://server.example/mcp")
+    server = SimpleNamespace(
+        name="tickets",
+        sign_in=SimpleNamespace(id=uuid.uuid4()),
+        copies=[copy],
+        timeout_s=5,
+        max_in_flight=4,
+        hide_errors=False,
+    )
+    state = SimpleNamespace(
+        keeper=SimpleNamespace(worked=lambda *a: None, renew_after_refusal=renew_after_refusal),
+        limits=Limits(),
+        holder=SimpleNamespace(current=SimpleNamespace(hosts=[])),
+        settings=SimpleNamespace(local_setup=True, max_result_bytes=1024),
+    )
+    me = SimpleNamespace(_check_answer=GatewayTool._check_answer)
+    tool = SimpleNamespace(copies=[copy.id])
+    return GatewayTool._call(me, state, server, tool, {}, None), renewed
+
+
+async def test_a_401_with_a_compressed_error_page_still_renews_the_token(monkeypatch):
+    """A proxy may gzip its 401 page; that is a refused token, not a refused answer."""
+    tries = []
+
+    async def run(self, arguments, context):
+        *_, status, limit = tool_module._UPSTREAM.get()
+        tries.append(1)
+        if len(tries) > 1:
+            return "the ticket"
+        page = httpx2.Response(
+            401,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            content=_streamed(gzip.compress(b'{"error": "expired"}')),
+        )
+        async with httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda request: page),
+            event_hooks={"response": [status.hook, limit.hook]},
+        ) as client:
+            with pytest.raises(TooLarge):
+                await client.post("http://server.example/mcp")  # the SDK reads a JSON error page
+        assert limit.bad_encoding == "gzip"
+        raise MCPError(-32603, "Server returned an error response")
+
+    call, renewed = _gateway_call(monkeypatch, run)
+    result, _ = await call
+    assert result == "the ticket"
+    assert renewed == ["old token"] and len(tries) == 2

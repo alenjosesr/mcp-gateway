@@ -326,14 +326,7 @@ class GatewayTool(ProxyTool):
             except errors.Refused:
                 raise
             except Exception as error:
-                # Never retried: the server did the work, only its answer was refused.
-                self._check_answer(server, size_limit)
                 kind = classify(error, status)
-                if kind == "never_connected" and not retried_connect:
-                    retried_connect = True
-                    state.limits.connection_failed(copy.id)
-                    position += 1
-                    continue
                 if kind == "unauthorized" and not retried_401 and signed.token is not None:
                     retried_401 = True
                     try:
@@ -348,6 +341,15 @@ class GatewayTool(ProxyTool):
                     raise errors.sign_in_failed(
                         server.name, f"the server refused the sign-in ({status.refused() or 401})"
                     ) from None
+                # A refused sign-in is handled first: the server did no work, and
+                # its refusal page may well be compressed. A refused answer is
+                # never retried: the server did the work, only its answer was refused.
+                self._check_answer(server, size_limit)
+                if kind == "never_connected" and not retried_connect:
+                    retried_connect = True
+                    state.limits.connection_failed(copy.id)
+                    position += 1
+                    continue
                 if kind == "never_connected":
                     raise errors.server_down(server.name, redactor.text(str(error))) from None
                 raise errors.Refused(
