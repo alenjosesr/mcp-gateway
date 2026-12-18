@@ -215,6 +215,9 @@ without installing anything (pin a tag or commit). Exit codes: 0 done, 1 the fil
 (each problem names the file and line, and nothing is changed), 2 wrong
 command line, 3 the gateway can't be reached, 4 `propose --fail-if-pending`
 while definitions wait for review.
+The admin key goes only to an `https://` `MCPGW_URL`, or to plain `http://`
+on this computer (`localhost`, `127.0.0.0/8`, `::1`); anything else needs
+`--insecure-http` and prints a warning.
 
 - **Admin keys** (`mgwa_…`) are made by an admin under Settings › Admin keys
   (viewers can see them, not make or revoke them), shown once, stored as a

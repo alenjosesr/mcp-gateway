@@ -684,3 +684,55 @@ def test_only_a_redefined_sign_in_ends_accept(changed, local_setup, after):
     applier._change("sign_in", "tickets-token").fields.update({f: {} for f in changed})
     applier._end_accept_if_redefined(SimpleNamespace(name="tickets-token", id=1))
     assert (server.on_change, other.on_change) == (after, "accept")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://mcp.example.com",
+        "http://localhost:8080",
+        "http://LOCALHOST:8080",
+        "http://127.0.0.1:8080",
+        "http://127.8.9.10",
+        "http://[::1]:8080",
+    ],
+)
+def test_the_admin_key_goes_over_https_or_to_this_computer(monkeypatch, url):
+    from mcpgw import cli_files
+
+    monkeypatch.setenv("MCPGW_URL", url)
+    monkeypatch.setenv("MCPGW_ADMIN_KEY", "mgwa_test")
+    cli_files._client(None).close()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://mcp.example.com",
+        "http://10.0.0.5:8080",
+        "http://localhost.example.com",
+        "http://[::2]",
+    ],
+)
+def test_plain_http_elsewhere_needs_insecure_http_and_warns(monkeypatch, capsys, url):
+    from mcpgw import cli_files
+
+    monkeypatch.setenv("MCPGW_URL", url)
+    monkeypatch.setenv("MCPGW_ADMIN_KEY", "mgwa_test")
+    with pytest.raises(cli_files.CliError, match="plain HTTP, so anyone on the way could read"):
+        cli_files._client(None)
+    cli_files._client(None, insecure_http=True).close()
+    assert "warning: sending the admin key to" in capsys.readouterr().err
+    for line in ("apply -f x", "propose s --url https://t/mcp", "export"):
+        args = cli_files_parser().parse_args([*line.split(), "--insecure-http"])
+        assert args.insecure_http is True
+
+
+def cli_files_parser():
+    import argparse
+
+    from mcpgw import cli_files
+
+    parser = argparse.ArgumentParser()
+    cli_files.add_commands(parser.add_subparsers(dest="command"))
+    return parser
