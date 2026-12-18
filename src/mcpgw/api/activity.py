@@ -8,6 +8,7 @@ from typing import Literal
 from fastapi import APIRouter, Query
 from sqlalchemy import func, select, text
 
+from mcpgw import latency
 from mcpgw.api.deps import Admin, Session, State
 from mcpgw.db.models import (
     ApiKey,
@@ -102,10 +103,25 @@ async def changes(session: Session, _: Admin, limit: int = Query(default=100, le
 
 
 @router.get("/activity/stats")
-async def stats(session: Session, _: Admin, window: Literal["1h", "24h", "7d"] = "1h") -> dict:
-    """Totals and a time series for charts, from the per-minute counts."""
+async def stats(
+    session: Session,
+    _: Admin,
+    window: Literal["1h", "24h", "7d"] = "1h",
+    app: str | None = None,
+    server: str | None = None,
+) -> dict:
+    """Totals and a time series for charts, from the per-minute counts.
+
+    ``app`` and ``server`` narrow every figure to one app or one server, for the
+    traffic panels on their pages. Nothing here reads the raw call log.
+    """
     span, unit = WINDOWS[window]
     since = datetime.now(UTC) - span
+    where = [CallStats.minute >= since]
+    if app is not None:
+        where.append(CallStats.app == app)
+    if server is not None:
+        where.append(CallStats.server == server)
     bucket = func.date_trunc(unit, CallStats.minute)
     series = (
         await session.execute(
@@ -114,7 +130,7 @@ async def stats(session: Session, _: Admin, window: Literal["1h", "24h", "7d"] =
                 func.sum(CallStats.count),
                 func.sum(CallStats.count).filter(CallStats.result.in_(_ERRORS)),
             )
-            .where(CallStats.minute >= since)
+            .where(*where)
             .group_by("t")
             .order_by("t")
         )
@@ -122,7 +138,7 @@ async def stats(session: Session, _: Admin, window: Literal["1h", "24h", "7d"] =
     by_server = (
         await session.execute(
             select(CallStats.server, func.sum(CallStats.count))
-            .where(CallStats.minute >= since)
+            .where(*where)
             .group_by(CallStats.server)
             .order_by(func.sum(CallStats.count).desc())
             .limit(10)
@@ -131,19 +147,15 @@ async def stats(session: Session, _: Admin, window: Literal["1h", "24h", "7d"] =
     by_app = (
         await session.execute(
             select(CallStats.app, func.sum(CallStats.count))
-            .where(CallStats.minute >= since)
+            .where(*where)
             .group_by(CallStats.app)
             .order_by(func.sum(CallStats.count).desc())
             .limit(10)
         )
     ).all()
-    p95 = await session.scalar(
-        select(func.percentile_cont(0.95).within_group(CallLog.duration_ms)).where(
-            CallLog.ts >= since
-        )
-    )
     total = sum(int(c or 0) for _, c, _ in series)
     errors = sum(int(e or 0) for _, _, e in series)
+    p95 = await _p95(session, where)
     return {
         "window": window,
         "calls": total,
@@ -154,6 +166,31 @@ async def stats(session: Session, _: Admin, window: Literal["1h", "24h", "7d"] =
         "by_server": [{"name": n or "-", "calls": int(c)} for n, c in by_server],
         "by_app": [{"name": n or "-", "calls": int(c)} for n, c in by_app],
     }
+
+
+async def _p95(session, where: list) -> float | None:
+    """The slowest 5% from the per-minute duration buckets (mcpgw.latency).
+
+    One pass over the stats rows, adding up each bucket in its own column:
+    ``sum(buckets[1]), ..., sum(buckets[29])``. Unnesting the arrays instead
+    would make 29 rows out of every stats row and group them, which over a
+    week is too slow. Rows from before 0003 have no buckets and add nothing.
+    """
+    has_buckets = CallStats.buckets.is_not(None)
+    row = (
+        await session.execute(
+            select(
+                # Postgres arrays start at 1; SQLAlchemy passes the index through as is.
+                *(
+                    func.coalesce(func.sum(CallStats.buckets[i]), 0)
+                    for i in range(1, latency.SIZE + 1)
+                ),
+                func.max(CallStats.max_ms).filter(has_buckets),
+            ).where(*where)
+        )
+    ).one()
+    *counts, peak = row
+    return latency.percentile([int(n) for n in counts], 0.95, peak)
 
 
 @router.get("/overview")
