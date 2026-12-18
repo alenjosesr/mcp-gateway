@@ -142,7 +142,7 @@ def cmd_rotate_key(_: argparse.Namespace) -> None:
     """Re-encrypt every secret and token with the first key in the key file."""
     from sqlalchemy import select
 
-    from mcpgw.db.models import Installation, SignIn, SignInToken
+    from mcpgw.db.models import Installation, NotifyChannel, SignIn, SignInToken
 
     async def work(settings, db, vault):
         count = 0
@@ -151,6 +151,8 @@ def cmd_rotate_key(_: argparse.Namespace) -> None:
                 (SignIn, "secret"),
                 (SignInToken, "token"),
                 (Installation, "check_value"),
+                (NotifyChannel, "url"),
+                (NotifyChannel, "secret"),
             ):
                 for row in (await session.scalars(select(model).with_for_update())).all():
                     value = getattr(row, column)
