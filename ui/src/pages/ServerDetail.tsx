@@ -14,6 +14,7 @@ import { Badge, Button, ButtonLink, Checkbox, Field, Input, LoadingRows, Panel, 
 import { ago, dateTime, hostOf, until } from "../lib/format";
 import { LIVE, useNow } from "../lib/live";
 import { TYPE_LABELS } from "../lib/schemaForm";
+import { canDelete, fromFile as isFromFile, PrunedBadge, SourceBadge, switchState } from "../components/SourceBadge";
 
 export function ServerDetailPage() {
   const { name = "" } = useParams();
@@ -72,7 +73,9 @@ export function ServerDetailPage() {
       </>
     );
   const s = server.data;
-  const fromFile = s.source !== "ui";
+  const fromFile = isFromFile(s.source);
+  const toggle = switchState(s.source, s.state);
+  const deletable = canDelete(s.source, s.state);
   const needsConfirm = s.problem?.includes("admin must confirm");
 
   return (
@@ -85,9 +88,9 @@ export function ServerDetailPage() {
             {s.state === "draft" ? (
               <ButtonLink to={`/servers/new?continue=${enc(name)}`}>Continue setup</ButtonLink>
             ) : (
-              <span className="mr-2 flex items-center gap-2 text-[13px] text-muted">
-                <Switch checked={s.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${name} switched on`} disabled={setState.isPending} />
-                {s.state === "on" ? "On" : "Off"}
+              <span className="mr-2 flex items-center gap-2 text-[13px] text-muted" title={toggle.why}>
+                <Switch checked={s.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${name} switched on`} disabled={setState.isPending || !toggle.canSwitch} />
+                {s.state === "on" ? "On" : s.state === "pruned" ? "Pruned" : "Off"}
               </span>
             )}
             <Button variant="quiet" onClick={() => test.mutate()} busy={test.isPending}>
@@ -98,16 +101,19 @@ export function ServerDetailPage() {
                 Edit
               </Button>
             )}
-            <Button variant="danger" onClick={() => setDeleting(true)}>
-              Delete
-            </Button>
+            {deletable.ok && (
+              <Button variant="danger" onClick={() => setDeleting(true)}>
+                Delete
+              </Button>
+            )}
           </>
         }
       >
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <ServerStatus status={s.status} state={s.state} />
           {s.on_change === "accept" && <Badge tone="warn">tool changes approved automatically</Badge>}
-          {fromFile && <Badge tone="neutral">from file source {s.source}</Badge>}
+          <SourceBadge source={s.source} />
+          {s.state === "pruned" && <PrunedBadge source={s.source} />}
           <span className="text-[13px] text-muted">
             Checked {ago(s.last_check_at, now)}
             {s.last_ok_at && s.status !== "up" && <> · last worked {ago(s.last_ok_at, now)}</>}

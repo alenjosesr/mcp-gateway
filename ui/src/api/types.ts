@@ -22,7 +22,8 @@ export interface ServerSummary {
   title: string;
   description: string;
   owner: string;
-  state: "draft" | "on" | "off";
+  /** "off" is an admin's switch; "pruned" means no longer in its source's files. */
+  state: "draft" | "on" | "off" | "pruned";
   source: string;
   url: string | null;
   status: "new" | "up" | "down" | "sign_in_failed" | string;
@@ -80,6 +81,10 @@ export interface Approval {
   destructive: boolean;
   apps: string[];
   name_problem: string | null;
+  /** Set when a pipeline proposed it before a rollout (`mcpgw propose`). */
+  proposed_by?: string | null;
+  /** Ways the new input schema may refuse what the approved one accepted. */
+  refuses_old_inputs?: string[];
 }
 
 export interface ToolDefinition {
@@ -114,7 +119,7 @@ export interface AppSummary {
   name: string;
   title: string;
   owner: string;
-  state: "on" | "off";
+  state: "on" | "off" | "pruned";
   calls_per_minute: number;
   source: string;
   last_used_at: ISODate | null;
@@ -371,4 +376,33 @@ export interface ChannelPatch {
   url?: string;
   host_kind?: "internal" | "public";
   allow_http?: boolean;
+}
+
+export type AdminPermission = "apply" | "propose";
+
+/** An admin key for a pipeline (`mcpgw apply`, `propose`, `export`); never the key itself. */
+export interface AdminKey {
+  id: string;
+  name: string;
+  prefix: string;
+  source: string;
+  permissions: AdminPermission[];
+  servers: string[];
+  expires_at: ISODate;
+  expired: boolean;
+  expires_soon: boolean;
+  created_at: ISODate;
+  last_used_at: ISODate | null;
+}
+
+export interface AdminKeyIn {
+  name: string;
+  source: string;
+  permissions: AdminPermission[];
+  days: number;
+  servers: string[];
+}
+
+export interface NewAdminKey extends AdminKey {
+  key: string;
 }

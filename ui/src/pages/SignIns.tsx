@@ -11,6 +11,7 @@ import { Badge, Button, Dot, LoadingRows, Panel } from "../components/ui/primiti
 import { ago, until } from "../lib/format";
 import { LIVE, useNow } from "../lib/live";
 import { cleanSettings, defaultsFor, fieldsOf, mergeDeep, secretKeys, TYPE_LABELS } from "../lib/schemaForm";
+import { fromFile, SourceBadge } from "../components/SourceBadge";
 
 export function SignInsPage() {
   const signIns = useQuery({ queryKey: ["sign-ins"], queryFn: () => get<SignInRow[]>("/api/sign-ins"), refetchInterval: LIVE });
@@ -95,7 +96,12 @@ function SignInCard({ s, onEdit, onDelete }: { s: SignInRow; onEdit: () => void;
               <span>no server</span>
             )}
             {" · "}changed {ago(s.updated_at, now)}
-            {s.source !== "ui" && <> · from file source {s.source}</>}
+            {fromFile(s.source) && (
+              <>
+                {" · "}
+                <SourceBadge source={s.source} />
+              </>
+            )}
           </p>
         </div>
         <div className="flex gap-2">

@@ -9,6 +9,7 @@ import { Badge, ButtonLink, Dot, LoadingRows, Panel } from "../components/ui/pri
 import { approxTokens, LEVEL } from "../lib/budget";
 import { ago } from "../lib/format";
 import { LIVE } from "../lib/live";
+import { SourceBadge } from "../components/SourceBadge";
 
 export function AppsPage() {
   const apps = useQuery({ queryKey: ["apps"], queryFn: () => get<AppSummary[]>("/api/apps"), refetchInterval: LIVE });
@@ -44,9 +45,10 @@ export function AppsPage() {
                     <Link to={`/apps/${a.name}`} className="font-mono font-medium text-ink hover:text-accent-ink hover:underline">
                       {a.name}
                     </Link>
+                    <SourceBadge source={a.source} />
                     {a.owner && <div className="text-[12.5px] text-muted">{a.owner}</div>}
                   </Td>
-                  <Td>{a.state === "on" ? <Badge tone="ok">on</Badge> : <Badge tone="neutral">off</Badge>}</Td>
+                  <Td>{a.state === "on" ? <Badge tone="ok">on</Badge> : <Badge tone={a.state === "pruned" ? "warn" : "neutral"}>{a.state}</Badge>}</Td>
                   <Td>
                     {a.rules.length === 0 ? (
                       <span className="text-faint">nothing yet</span>

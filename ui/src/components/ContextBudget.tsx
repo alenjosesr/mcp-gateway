@@ -24,7 +24,18 @@ import { Badge, Button, cx, Dot, LoadingRows, Panel } from "./ui/primitives";
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 const daysOld = (iso: string) => Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000));
 
-export function ContextBudgetPanel({ app, rulesDirty = false, onRulesChanged }: { app: string; rulesDirty?: boolean; onRulesChanged?: () => void }) {
+export function ContextBudgetPanel({
+  app,
+  rulesDirty = false,
+  onRulesChanged,
+  managedBy,
+}: {
+  app: string;
+  rulesDirty?: boolean;
+  onRulesChanged?: () => void;
+  /** The source whose files own the app's rules: removing happens in Git, not here. */
+  managedBy?: string;
+}) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const budget = useQuery({ queryKey: ["budget", app], queryFn: () => get<AppBudget>(`/api/apps/${enc(app)}/budget`), refetchInterval: LIVE });
@@ -85,7 +96,7 @@ export function ContextBudgetPanel({ app, rulesDirty = false, onRulesChanged }: 
               {b.tool_count === 0 ? (
                 <p className="text-[13px] text-muted">This app gets no tools yet. Give it some under What it may use.</p>
               ) : (
-                <Unused b={b} unused={unused} blocked={rulesDirty} onRemove={open} />
+                <Unused b={b} unused={unused} blocked={rulesDirty || !!managedBy} managedBy={managedBy} onRemove={open} />
               )}
               {b.tool_count > 0 && <AllTools b={b} />}
               <p className="text-[12.5px] text-faint">
@@ -222,7 +233,7 @@ function ByServer({ b }: { b: AppBudget }) {
 /** Rows shown before "Show all": the biggest unused tools come first. */
 const FIRST_ROWS = 6;
 
-function Unused({ b, unused, blocked, onRemove }: { b: AppBudget; unused: BudgetTool[]; blocked: boolean; onRemove: (names: string[]) => void }) {
+function Unused({ b, unused, blocked, managedBy, onRemove }: { b: AppBudget; unused: BudgetTool[]; blocked: boolean; managedBy?: string; onRemove: (names: string[]) => void }) {
   const [all, setAll] = useState(false);
   const days = b.window.days;
   const saved = unused.reduce((n, t) => n + t.tokens, 0);
@@ -251,7 +262,7 @@ function Unused({ b, unused, blocked, onRemove }: { b: AppBudget; unused: Budget
           : `${b.app} is ${age < 1 ? "less than a day" : plural(age, "day")} old, less than the ${days}-day window, so these aren't proven unused yet. Remove them only if you know the app doesn't need them.`}
         {shortWindow && ` Calls are kept for ${plural(days, "day")} (MCPGW_LOG_DAYS), so this looks back ${plural(days, "day")}, not ${b.window.wanted_days}.`}
       </p>
-      {blocked && <p className="mb-2 text-[13px] text-warn">Save or undo your rule changes above first.</p>}
+      {blocked && <p className="mb-2 text-[13px] text-warn">{managedBy ? `The rules are managed by ${managedBy}; remove tools in Git.` : "Save or undo your rule changes above first."}</p>}
       <ul className="divide-y divide-rule rounded-xl border border-rule">
         {shown.map((t) => (
           <li key={t.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
