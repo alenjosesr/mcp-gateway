@@ -560,9 +560,13 @@ export interface paths {
         };
         /**
          * Calls
-         * @description The newest calls, with filters. Arguments and results are never stored.
+         * @description The newest calls, with filters, one page at a time. Arguments and results are never stored.
          *
          *     ``call`` is one call's ID, for Try it's link to the row of the run it made.
+         *     Pages run newest first, ordered by time and then ID, so calls logged in the
+         *     same instant keep a fixed order. ``next`` is the cursor for the following
+         *     page, or null on the last one. A cursor points just past the last row
+         *     shown (keyset paging), so calls arriving meanwhile don't shift later pages.
          */
         get: operations["calls_api_activity_calls_get"];
         put?: never;
@@ -2534,6 +2538,7 @@ export interface operations {
                 result?: string | null;
                 call?: string | null;
                 before?: string | null;
+                cursor?: string | null;
                 limit?: number;
             };
             header?: never;
@@ -2550,7 +2555,7 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
-                    }[];
+                    };
                 };
             };
             /** @description Validation Error */
