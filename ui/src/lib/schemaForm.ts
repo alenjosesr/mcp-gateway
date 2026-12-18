@@ -3,6 +3,10 @@
  * (GET /api/sign-ins/types, ADR section 15: "Sign-in forms are generated from
  * each type's settings model"). The schema gives the fields, types and defaults;
  * this file adds readable labels and decides which fields are shown up front.
+ *
+ * Try it builds a tool's arguments form from the same reading of a schema
+ * (`argFields`), without the sign-in labels, and turns it into JSON
+ * (`argsFromForm`).
  */
 import type { JsonSchema, SignInType } from "../api/types";
 import { humanize } from "./format";
@@ -18,6 +22,8 @@ export interface FieldSpec {
   required: boolean;
   nullable: boolean;
   options?: { value: string; label: string }[];
+  /** The schema's own enum values, which may be numbers or true/false. */
+  enumValues?: unknown[];
   children?: FieldSpec[];
   defaultValue: unknown;
   min?: number;
@@ -214,11 +220,22 @@ function kindOf(key: string, s: JsonSchema, root: JsonSchema): FieldKind {
   return "string";
 }
 
-export function fieldsOf(schema: JsonSchema, root: JsonSchema = schema, prefix = ""): FieldSpec[] {
+/** Readable names for a form's fields, by dotted path, and fields to leave out. */
+export interface Names {
+  labels: Record<string, string>;
+  help: Record<string, string>;
+  options: Record<string, Record<string, string>>;
+  skip: Set<string>;
+}
+
+/** Sign-in settings: our labels, and the type is chosen separately. */
+const SIGN_IN_NAMES: Names = { labels: LABELS, help: HELP, options: OPTION_LABELS, skip: new Set(["type"]) };
+
+export function fieldsOf(schema: JsonSchema, root: JsonSchema = schema, prefix = "", names: Names = SIGN_IN_NAMES): FieldSpec[] {
   const required = new Set(schema.required ?? []);
   const out: FieldSpec[] = [];
   for (const [key, raw] of Object.entries(schema.properties ?? {})) {
-    if (key === "type") continue; // the type itself is chosen separately
+    if (!prefix && names.skip.has(key)) continue;
     const path = prefix ? `${prefix}.${key}` : key;
     const { schema: s, nullable } = unwrap(raw, root);
     const kind = kindOf(key, s, root);
@@ -226,8 +243,8 @@ export function fieldsOf(schema: JsonSchema, root: JsonSchema = schema, prefix =
       key,
       path,
       kind,
-      label: LABELS[path] ?? (s.title ? humanize(s.title) : humanize(key)),
-      help: HELP[path] ?? s.description,
+      label: names.labels[path] ?? (s.title ? humanize(s.title) : humanize(key)),
+      help: names.help[path] ?? s.description,
       required: required.has(key),
       nullable,
       defaultValue: s.default,
@@ -237,10 +254,11 @@ export function fieldsOf(schema: JsonSchema, root: JsonSchema = schema, prefix =
     if (kind === "enum") {
       spec.options = (s.enum ?? []).map((v) => ({
         value: String(v),
-        label: OPTION_LABELS[path]?.[String(v)] ?? String(v),
+        label: names.options[path]?.[String(v)] ?? String(v),
       }));
+      spec.enumValues = s.enum;
     }
-    if (kind === "object") spec.children = fieldsOf(s, root, path);
+    if (kind === "object") spec.children = fieldsOf(s, root, path, names);
     out.push(spec);
   }
   return out;
@@ -319,4 +337,74 @@ export function mergeDeep(base: Record<string, unknown>, over: Record<string, un
     }
   }
   return out;
+}
+
+// -- tool arguments (Try it) ---------------------------------------------------------
+
+/** A tool's own words: the schema's titles and descriptions, nothing of ours. */
+const TOOL_NAMES: Names = { labels: {}, help: {}, options: {}, skip: new Set() };
+
+/** The fields of a tool's input schema. Objects and lists are typed as JSON. */
+export function argFields(schema: JsonSchema): FieldSpec[] {
+  return fieldsOf(schema, schema, "", TOOL_NAMES);
+}
+
+/** Fields the form types as JSON text: objects, maps and lists. */
+export function isJsonField(f: FieldSpec): boolean {
+  return f.kind === "object" || f.kind === "map" || f.kind === "headers";
+}
+
+/** Starting values: each field's default, as the form shows it (text for inputs). */
+export function argDefaults(fields: FieldSpec[]): Record<string, string> {
+  return formFromArgs(fields, Object.fromEntries(fields.filter((f) => f.defaultValue !== undefined).map((f) => [f.key, f.defaultValue])));
+}
+
+/** Arguments as the form shows them, for switching from the JSON editor back to the form. */
+export function formFromArgs(fields: FieldSpec[], args: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of fields) {
+    const v = args[f.key];
+    if (v === undefined || v === null) out[f.key] = "";
+    else if (isJsonField(f)) out[f.key] = JSON.stringify(v, null, 2);
+    else out[f.key] = String(v);
+  }
+  return out;
+}
+
+/**
+ * Form values to the arguments sent to the tool. An empty optional field is
+ * left out, so the tool's own default applies; numbers, true/false and JSON
+ * fields are read into their types. `errors` names fields that can't be read.
+ */
+export function argsFromForm(fields: FieldSpec[], values: Record<string, string>): { args: Record<string, unknown>; errors: Record<string, string> } {
+  const args: Record<string, unknown> = {};
+  const errors: Record<string, string> = {};
+  for (const f of fields) {
+    const raw = values[f.key] ?? "";
+    if (raw.trim() === "") {
+      if (f.required && f.kind !== "string" && f.kind !== "text") errors[f.key] = "Required";
+      else if (f.required) args[f.key] = raw;
+      continue;
+    }
+    if (f.kind === "integer") {
+      const n = Number(raw);
+      if (Number.isNaN(n)) errors[f.key] = "Enter a number";
+      else args[f.key] = n;
+    } else if (f.kind === "boolean") {
+      args[f.key] = raw === "true";
+    } else if (isJsonField(f)) {
+      try {
+        args[f.key] = JSON.parse(raw);
+      } catch {
+        errors[f.key] = "This isn't valid JSON";
+      }
+    } else if (f.kind === "enum") {
+      // Enum values may be numbers or true/false: send the schema's own value.
+      const match = f.enumValues?.find((e) => String(e) === raw);
+      args[f.key] = match === undefined ? raw : match;
+    } else {
+      args[f.key] = raw;
+    }
+  }
+  return { args, errors };
 }

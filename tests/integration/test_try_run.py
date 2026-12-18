@@ -88,6 +88,20 @@ async def test_an_admin_runs_get_ticket_as_an_allowed_app(stack):
     assert "number" not in str(entry["after"])  # never the arguments
 
 
+async def test_explain_gives_the_served_definition_to_build_the_form_from(stack):
+    body = stack.api(
+        "POST", "/api/try", json={"app": "helper", "tool": "tickets_get_ticket"}
+    ).json()
+    tool = body["tool"]
+    assert tool["server"] == "tickets" and tool["name"] == "get_ticket"
+    assert tool["annotations"]["readOnlyHint"] is True
+    assert tool["input_schema"]["required"] == ["number"]
+    assert tool["timeout_s"] == 30
+    assert tool["cannot_run"] is None
+    missing = stack.api("POST", "/api/try", json={"app": "helper", "tool": "nope_x"}).json()
+    assert missing["tool"] is None
+
+
 async def test_a_tool_the_rules_dont_allow_is_refused_with_the_explain_reason(stack):
     r = run(stack, "helper", "tickets_delete_ticket", {"number": 1})
     assert r.status_code == 200, r.text
@@ -247,6 +261,8 @@ async def test_a_tool_behind_a_per_person_sign_in_is_refused(control_only):
     tools = control_only.api("GET", "/api/tools").json()
     docs_tool = next(t["name"] for t in tools if t["server"] == "docs")
     before = len(control_only.api("GET", "/api/activity/changes").json())
+    explained = control_only.api("POST", "/api/try", json={"app": "both", "tool": docs_tool})
+    assert "another person's account" in explained.json()["tool"]["cannot_run"]
     r = run(control_only, "both", docs_tool)
     assert r.status_code == 403
     assert "never uses another person's account" in r.json()["detail"]

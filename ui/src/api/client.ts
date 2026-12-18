@@ -17,6 +17,13 @@ export class ApiError extends Error {
   }
 }
 
+/** The request was cancelled on purpose (an AbortSignal fired), not a failure. */
+export class CancelledError extends Error {
+  constructor() {
+    super("Cancelled");
+  }
+}
+
 type Listener = () => void;
 const unauthorizedListeners = new Set<Listener>();
 
@@ -53,7 +60,7 @@ export function readableDetail(body: unknown, status: number): string {
 
 export async function api<T>(
   path: string,
-  options: { method?: string; body?: unknown; quiet401?: boolean } = {},
+  options: { method?: string; body?: unknown; quiet401?: boolean; signal?: AbortSignal } = {},
 ): Promise<T> {
   const method = options.method ?? "GET";
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -66,8 +73,11 @@ export async function api<T>(
       headers,
       credentials: "same-origin",
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
     });
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted) throw new CancelledError();
+    void error;
     throw new ApiError(0, "Can't reach the gateway. Check that it is running and your network.");
   }
   const text = await response.text();
@@ -87,8 +97,8 @@ export async function api<T>(
 }
 
 export const get = <T>(path: string) => api<T>(path);
-export const post = <T>(path: string, body?: unknown) =>
-  api<T>(path, { method: "POST", body: body ?? {} });
+export const post = <T>(path: string, body?: unknown, signal?: AbortSignal) =>
+  api<T>(path, { method: "POST", body: body ?? {}, signal });
 export const patch = <T>(path: string, body: unknown) => api<T>(path, { method: "PATCH", body });
 export const put = <T>(path: string, body: unknown) => api<T>(path, { method: "PUT", body });
 export const del = <T>(path: string) => api<T>(path, { method: "DELETE" });

@@ -14,6 +14,7 @@ from mcpgw.api.deps import Admin, Session, State
 from mcpgw.db.models import AllowedHost, App, GatewayCopy, NotifyChannel
 from mcpgw.registry.changes import record
 from mcpgw.rules import explain
+from mcpgw.sign_in.types import acts_as_person
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -43,7 +44,43 @@ async def try_it(body: TryIn, session: Session, state: State, _: Admin) -> dict:
     if snapshot is None:
         raise HTTPException(503, "The settings are still loading.")
     steps = explain(snapshot, app.id, body.tool)
-    return {"steps": steps, "allowed": all(s["ok"] for s in steps)}
+    return {
+        "steps": steps,
+        "allowed": all(s["ok"] for s in steps),
+        "tool": served_tool(snapshot, body.tool, state.settings.try_it_runs_per_minute),
+    }
+
+
+def served_tool(snapshot, name: str, runs_per_minute: int) -> dict | None:
+    """The definition apps are served for ``name``, and whether Try it may run it.
+
+    The page builds the arguments form from ``input_schema`` and shows the
+    annotations before asking to confirm. ``cannot_run`` says why a run would
+    be refused before anything is sent (``api/try_run.py``).
+    """
+    tool = snapshot.tools.get(name)
+    if tool is None:
+        return None
+    server = snapshot.servers.get(tool.server)
+    definition = tool.definition or {}
+    cannot_run = None
+    if runs_per_minute == 0:
+        cannot_run = "Running tools from Try it is switched off on this gateway."
+    elif server is not None and server.sign_in and acts_as_person(server.sign_in.type):
+        cannot_run = (
+            f"{tool.server} signs in as the person who calls. Try it never uses "
+            "another person's account."
+        )
+    return {
+        "server": tool.server,
+        "name": tool.original_name,
+        "title": definition.get("title"),
+        "description": definition.get("description"),
+        "input_schema": definition.get("inputSchema") or {"type": "object", "properties": {}},
+        "annotations": definition.get("annotations") or {},
+        "timeout_s": server.timeout_s if server else None,
+        "cannot_run": cannot_run,
+    }
 
 
 @router.get("/settings")
