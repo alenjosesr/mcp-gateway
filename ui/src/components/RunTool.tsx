@@ -14,19 +14,11 @@ import { CancelledError, post } from "../api/client";
 import type { RunResult, ServedTool, ToolAnnotations } from "../api/types";
 import { argDefaults, argFields, argsFromForm, formFromArgs, isJsonField, type FieldSpec } from "../lib/schemaForm";
 import { validate } from "../lib/jsonSchema";
+import { useCanEdit } from "../lib/role";
 import { ToolResult } from "./ToolResult";
 import { ErrorBox, Notice, ResultBadge, StepList } from "./ui/feedback";
 import { Dialog } from "./ui/overlay";
 import { Badge, Button, cx, Field, Input, Select, Spinner, Textarea } from "./ui/primitives";
-
-/**
- * Whether the signed-in person may run tools: admins only, never viewers.
- * The one place the UI asks. With console roles this becomes `useCanEdit()`
- * from lib/role; the backend refuses viewers either way.
- */
-function useCanRun(): boolean {
-  return true;
-}
 
 /** A tool counts as read-only only if its server says so; anything else may change data. */
 export function isReadOnly(a: ToolAnnotations): boolean {
@@ -58,7 +50,8 @@ export function AnnotationBadges({ annotations: a }: { annotations: ToolAnnotati
 }
 
 export function RunTool({ app, tool, served }: { app: string; tool: string; served: ServedTool }) {
-  const canRun = useCanRun();
+  // Admins only: viewers see why instead (the backend refuses them with 403 too).
+  const canRun = useCanEdit();
   const fields = useMemo(() => argFields(served.input_schema), [served.input_schema]);
   const [mode, setMode] = useState<"form" | "json">("form");
   const [values, setValues] = useState<Record<string, string>>(() => argDefaults(fields));
@@ -168,7 +161,7 @@ export function RunTool({ app, tool, served }: { app: string; tool: string; serv
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button onClick={review} disabled={run.running} variant={isReadOnly(served.annotations) ? "primary" : "danger"}>
+        <Button edits onClick={review} disabled={run.running} variant={isReadOnly(served.annotations) ? "primary" : "danger"}>
           Run as {app}…
         </Button>
         {run.running && (
@@ -278,7 +271,7 @@ export function RunConfirm({
           <Button variant="quiet" onClick={onClose} autoFocus={!strong}>
             Cancel
           </Button>
-          <Button variant={strong ? "danger" : "primary"} disabled={!ready} onClick={() => onConfirm(strong ? typed : tool)}>
+          <Button edits variant={strong ? "danger" : "primary"} disabled={!ready} onClick={() => onConfirm(strong ? typed : tool)}>
             Run it
           </Button>
         </>

@@ -18,6 +18,7 @@ import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/ove
 import { Badge, Button, ButtonLink, Dot, Field, Input, LoadingRows, Panel, Switch } from "../components/ui/primitives";
 import { ago, dateTime, until } from "../lib/format";
 import { LIVE } from "../lib/live";
+import { canDelete, fromFile, managedText, PrunedBadge, SourceBadge, switchState } from "../components/SourceBadge";
 
 /** Rules in a stable order, so "changed?" ignores the order tools were ticked in. */
 const norm = (rs: Rule[]) =>
@@ -127,6 +128,9 @@ export function AppDetailPage() {
       </>
     );
   const a = app.data;
+  const managed = fromFile(a.source);
+  const toggle = switchState(a.source, a.state);
+  const deletable = canDelete(a.source, a.state);
   const empty = rules ? emptyRules(rules) : [];
   const noGroups = rules ? emptyGroups(rules) : [];
   const keyToDelete = a.keys.find((k) => k.id === deletingKey);
@@ -138,16 +142,18 @@ export function AppDetailPage() {
         question={a.title !== a.name ? a.title : undefined}
         actions={
           <>
-            <span className="mr-2 flex items-center gap-2 text-[13px] text-muted">
-              <Switch checked={a.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${a.name} switched on`} disabled={setState.isPending} />
-              {a.state === "on" ? "On" : "Off"}
+            <span className="mr-2 flex items-center gap-2 text-[13px] text-muted" title={toggle.why}>
+              <Switch checked={a.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${a.name} switched on`} disabled={setState.isPending || !toggle.canSwitch} edits />
+              {a.state === "on" ? "On" : a.state === "pruned" ? "Pruned" : "Off"}
             </span>
             <ButtonLink variant="quiet" to={`/try?app=${enc(a.name)}`}>
               Try it
             </ButtonLink>
-            <Button variant="danger" onClick={() => setDeleting(true)}>
-              Delete
-            </Button>
+            {deletable.ok && (
+              <Button variant="danger" onClick={() => setDeleting(true)} edits>
+                Delete
+              </Button>
+            )}
           </>
         }
       >
@@ -161,7 +167,8 @@ export function AppDetailPage() {
               <Dot tone="info" pulse fast /> Not connected yet
             </Badge>
           )}
-          {a.source !== "ui" && <Badge>from file source {a.source}</Badge>}
+          <SourceBadge source={a.source} />
+          {a.state === "pruned" && <PrunedBadge source={a.source} />}
         </div>
       </PageHeader>
 
@@ -169,25 +176,31 @@ export function AppDetailPage() {
         <div className="grid content-start gap-5">
           <Panel className="p-6">
             <h2 className="text-[20px]">What it may use</h2>
-            <p className="mb-4 mt-1 text-muted">Saving replaces all rules of this app.</p>
-            {rules && <RulesEditor rules={rules} onChange={setRules} />}
-            <ErrorBox error={saveRules.error} what="Saving the rules" className="mt-4" />
-            <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
-              <UnsavedHint show={dirty} />
-              {empty.length > 0 && <span className="text-[13px] text-warn">Choose at least one tool of {empty.join(", ")}, or remove it.</span>}
-              {noGroups.length > 0 && <span className="text-[13px] text-warn">Name at least one group for {noGroups.join(", ")}, or untick "only for people in these groups".</span>}
-              {dirty && (
-                <Button variant="ghost" onClick={() => setRules(a.rules)}>
-                  Undo changes
-                </Button>
-              )}
-              <Button onClick={() => saveRules.mutate()} busy={saveRules.isPending} disabled={!dirty || empty.length > 0 || noGroups.length > 0}>
-                Save rules
-              </Button>
-            </div>
+            {managed ? (
+              <ReadOnlyRules rules={a.rules} source={a.source} />
+            ) : (
+              <>
+                <p className="mb-4 mt-1 text-muted">Saving replaces all rules of this app.</p>
+                {rules && <RulesEditor rules={rules} onChange={setRules} />}
+                <ErrorBox error={saveRules.error} what="Saving the rules" className="mt-4" />
+                <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+                  <UnsavedHint show={dirty} />
+                  {empty.length > 0 && <span className="text-[13px] text-warn">Choose at least one tool of {empty.join(", ")}, or remove it.</span>}
+                  {noGroups.length > 0 && <span className="text-[13px] text-warn">Name at least one group for {noGroups.join(", ")}, or untick "only for people in these groups".</span>}
+                  {dirty && (
+                    <Button variant="ghost" onClick={() => setRules(a.rules)}>
+                      Undo changes
+                    </Button>
+                  )}
+                  <Button onClick={() => saveRules.mutate()} edits busy={saveRules.isPending} disabled={!dirty || empty.length > 0 || noGroups.length > 0}>
+                    Save rules
+                  </Button>
+                </div>
+              </>
+            )}
           </Panel>
 
-          <ContextBudgetPanel app={a.name} rulesDirty={dirty} onRulesChanged={() => setRules(null)} />
+          <ContextBudgetPanel app={a.name} rulesDirty={dirty} onRulesChanged={() => setRules(null)} managedBy={managed ? a.source : undefined} />
 
           <Panel className="p-6">
             <Traffic filter={{ app: a.name }} />
@@ -206,6 +219,7 @@ export function AppDetailPage() {
                   setAddingKey(true);
                 }}
                 disabled={a.keys.length >= 2}
+                edits
               >
                 {a.keys.length === 0 ? "Add a key" : "Add a second key"}
               </Button>
@@ -240,7 +254,7 @@ export function AppDetailPage() {
                       </Td>
                       <Td className="text-muted">{ago(k.last_used_at)}</Td>
                       <Td className="text-right">
-                        <Button variant="danger" size="sm" onClick={() => setDeletingKey(k.id)}>
+                        <Button variant="danger" size="sm" onClick={() => setDeletingKey(k.id)} edits>
                           Delete
                         </Button>
                       </Td>
@@ -257,18 +271,24 @@ export function AppDetailPage() {
             <Accordion defaultOpen summary={<span className="font-display text-[17px] font-extrabold tracking-[-0.02em] text-ink">Limits and details</span>} bodyClassName="grid gap-3 pt-3">
               {limits && (
                 <>
-                  <Field label="Title">{(p) => <Input {...p} value={limits.title} onChange={(e) => setLimits({ ...limits, title: e.target.value })} />}</Field>
-                  <Field label="Owner">{(p) => <Input {...p} value={limits.owner} onChange={(e) => setLimits({ ...limits, owner: e.target.value })} />}</Field>
+                  <Field label="Title">{(p) => <Input {...p} readOnly={managed} value={limits.title} onChange={(e) => setLimits({ ...limits, title: e.target.value })} />}</Field>
+                  <Field label="Owner">{(p) => <Input {...p} readOnly={managed} value={limits.owner} onChange={(e) => setLimits({ ...limits, owner: e.target.value })} />}</Field>
                   <Field label="Calls per minute" help="Per gateway copy. Over it, the app is told to wait.">
-                    {(p) => <Input {...p} type="number" min={1} max={100000} value={limits.calls_per_minute} onChange={(e) => setLimits({ ...limits, calls_per_minute: Number(e.target.value) })} />}
+                    {(p) => <Input {...p} readOnly={managed} type="number" min={1} max={100000} value={limits.calls_per_minute} onChange={(e) => setLimits({ ...limits, calls_per_minute: Number(e.target.value) })} />}
                   </Field>
-                  <ErrorBox error={saveLimits.error} what="Saving" />
-                  <div className="flex items-center justify-end gap-3">
-                    <UnsavedHint show={limitsDirty} />
-                    <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending} disabled={!limitsDirty}>
-                      Save
-                    </Button>
-                  </div>
+                  {managed ? (
+                    <p className="text-[13px] text-muted">{managedText(a.source)}</p>
+                  ) : (
+                    <>
+                      <ErrorBox error={saveLimits.error} what="Saving" />
+                      <div className="flex items-center justify-end gap-3">
+                        <UnsavedHint show={limitsDirty} />
+                        <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending} disabled={!limitsDirty} edits>
+                          Save
+                        </Button>
+                      </div>
+                    </>
+                  )}
                 </>
               )}
             </Accordion>
@@ -313,6 +333,28 @@ export function AppDetailPage() {
         <p>Its rules and keys are deleted. Anything using its keys gets 401 within seconds.</p>
         <ErrorBox error={remove.error} what="Deleting the app" className="mt-3" />
       </ConfirmDialog>
+    </>
+  );
+}
+
+/** The rules of an app whose files own them: shown, not edited (ADR section 7). */
+function ReadOnlyRules({ rules, source }: { rules: Rule[]; source: string }) {
+  return (
+    <>
+      <p className="mb-4 mt-1 text-muted">{managedText(source)} An app's rules are replaced as a whole by each apply.</p>
+      {rules.length === 0 ? (
+        <p className="text-[13px] text-faint">Nothing yet.</p>
+      ) : (
+        <ul className="grid gap-1.5 text-[13px]">
+          {rules.map((r, i) => (
+            <li key={i}>
+              <code className="font-mono text-ink">{r.server}</code>
+              <span className="text-muted">: {r.tools === "all-approved" ? "all approved tools" : r.tools.join(", ")}</span>
+              {r.groups && r.groups.length > 0 && <span className="text-muted"> (only for people in {r.groups.join(", ")})</span>}
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }

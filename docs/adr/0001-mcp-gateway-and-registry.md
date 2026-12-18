@@ -250,16 +250,19 @@ All ways end in the same table, and all go through tool approval.
 | **File** | Teams that keep configuration in Git | `mcpgw apply -f tickets.yaml` from your pipeline | 2 |
 | **Self-registration** | Your own servers with many copies | The server calls `POST /api/registry/copies` at start, then sends heartbeats | 3 |
 
-**Hosts must be allowed.** When an admin saves a server in the UI, its host and its token URL's host are added to the **allowed hosts** list, marked as *public* or *internal*. Apart from the approved addresses of self-registered servers, the gateway talks to nothing else. Each allowed host also lists the sources whose files may use it. A file that names any other host is refused, with the host's name in the message. So is a file that names an address another source already registered. Otherwise a team could register another team's server a second time as its own, and give its app access.
+**Hosts must be allowed.** When an admin saves a server in the UI, its host and its token URL's host are added to the **allowed hosts** list, marked as *public* or *internal*. Apart from the approved addresses of self-registered servers, the gateway talks to nothing else. Each allowed host also lists the sources whose files may use it (`ui` for the UI). **Allowed hosts are the admin's boundary**, so files can widen it only where that is safe: `apply` adds a host by itself only if it is a DNS name (not an IP address in any form, including `2130706433` or `0x7f.1`), is marked public, uses HTTPS, and every address it resolves to at that moment is public. An internal host, an address, or plain HTTP needs an admin to allow that host for the source first, in Settings; otherwise the whole file is refused with a message such as "An admin must allow internal host wiki.corp for source team-b in Settings". `apply` never changes a host's kind or plain-HTTP choice, and `--prune` takes the source off hosts its files no longer use, never deleting the host. A file that names an address another source already registered is refused too, whatever its spelling (case, default port, `//`, trailing `/`, fragment), and addresses with a user name or password in them are refused everywhere. Otherwise a team could register another team's server a second time as its own, and give its app access.
 
 **Files and the UI don't fight.**
 
-- Every file has a `source:` name. Entries from a file are read-only in the UI, which names the source.
-- **One exception: an admin can switch off any entry in the UI.** `apply` never switches it back on. So there is always a fast off switch.
-- `apply` adds and changes servers, sign-ins and apps. It leaves missing ones alone unless you add `--prune`. Pruned entries are switched off, not deleted. If one returns to the file, `apply` switches it on again, so undoing a bad commit works. Admins can delete pruned entries in the UI.
+- Every file has a `source:` name. Entries from a file are read-only in the UI, which names the source ("Managed by support-platform; change it in Git").
+- **One exception: an admin can switch off any entry in the UI.** `apply` never switches it back on. So there is always a fast off switch. The admin can switch it on again.
+- `apply` adds and changes servers, sign-ins and apps. It leaves missing ones alone unless you add `--prune`. Pruned entries get the state `pruned`, which is off but not the admin's off: if one returns to the file, `apply` switches it on again, so undoing a bad commit works. An admin can't switch a pruned entry on (the files decide), but can delete it. Sign-ins have no off switch, so `--prune` only reports them.
+- Everything in one `apply` happens in one transaction: one problem anywhere, and nothing changes. `--dry-run` is the same transaction, rolled back, so its plan is exactly what a real run does. A second `apply` of the same files changes nothing, and an unchanged sign-in keeps its token.
 - An app's rules are always replaced as a whole. If you delete a rule from the file, the access is gone after the next `apply`.
 
-**What a team's file may do.** `apply` signs in to `control` with an admin key made for one source. With that key, a file can change only its own source's entries. Its rules may name only servers from the same source, plus servers an admin added to the key. Without this, a team could give its own app access to another team's server. Review settings, allowed hosts and direct access need a key with extra permissions, meant for whoever runs the installation.
+**What a team's file may do.** `apply` signs in to `control` with an admin key made for one source. With that key, a file can change only its own source's entries; entries made in the UI or by another source are refused by name. Its rules may name only servers from the same source, plus servers an admin added to the key. Without this, a team could give its own app access to another team's server. App keys never live in files: they are secrets, made in the UI. Review settings, allowed hosts and direct access stay in the UI; there is no key permission for them.
+
+A file uses the same shapes and checks as the API, with unknown fields refused, so a typo can't silently widen a rule. A folder is read as one document; all files must name the same source, and every problem names the file and line.
 
 **Deleting a server.** The UI first lists the apps that use it. Deleting removes its rules and approvals. A new server with the same name starts from nothing.
 
@@ -314,15 +317,17 @@ source: support-platform
 sign_ins:
   - name: company-token
     type: service_token
-    token_url: https://tokens.example.com/oauth/token
-    client_id: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_ID}
-    client_secret: ${file:support-platform/token-secret}
-    used_by: [tickets, docs]
-    # Everything below has a standard OAuth default
-    send_credentials: headers
-    credential_headers: {id: X-Client-Id, secret: X-Client-Secret}
-    extra_fields: {scope: "tickets:read docs:read"}
-    response: {token: serviceAccessToken, expires_in: expires_in}
+    settings:
+      token_url: https://tokens.example.com/oauth/token
+      client_id: support-platform
+      # Everything below has a standard OAuth default
+      send_credentials: headers
+      credential_names: {id: X-Client-Id, secret: X-Client-Secret}
+      extra_fields: {scope: "tickets:read docs:read"}
+      response: {token: serviceAccessToken, expires_in: expires_in}
+    secrets:
+      client_secret: ${file:support-platform/token-secret}
+    used_by: [tickets, docs]      # servers naming it in sign_in: are added
 servers:
   - name: tickets
     title: Ticket server
@@ -444,9 +449,15 @@ We can't use FastMCP's `client_id` value here. If a token has no client ID, Fast
 
 - **Without company login:** one local admin with a password (hashed with scrypt, attempts limited). `mcpgw admin-link` keeps working later too, as the way in when the company login is down.
 - **With company login (release 2):** `MCPGW_ADMIN_GROUPS` says who is an admin. It must be set. Everyone else who logs in is a viewer only if they are in `MCPGW_VIEWER_GROUPS`, otherwise they get no access.
-- **Scripts** use an **admin key** with named permissions (`apply`, `propose`), an expiry date and one source.
 
-**The admin API never accepts a token or key made for `/mcp`.** An AI app may hold an admin's token. If that token worked on the admin API, a tricked model could give itself new rules. UI logins are stored in Postgres, last 8 hours and can be ended from the UI.
+  How it works (`src/mcpgw/console_login.py`): the console has its own OIDC client (`MCPGW_UI_OIDC_CLIENT_ID`, and a secret when the client is confidential) at the same issuer and preset as company tokens. It uses the authorization code flow with PKCE (S256). `state`, `nonce` and the PKCE verifier travel in a cookie only the two login endpoints see: encrypted and signed with a key derived from the encryption key, valid for 10 minutes, HttpOnly, SameSite=Lax (it must come back on the login's redirect, which is a navigation from another site). The redirect URI is `MCPGW_UI_URL` plus `/api/auth/oidc/callback`. The callback refuses a `state` that isn't the cookie's, an `iss` parameter naming another login (RFC 9207), and a code the login won't exchange, such as a replayed one. The ID token is checked by the same code as company tokens on `/mcp` (signature with a public key, issuer, expiry with 30 s of leeway), with the console's client ID as audience, the cookie's `nonce`, and `azp`, when present, equal to the client ID. Groups come from the ID token's groups claim, or from userinfo when the ID token has none and userinfo names the same `sub`.
+
+  The result is an ordinary UI session (below) that records the role, the login method and the person's name. The role is decided once, at login: a session doesn't follow group changes at the login, which take effect at the next login. A session also records a digest of `MCPGW_ADMIN_GROUPS` and `MCPGW_VIEWER_GROUPS`, so changing those settings, or switching company login for the console off, ends the company sessions made under the old ones. Someone in neither group sees a "no access" page, and no session is made. Logging out ends the session and, when the discovery document names an `end_session_endpoint`, sends the browser there (RP-initiated logout with `client_id` and `post_logout_redirect_uri`; we keep no ID token, so the login may ask to confirm). A company user whose name is `admin` is recorded as `admin (company login)`, so the change log can't confuse them with the local admin.
+- **Scripts** use an **admin key** (`mgwa_…`) with named permissions (`plan`, `apply`, `propose`), an expiry date (at most a year) and exactly one source. It is made in Settings, shown once, stored as a hash, and its creation and revocation are in the change log. It works only on the pipeline endpoints (`/api/apply`, `/api/propose`, `/api/export`, `/api/whoami`): never on `/mcp`, never on the rest of the admin API. App keys and company tokens never work there. A `plan` key may only make dry runs and is refused (403) for any real change: a pull request's pipeline runs code nobody reviewed, so it gets a `plan` key, and the `apply` key lives in a protected environment that only the main branch's job can read.
+
+**The admin API never accepts a token or key made for `/mcp`.** An AI app may hold an admin's token. If that token worked on the admin API, a tricked model could give itself new rules. UI logins are stored in Postgres, last 8 hours and can be ended from the UI. The console's session cookie never works on `/mcp` either.
+
+**Roles on the server.** Every admin endpoint says what it needs, not how it was proven: `current_viewer` (anyone logged in, for reads that hold no secret) or `current_editor` (may change things, for every POST, PUT, PATCH and DELETE). Both resolve a *principal*: a name for the change log, a role and a method. A test walks every route of the app and fails for a change without `current_editor`, or a read without a login; the only exceptions are the login endpoints and Try it's explanation, which changes nothing. Admin keys (`apply`, `propose`) plug in as one more way to resolve a principal, with editor rights limited to their own source.
 
 ### People in desktop AI apps (release 4)
 
@@ -509,7 +520,9 @@ That one rule covers every case:
 
 **Why serving the stored definition matters.** There is always a gap between two checks. If the gateway passed on the live list, a changed description could reach a model in that gap. Here, apps only ever receive approved text. The server's *behaviour* can still change in the gap, but the *instructions the model reads* can't.
 
-**Approving before a release (release 2).** The build pipeline runs `mcpgw propose tickets --url <test address>`. The definitions are reviewed before the rollout starts. The screen warns if a new definition would refuse the old inputs, because apps may keep the old list for a while.
+**Approving before a release (release 2).** The build pipeline runs `mcpgw propose tickets --url <test address>`. The command lists the tools at the test address itself and sends the definitions to `control`, which never connects there and so never sends a sign-in's secret to a test server. New definitions are `pending` and marked as proposed on the Approvals page, and are reviewed before the rollout starts. `--fail-if-pending` exits 4 while any wait, so a pipeline can hold the rollout. The screen warns if a new definition would refuse the old inputs, because apps may keep the old list for a while. The check is conservative and simple: it reports a narrower type, a narrower or new enum or const, a removed property, a newly required one, and `additionalProperties: false`, recursing into properties and items; it doesn't look into `anyOf`, `oneOf`, `allOf`, `not` or `$ref`.
+
+`mcpgw export` writes the approved definitions of a source as sorted YAML, the same text for the same approvals, with non-ASCII written as escapes, so a lockfile in Git shows what reviewers approved since the last export.
 
 **Who approves.** Admins, by default. An admin can let a server's owner approve that server's tools. This is off at first: a dishonest owner could otherwise approve a harmful description for everyone's apps.
 
@@ -668,8 +681,8 @@ This route gives up real protection. The UI says so when you switch it on:
 - **Not a side door.** The run goes through the same FastMCP server that serves `/mcp`, in the same process, with FastMCP's in-memory client, as the chosen app. The rule check, limits, approved definition, egress check, sign-in, result size cap, server time limit and call log are the ones the app's own call meets. A refusal comes back with explain's steps, so it reads the same. A `control` copy builds that call path without serving `/mcp`; with `all` both share it, the app's rate limit included. The token the in-process client carries is made in the process; nothing on `/mcp` accepts its Try it fields from outside.
 - **Never another person's account.** Only sign-ins that act as the gateway itself may run: `none`, `fixed`, `basic`, `service_token` and `token_file`, with or without a client certificate (`SERVICE_LEVEL` in `sign_in/types.py`). Anything else, such as release 4's `user_account` and `token_exchange` or passing on the caller's own token, is refused before anything is sent. A new type is refused until someone lists it on purpose.
 - **Asks first.** The page shows the server, the tool, the app, the arguments exactly as sent and the tool's annotations (read-only, may delete data, may reach outside). A tool not marked read-only needs its name typed. The API needs the tool's name back as `confirm` in every case, so a script can't run one by accident.
-- **Logged as the admin.** The call log row has `via = try_it` and the admin as `person`, named as `MCPGW_LOG_PEOPLE` says. The change log gets a `run-tool` entry (who, which tool, as which app, the call ID), written before the call, without arguments and without a reload notice.
-- **Abuse.** Admins only (viewers never, from the console roles on). The CSRF header and `Origin` check of every change. Its own limit per admin and copy, `MCPGW_TRY_IT_RUNS_PER_MINUTE` (10), where `0` switches running off. The server's own time limit, plus a 5-second guard.
+- **Logged as the admin.** The call log row has `via = try_it` and the admin as `person`, named as `MCPGW_LOG_PEOPLE` says: the principal's name, so the local admin's name or a company admin's login name (`preferred_username`, else email, else `sub`), hashed by default. Not the display name, which two people can share. The change log gets a `run-tool` entry (who, which tool, as which app, the call ID), written before the call, without arguments and without a reload notice.
+- **Abuse.** Admins only: the route needs `current_editor`, so viewers and admin keys get 403, and the route walk in `tests/unit/test_routes.py` covers it with no exception. The CSRF header and `Origin` check of every change. Its own limit per admin and copy, `MCPGW_TRY_IT_RUNS_PER_MINUTE` (10), where `0` switches running off. The server's own time limit, plus a 5-second guard.
 - **Cancel.** The page's Cancel aborts the request; the backend sees the disconnect, ends the in-process session, and so the call to the server, like an app hanging up. The call log says `cancelled`, also for an app that hangs up mid-call, because the server may have done the work.
 - **The result** is untrusted data. Text is shown as text, never as HTML. Images only as PNG, JPEG, GIF or WebP `data:` URLs (the CSP allows nothing else; SVG can carry script) up to 2 MB. Links are shown with a copy button, never opened or fetched. Audio and binary resources are described, not played. Long text is cut, with Show all. The page links to the run's row in Activity.
 - **Arguments** come from a form built from the tool's input schema, or a JSON editor checked against it first. The check is our own small one: Ajv compiles schemas with `new Function`, which the console's CSP blocks. The server checks the arguments again.
@@ -690,7 +703,8 @@ This route gives up real protection. The UI says so when you switch it on:
 | Role | Can | Release |
 |---|---|---|
 | Admin | Everything | 1 |
-| Viewer | See everything except secrets | 2 |
+| Viewer | See everything except secrets. The UI dims every control that changes something ("Viewers can't change this"); the server refuses the change anyway | 2 |
+| Admin key (`mgwa_…`, for a pipeline) | `plan`: dry runs of `apply`. `apply`, `propose`: change, or propose for, its own source's entries only. Only on `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami`; never on the console's other routes, such as approving tools, settings or keys | 2 |
 | Server owner (the server's *owner group*) | Edit that server's title, description and limits. Approve its tools if an admin allows it. Not its address, sign-in, review settings or direct access | 2 |
 
 **How it's built.** React, TypeScript and Vite, with Tailwind, shadcn/ui components and TanStack Query. The API client is generated from FastAPI's OpenAPI description, so the two can't drift apart. Sign-in forms are generated from each type's settings model. The finished files are copied into the Python image.
@@ -775,13 +789,13 @@ Twenty-one small tables. The OAuth proxy in release 4 adds its own encrypted sto
 | `gateway_copy` | Our own running copies: role, version, when each last loaded a snapshot. For the Overview page | 1 |
 | `server` | Name, title, state (draft, on, off, pruned), owner, owner group, limits, review settings, its sign-ins, source | 1 |
 | `server_copy` | One per server in releases 1 and 2. Address, status, failures in a row, last and next check, last heartbeat, last error, protocol and server version | 1 |
-| `sign_in` | Name, type, settings, encrypted secret, which servers may use it, state, source | 1 |
+| `sign_in` | Name, type, settings, encrypted secret, which servers may use it, state, source, secret references from files (2) | 1 |
 | `sign_in_token` | Encrypted token per sign-in (and per person in release 4), expiry, generation number, failures in a row, next attempt, last error | 1 |
-| `tool_definition` | Original name, name shown to apps, fingerprint, full definition, state, who decided and when | 1 |
+| `tool_definition` | Original name, name shown to apps, fingerprint, full definition, state, who decided and when, who proposed it (2) | 1 |
 | `copy_tool` | Which server copy offers which definition right now | 1 |
-| `app` | Name, owner, limits, state, source | 1 |
+| `app` | Name, owner, limits, state (on, off, pruned), source | 1 |
 | `app_client` | Which (token source, client ID) pairs belong to an app. Each pair only once. A row without an app is a client that was refused (*unknown app*) | 2 |
-| `api_key` | App keys. Later also admin keys (2) and registration keys (3): kind, hash, permissions, expiry, last used | 1 |
+| `api_key` | App keys. Later also admin keys (2) and registration keys (3): kind, hash, permissions, expiry, last used; for admin keys the source and the other servers its rules may name | 1 |
 | `rule` | App, server, tools, groups, direct, source | 1 |
 | `allowed_host` | Host, public or internal, whether plain HTTP is accepted, which sources may use it | 1 |
 | `admin_user` | The local admin's password hash, and the hash of the current one-time link | 1 |
@@ -830,18 +844,22 @@ There are two kinds, kept apart on purpose.
 | `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names, sent over OTLP/HTTP (port 4318) (release 2) |
 | `MCPGW_PROXY` | empty | Company proxy for public hosts, token services included. Internal hosts never use it. The gateway can't pin a public host's address behind it, because the proxy resolves the name. The host rules still apply, and a name our DNS resolves to an internal or metadata address is refused, but the proxy must block metadata and internal ranges itself (release 2) |
 | `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The folder for `${file:…}` references, token files and client certificate files (release 2) |
+| `MCPGW_SECRET_REFRESH` | `1m` | How often `control` reads secret references again (release 2) |
 | `MCPGW_OIDC_ISSUER` | empty | Company login. Set, `/mcp` also accepts its tokens (section 10) |
 | `MCPGW_OIDC_AUDIENCE` | `MCPGW_AUDIENCE` | What company tokens must be issued for |
 | `MCPGW_OIDC_PRESET` | required with the issuer | `keycloak`, `entra`, `okta`, `auth0` or `generic`: client ID claims and the person test |
 | `MCPGW_OIDC_PERSON_CLAIM` | empty | `generic` only: the claim that marks a person, `claim` or `claim=value` |
 | `MCPGW_OIDC_CLIENT_ID_CLAIMS`, `MCPGW_OIDC_GROUPS_CLAIM` | from the preset, `groups` | Other claim names |
-| `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Company login for the UI (release 2) |
+| `MCPGW_UI_OIDC_CLIENT_ID` | empty | Company login for the console: its own OIDC client at `MCPGW_OIDC_ISSUER` (release 2) |
+| `MCPGW_UI_OIDC_CLIENT_SECRET` | empty | That client's secret when it is confidential. Or `MCPGW_UI_OIDC_CLIENT_SECRET_FILE` |
+| `MCPGW_UI_OIDC_NAME`, `MCPGW_UI_OIDC_SCOPES` | `company login`, `openid profile email` | The name on the "Sign in with" button; the scopes asked for |
+| `MCPGW_ADMIN_GROUPS`, `MCPGW_VIEWER_GROUPS` | empty | Who is an admin or a viewer of the console. `MCPGW_ADMIN_GROUPS` is required with `MCPGW_UI_OIDC_CLIENT_ID` (release 2) |
 
 **What it manages: servers, sign-ins, apps and rules.** These live in the database and come from the UI or a file.
 
 **Secrets in files are always references**, `${env:…}` or `${file:…}`. `control` reads them from its own environment and folder, and stores them encrypted. It looks again every minute, so a secret replaced by your platform is picked up.
 
-References **must start with the file's source name**: `MCPGW_SECRET_SUPPORT_PLATFORM__…` or `support-platform/…`. The source is fixed in the admin key, so a file can't pretend to be another team and send that team's secret to its own server. File paths, including certificates and token files, must stay inside the folder, also after following links.
+References **must start with the file's source name**: `MCPGW_SECRET_SUPPORT_PLATFORM__…` or `support-platform/…`. A reference is the whole value, and only under `secrets:`. File paths in a file's settings (`token_file`, client certificates) must start with the source's folder too. If a reference can't be read later, the stored secret stays and the problem is logged once. The source is fixed in the admin key, so a file can't pretend to be another team and send that team's secret to its own server. File paths, including certificates and token files, must stay inside the folder, also after following links.
 
 ## 19. Running it
 
@@ -902,6 +920,8 @@ Plain Kustomize first, because `kubectl` and `oc` include it.
 | A redirect carries a key to another site | Redirects are never followed. FastMCP switches them on by default, so a test guards this |
 | Someone skips the gateway | Network rules, plus servers that accept only the gateway's tokens |
 | Another website uses the admin's browser or a local gateway | Strict `Host` and `Origin` checks on `/mcp` and the UI, same-site cookies, a required header on every change |
+| Someone slips their own company login into an admin's browser, or replays a login | The login's `state` and `nonce` are bound to a short-lived cookie in the browser that started it; PKCE; the login refuses a used code; a redirect naming another issuer is refused |
+| A viewer changes something | Every changing endpoint needs the editor role on the server; a test fails for a route without it |
 | The database is stolen | Secrets and tokens are encrypted, and the key isn't in the database. Keys and sessions are stored as hashes |
 | A secret appears in an error or a log | Every credential we sent is replaced with `***` in results, errors, UI messages and logs. Secrets have their own type that prints as `***`. The HTTP library's request log is off. A test searches all output for known secrets |
 | A server uses the app's model, or sends the user a link | Both are refused. Form questions always start with the server's name |
@@ -1044,6 +1064,7 @@ We build our own because we want a **small** one: one image, one database, tool 
 - **Tools only** in the first releases. Prompts, resources and interactive MCP Apps come later.
 - **Limits count per gateway copy.** With 3 copies, an app can make up to 3 times its limit. An exact shared limit would put the database in every call.
 - **FastMCP moves fast.** We pin the exact version and upgrade on purpose, with the tests from section 22.
+- **A console session keeps its role for up to 8 hours.** Someone removed from an admin group at the company login stays an admin until their session ends or they log out. Changing `MCPGW_ADMIN_GROUPS` or `MCPGW_VIEWER_GROUPS` ends every company session at once.
 - **The gateway is in front of every tool.** If all copies stop, all calls stop. That is the price of one place to check.
 
 ---

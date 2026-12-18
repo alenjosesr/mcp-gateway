@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { get, post } from "../api/client";
-import type { Approval, AuthState } from "../api/types";
+import { get, loggedOut, post } from "../api/client";
+import type { Approval, AuthState, LogoutOut } from "../api/types";
 import { useTheme, type ThemeChoice } from "../lib/theme";
 import { Drawer } from "./ui/overlay";
 import { cx } from "./ui/primitives";
@@ -43,7 +43,7 @@ const NAV = [
 const THEME_NEXT: Record<ThemeChoice, ThemeChoice> = { system: "dark", dark: "light", light: "system" };
 const THEME_LABEL: Record<ThemeChoice, string> = { system: "Theme: system", dark: "Theme: dark", light: "Theme: light" };
 
-export function Layout({ user, children }: { user: string; children: ReactNode }) {
+export function Layout({ auth, children }: { auth: AuthState; children: ReactNode }) {
   const [theme, setTheme] = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
@@ -75,12 +75,15 @@ export function Layout({ user, children }: { user: string; children: ReactNode }
   }, [location.pathname]);
 
   const logout = async () => {
+    let out: LogoutOut | null = null;
     try {
-      await post("/api/auth/logout");
+      out = await post<LogoutOut>("/api/auth/logout");
     } finally {
       queryClient.clear();
-      queryClient.setQueryData<AuthState>(["auth"], { setup_needed: false, user: null });
-      navigate("/");
+      queryClient.setQueryData<AuthState>(["auth"], loggedOut(auth));
+      // A company login: end the session at the login too, which sends the browser back to /login.
+      if (out?.logout_url) window.location.assign(out.logout_url);
+      else navigate("/");
     }
   };
 
@@ -114,7 +117,7 @@ export function Layout({ user, children }: { user: string; children: ReactNode }
         </header>
         <aside className="glass sticky top-3 m-3 hidden h-[calc(100vh-1.5rem)] w-[228px] flex-none flex-col p-3 lg:flex" aria-label="Main">
           <Brand />
-          <Sidebar pending={pending} user={user} theme={theme} setTheme={setTheme} logout={logout} />
+          <Sidebar pending={pending} auth={auth} theme={theme} setTheme={setTheme} logout={logout} />
         </aside>
         <Drawer open={menuOpen} onClose={() => setMenuOpen(false)} label="Menu">
           <div className="flex items-start justify-between gap-2">
@@ -130,7 +133,7 @@ export function Layout({ user, children }: { user: string; children: ReactNode }
               </svg>
             </button>
           </div>
-          <Sidebar pending={pending} user={user} theme={theme} setTheme={setTheme} logout={logout} onNavigate={() => setMenuOpen(false)} />
+          <Sidebar pending={pending} auth={auth} theme={theme} setTheme={setTheme} logout={logout} onNavigate={() => setMenuOpen(false)} />
         </Drawer>
         <main id="main" ref={main} className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8 xl:px-12">
           <div key={location.pathname} className="page-enter mx-auto max-w-[1240px]">
@@ -158,14 +161,14 @@ function Brand({ compact }: { compact?: boolean }) {
 /** The page list, theme switch and user: in the sidebar on wide screens, in the drawer on narrow ones. */
 function Sidebar({
   pending,
-  user,
+  auth,
   theme,
   setTheme,
   logout,
   onNavigate,
 }: {
   pending: number;
-  user: string;
+  auth: AuthState;
   theme: ThemeChoice;
   setTheme: (t: ThemeChoice) => void;
   logout: () => void;
@@ -218,15 +221,27 @@ function Sidebar({
           {THEME_LABEL[theme]}
         </button>
         <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px]">
-          <span className="min-w-0 truncate text-muted" title={`Signed in as ${user}`}>
-            <span className="font-mono text-ink">{user}</span>
-          </span>
+          <Who auth={auth} />
           <button type="button" onClick={logout} className="whitespace-nowrap rounded px-1 text-muted underline-offset-2 hover:text-ink hover:underline">
             Log out
           </button>
         </div>
       </div>
     </>
+  );
+}
+
+/** The signed-in person's name and role. The local admin is labelled as such. */
+function Who({ auth }: { auth: AuthState }) {
+  const local = auth.method !== "oidc";
+  const name = local ? auth.user : (auth.display_name ?? auth.user);
+  const role = auth.role === "viewer" ? "Viewer" : "Admin";
+  const how = local ? "local admin" : `${role.toLowerCase()}, company login`;
+  return (
+    <span className="grid min-w-0 leading-tight" title={`Signed in as ${auth.user} (${how})`}>
+      <span className={cx("truncate text-ink", local && "font-mono")}>{name}</span>
+      <span className="truncate text-[11.5px] text-faint">{local ? "Local admin" : role}</span>
+    </span>
   );
 }
 

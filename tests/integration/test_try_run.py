@@ -180,6 +180,29 @@ async def test_nobody_without_an_admin_session_can_run_tools(stack):
     assert r.status_code == 401
 
 
+async def test_an_admin_key_never_runs_tools(stack):
+    """Admin keys are for pipelines (apply, propose, export), never the console's routes."""
+    created = stack.api(
+        "POST",
+        "/api/admin-keys",
+        json={"name": "ci-try-it", "source": "pipeline", "permissions": ["apply", "propose"]},
+    )
+    assert created.status_code == 201, created.text
+    key = created.json()["key"]
+    assert key.startswith("mgwa_")
+    before = len(stack.api("GET", "/api/activity/changes").json())
+    body = {"app": "helper", "tool": "tickets_get_ticket", "arguments": {"number": 1}}
+    r = httpx2.post(
+        f"{stack.url(0)}/api/try/run",
+        json={**body, "confirm": body["tool"]},
+        headers={"x-mcpgw-csrf": "1", "Authorization": f"Bearer {key}"},
+    )
+    assert r.status_code == 403, r.text
+    assert "only for mcpgw apply, propose and export" in r.json()["detail"]
+    after = stack.api("GET", "/api/activity/changes").json()
+    assert len(after) == before  # nothing ran, so nothing is on record
+
+
 async def test_csrf_origin_and_confirmation_are_checked_before_anything_runs(stack):
     body = {"app": "helper", "tool": "tickets_get_ticket", "arguments": {"number": 3}}
     cookies = stack.admin.cookies

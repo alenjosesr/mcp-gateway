@@ -113,7 +113,7 @@ function Calls({ live }: { live: boolean }) {
           anyFilter ? (
             <Empty title="No calls match" text="Nothing matches these filters in the stored calls." action={{ label: "Clear the filters", onClick: () => setParams(new URLSearchParams(), { replace: true }) }} />
           ) : (
-            <Empty title="No calls yet" text="Calls appear here a few seconds after an app makes them. Create an app and connect it." action={{ label: "Create an app", to: "/apps/new" }} />
+            <Empty title="No calls yet" text="Calls appear here a few seconds after an app makes them. Create an app and connect it." action={{ label: "Create an app", to: "/apps/new" , edits: true }} />
           )
         ) : (
           <div aria-label="Calls" className="text-[13.5px]">
@@ -237,7 +237,7 @@ function Changes({ live }: { live: boolean }) {
         {changes.isPending ? (
           <LoadingRows />
         ) : changes.data?.length === 0 ? (
-          <Empty title="No changes yet" text="Every change to servers, apps, sign-ins and approvals is recorded here, with who made it." action={{ label: "Add a server", to: "/servers/new" }} />
+          <Empty title="No changes yet" text="Every change to servers, apps, sign-ins and approvals is recorded here, with who made it." action={{ label: "Add a server", to: "/servers/new" , edits: true }} />
         ) : (
           <ul className="stagger divide-y divide-rule">
             {changes.data?.map((c, i) => (

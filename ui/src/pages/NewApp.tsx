@@ -82,7 +82,7 @@ export function NewAppPage() {
           <ButtonLink to="/apps" variant="quiet">
             Cancel
           </ButtonLink>
-          <Button type="submit" busy={create.isPending} disabled={!name || !!nameError || empty.length > 0}>
+          <Button type="submit" edits busy={create.isPending} disabled={!name || !!nameError || empty.length > 0}>
             Create app and show its key
           </Button>
         </div>

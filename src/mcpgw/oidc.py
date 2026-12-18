@@ -26,7 +26,8 @@ keys) makes us read them again, but at most once per ``RETRY_S``, so tokens
 with made-up key IDs can't turn the gateway into a load generator for the
 login. If the login is away, the keys we have keep working.
 
-PR D (company login for the UI) reuses ``Discovery`` and the settings.
+Company login for the console (``mcpgw.console_login``) reuses ``Discovery`` and
+``OidcVerifier.claims`` with its own audience, the console's client ID.
 """
 
 from __future__ import annotations
@@ -218,7 +219,7 @@ class Caller:
     expires_at: int
 
 
-def _groups(value: Any) -> frozenset[str]:
+def read_groups(value: Any) -> frozenset[str]:
     """Group IDs from the groups claim: a list of strings, or one string."""
     if isinstance(value, str):
         value = [value]
@@ -251,7 +252,7 @@ def read_caller(
         issuer=claims["iss"],
         client_id=client_id,
         person=person,
-        groups=_groups(claims.get(groups_claim)) if person else frozenset(),
+        groups=read_groups(claims.get(groups_claim)) if person else frozenset(),
         expires_at=int(claims["exp"]),
     )
 
@@ -266,6 +267,16 @@ def check_issuer(issuer: str) -> str:
     if parts.query or parts.fragment:
         raise ValueError("expected an issuer address without ? or #")
     return issuer
+
+
+def json_object(response: httpx2.Response, url: str) -> dict[str, Any]:
+    """A JSON object of at most 1 MB from the company login."""
+    if len(response.content) > 1024 * 1024:
+        raise ValueError(f"{url} answered with more than 1 MB")
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError(f"{url} didn't answer with a JSON object")
+    return data
 
 
 class Discovery:
@@ -302,16 +313,16 @@ class Discovery:
     def _fresh(self) -> bool:
         return self._fetched_at is not None and self._clock() - self._fetched_at < REFRESH_S
 
-    async def key_set(self, kid: str | None) -> KeySet | None:
-        """The keys to check a token signed with ``kid``; fetched again if needed."""
-        if self._fresh() and self._knows(kid):
-            return self.keys
+    async def _refresh(self, have: Callable[[], bool]) -> None:
+        """Fetch again unless what ``have`` checks is there and fresh; rate limited."""
+        if self._fresh() and have():
+            return
         async with self._lock:
-            if self._fresh() and self._knows(kid):
-                return self.keys  # another request fetched them while we waited
+            if self._fresh() and have():
+                return  # another request fetched them while we waited
             now = self._clock()
             if self._tried_at is not None and now - self._tried_at < RETRY_S:
-                return self.keys  # rate limited: the keys we have, or none
+                return  # rate limited: what we have, or nothing
             self._tried_at = now
             try:
                 await self._fetch()
@@ -319,17 +330,34 @@ class Discovery:
             except (httpx2.HTTPError, ValueError, KeyError, TypeError, JoseError) as error:
                 # The keys we have keep working while the login is away.
                 log.warning("Can't read the company login's keys: %s", error)
-            return self.keys
+
+    async def key_set(self, kid: str | None) -> KeySet | None:
+        """The keys to check a token signed with ``kid``; fetched again if needed."""
+        await self._refresh(lambda: self._knows(kid))
+        return self.keys
+
+    async def document(self) -> dict[str, Any]:
+        """The discovery document; empty while the login has never answered."""
+        await self._refresh(lambda: bool(self.metadata))
+        return self.metadata
+
+    def endpoint(self, url: Any) -> str:
+        """An address from the discovery document: https, or http for a local http issuer."""
+        local_http = urlsplit(self.issuer).scheme == "http"
+        if not isinstance(url, str) or not (
+            url.startswith("https://") or (local_http and url.startswith("http://"))
+        ):
+            raise ValueError(f"the company login's addresses must use https://, found {url!r}")
+        return url
+
+    def client(self) -> httpx2.AsyncClient:
+        """An HTTP client for the login: no redirects, no proxy settings from the environment."""
+        return self._client()
 
     async def _get_json(self, client: httpx2.AsyncClient, url: str) -> dict[str, Any]:
         response = await client.get(url, headers={"Accept": "application/json"})
         response.raise_for_status()
-        if len(response.content) > 1024 * 1024:
-            raise ValueError(f"{url} answered with more than 1 MB")
-        data = response.json()
-        if not isinstance(data, dict):
-            raise ValueError(f"{url} didn't answer with a JSON object")
-        return data
+        return json_object(response, url)
 
     async def _fetch(self) -> None:
         self.fetches += 1
@@ -343,13 +371,7 @@ class Discovery:
                     f"the discovery document names the issuer {metadata.get('issuer')!r}, "
                     f"not {self.issuer!r}"
                 )
-            jwks_uri = metadata["jwks_uri"]
-            local_http = urlsplit(self.issuer).scheme == "http"
-            if not isinstance(jwks_uri, str) or not (
-                jwks_uri.startswith("https://") or (local_http and jwks_uri.startswith("http://"))
-            ):
-                raise ValueError(f"the key set address must use https://, found {jwks_uri!r}")
-            jwks = await self._get_json(client, jwks_uri)
+            jwks = await self._get_json(client, self.endpoint(metadata["jwks_uri"]))
         # joserfc refuses a key published with "use": "enc" for a signature.
         self.keys = KeySet.import_key_set({"keys": jwks.get("keys", [])})
         self.metadata = metadata
@@ -377,6 +399,18 @@ class OidcVerifier:
 
     async def verify(self, token: str) -> Caller | None:
         """``None`` for any token that isn't valid here; the reason goes to the debug log."""
+        claims = await self.claims(token)
+        if claims is None:
+            return None
+        return read_caller(
+            claims,
+            self.preset,
+            client_id_claims=self.client_id_claims,
+            groups_claim=self.groups_claim,
+        )
+
+    async def claims(self, token: str) -> dict[str, Any] | None:
+        """The claims of a token signed by the login, for our audience and not expired."""
         try:
             header = jws.extract_compact(token.encode()).headers()
         except (JoseError, ValueError, TypeError, UnicodeError):
@@ -404,12 +438,7 @@ class OidcVerifier:
         except (JoseError, ValueError, TypeError, KeyError) as error:
             log.debug("Refused a company token: %s", type(error).__name__)
             return None
-        return read_caller(
-            claims,
-            self.preset,
-            client_id_claims=self.client_id_claims,
-            groups_claim=self.groups_claim,
-        )
+        return claims
 
 
 def verifier_from_settings(settings) -> OidcVerifier | None:

@@ -41,7 +41,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from mcpgw.api.deps import Admin, Session
+from mcpgw.api.deps import Editor, Session
 from mcpgw.db.models import App, ChangeLog
 from mcpgw.gateway.calllog import observed
 from mcpgw.gateway.limits import LimitReached, Limits
@@ -58,13 +58,16 @@ GRACE_S = 5.0
 _ANSWERED = {"ok", "tool_error"}
 
 
-async def runner(admin: Admin) -> str:
-    """Who may run tools from Try it: admins only, never viewers.
+async def runner(principal: Editor) -> str:
+    """Who may run tools from Try it: admins only, never viewers or admin keys.
 
-    The one place this is decided. With console roles (company login), this
-    becomes ``current_editor``: ``async def runner(p: Editor) -> str: return p.name``.
+    The one place this is decided. ``current_editor`` refuses viewers and admin
+    keys (``mgwa_…``, pipelines only) with 403. The name returned is what the
+    change log records and, as ``MCPGW_LOG_PEOPLE`` says, the call log's
+    person: the local admin's name, or a company admin's login name
+    (``preferred_username``, else email, else ``sub``).
     """
-    return admin
+    return principal.name
 
 
 Runner = Annotated[str, Depends(runner)]

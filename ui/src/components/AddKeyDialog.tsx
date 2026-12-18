@@ -69,7 +69,7 @@ function AddKeyForm({ onClose, onCreate, busy, error }: { onClose: () => void; o
         <Button variant="quiet" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        <Button type="submit" busy={busy}>
+        <Button type="submit" busy={busy} edits>
           Create key
         </Button>
       </div>

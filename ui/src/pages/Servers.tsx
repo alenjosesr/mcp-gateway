@@ -9,6 +9,7 @@ import { Table, Td, Th } from "../components/Table";
 import { ago } from "../lib/format";
 import { LIVE } from "../lib/live";
 import { TYPE_LABELS } from "../lib/schemaForm";
+import { PrunedBadge, SourceBadge } from "../components/SourceBadge";
 
 export function ServersPage() {
   const servers = useQuery({ queryKey: ["servers"], queryFn: () => get<ServerSummary[]>("/api/servers"), refetchInterval: LIVE });
@@ -17,7 +18,7 @@ export function ServersPage() {
       <PageHeader
         title="Servers"
         question="What do we have, does it work, who owns it?"
-        actions={<ButtonLink to="/servers/new">Add a server</ButtonLink>}
+        actions={<ButtonLink to="/servers/new" edits>Add a server</ButtonLink>}
       />
       <ErrorBox error={servers.error} what="Loading the servers" onRetry={() => servers.refetch()} className="mb-4" />
       <Panel className="overflow-hidden">
@@ -27,7 +28,7 @@ export function ServersPage() {
           <Empty
             title="No servers yet"
             text="Add the address of an MCP server and how the gateway signs in to it. You can test it before anyone uses it."
-            action={{ label: "Add a server", to: "/servers/new" }}
+            action={{ label: "Add a server", to: "/servers/new" , edits: true }}
           />
         ) : (
           <Table label="Servers">
@@ -49,11 +50,13 @@ export function ServersPage() {
                     <Link to={`/servers/${s.name}`} className="font-mono font-medium text-ink hover:text-accent-ink hover:underline">
                       {s.name}
                     </Link>
+                    <SourceBadge source={s.source} />
                     {s.title && s.title !== s.name && <div className="text-[12.5px] text-muted">{s.title}</div>}
                   </Td>
                   <Td>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <ServerStatus status={s.status} state={s.state} />
+                      {s.state === "pruned" && <PrunedBadge source={s.source} />}
                       {s.on_change === "accept" && (
                         <Badge tone="warn" title="New and changed tools are approved automatically">
                           auto-approve

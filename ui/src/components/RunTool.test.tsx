@@ -2,6 +2,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RunResult, ServedTool } from "../api/types";
+import { RoleProvider } from "../lib/role";
 import { fakeBackend, renderPage } from "../test/render";
 import { RunTool } from "./RunTool";
 
@@ -149,5 +150,17 @@ it("says why it can't run a tool behind a per-person sign-in, and offers no butt
   fakeBackend({});
   show({ ...getTicket, cannot_run: "tickets signs in as the person who calls. Try it never uses another person's account." }, "tickets_get_ticket");
   expect(screen.getByText(/never uses another person's account/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Run as/ })).toBeNull();
+});
+
+it("offers viewers no way to run a tool, only the reason", () => {
+  fakeBackend({});
+  renderPage(
+    <RoleProvider role="viewer">
+      <RunTool app="helper" tool="tickets_get_ticket" served={getTicket} />
+    </RoleProvider>,
+    { path: "/try", url: "/try" },
+  );
+  expect(screen.getByText("Only admins can run tools")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Run as/ })).toBeNull();
 });

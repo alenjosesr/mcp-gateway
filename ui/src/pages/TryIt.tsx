@@ -33,7 +33,7 @@ export function TryItPage() {
       <>
         <PageHeader title="Try it" question="Why can or can't this app call this tool?" />
         <Panel>
-          <Empty title="No apps yet" text="Try it explains what the gateway decides for an app. Create an app first." action={{ label: "Create an app", to: "/apps/new" }} />
+          <Empty title="No apps yet" text="Try it explains what the gateway decides for an app. Create an app first." action={{ label: "Create an app", to: "/apps/new" , edits: true }} />
         </Panel>
       </>
     );

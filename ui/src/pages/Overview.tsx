@@ -239,7 +239,7 @@ function Checklist({ o }: { o: Overview }) {
             </div>
             <p className="mt-2 text-[13px] text-muted">{s.text}</p>
             {i === next && (
-              <ButtonLink to={s.to} size="sm" className="mt-3">
+              <ButtonLink to={s.to} size="sm" className="mt-3" edits>
                 {s.cta}
               </ButtonLink>
             )}

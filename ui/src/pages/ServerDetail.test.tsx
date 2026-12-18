@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ServerDetail, Stats } from "../api/types";
 import { fakeBackend, renderPage } from "../test/render";
+import { RoleProvider, VIEWER_HINT, type Role } from "../lib/role";
 import { ServerDetailPage } from "./ServerDetail";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -51,13 +52,18 @@ function stats(window: Stats["window"]): Stats {
   return { window, calls: 1234, errors: 3, error_rate: 3 / 1234, p95_ms: 87, series: [], by_server: [], by_app: [] };
 }
 
-function open() {
+function open(role: Role = "admin") {
   const backend = fakeBackend({
     "GET /api/servers/tickets": SERVER,
     "GET /api/activity/changes": [],
     "GET /api/activity/stats": stats("1h"),
   });
-  renderPage(<ServerDetailPage />, { path: "/servers/:name", url: "/servers/tickets" });
+  renderPage(
+    <RoleProvider role={role}>
+      <ServerDetailPage />
+    </RoleProvider>,
+    { path: "/servers/:name", url: "/servers/tickets" },
+  );
   const statsCalls = () => backend.calls.filter((c) => c.path.startsWith("/api/activity/stats")).map((c) => new URL(c.path, "http://x").searchParams);
   return { statsCalls };
 }
@@ -80,4 +86,29 @@ it("labels a rejected definition 'rejected'", async () => {
   open();
   const tools = await screen.findByRole("table", { name: "Tools of tickets" });
   expect(within(tools).getByText("rejected")).toBeTruthy();
+});
+
+it("locks every change for a viewer, and keeps reading open", async () => {
+  const { statsCalls } = open("viewer");
+  await screen.findByRole("table", { name: "Tools of tickets" });
+  for (const name of ["Test", "Edit", "Delete"]) {
+    const button = screen.getByRole("button", { name });
+    expect(button.getAttribute("aria-disabled"), name).toBe("true");
+    expect(button.getAttribute("title"), name).toBe(VIEWER_HINT);
+  }
+  expect(screen.getByRole("switch", { name: "tickets switched on" }).getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  expect(screen.queryByRole("dialog")).toBeNull(); // no "delete tickets?" question
+  // Reading isn't a change: the time window still switches.
+  const traffic = screen.getByRole("region", { name: "Traffic" });
+  fireEvent.click(within(traffic).getByRole("button", { name: "24 hours" }));
+  await waitFor(() => expect(statsCalls().at(-1)?.get("window")).toBe("24h"));
+});
+
+it("leaves every control usable for an admin", async () => {
+  open("admin");
+  await screen.findByRole("table", { name: "Tools of tickets" });
+  for (const name of ["Test", "Edit", "Delete"]) {
+    expect(screen.getByRole("button", { name }).getAttribute("aria-disabled"), name).toBeNull();
+  }
 });

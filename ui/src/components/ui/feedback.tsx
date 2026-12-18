@@ -45,7 +45,8 @@ export function Empty({
 }: {
   title: string;
   text: ReactNode;
-  action?: { label: string; to?: string; onClick?: () => void };
+  /** `edits`: the action changes something, so viewers don't get it (lib/role.tsx). */
+  action?: { label: string; to?: string; onClick?: () => void; edits?: boolean };
 }) {
   return (
     <div className="px-6 py-10 text-center">
@@ -55,9 +56,13 @@ export function Empty({
       {action && (
         <div className="mt-5">
           {action.to ? (
-            <ButtonLink to={action.to}>{action.label}</ButtonLink>
+            <ButtonLink to={action.to} edits={action.edits}>
+              {action.label}
+            </ButtonLink>
           ) : (
-            <Button onClick={action.onClick}>{action.label}</Button>
+            <Button onClick={action.onClick} edits={action.edits}>
+              {action.label}
+            </Button>
           )}
         </div>
       )}

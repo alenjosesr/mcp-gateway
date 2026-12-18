@@ -1,11 +1,12 @@
 import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Route, Routes, useLocation } from "react-router-dom";
-import { api, onUnauthorized } from "./api/client";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { api, loggedOut, onUnauthorized } from "./api/client";
 import type { AuthState } from "./api/types";
 import { Layout } from "./components/Layout";
 import { ErrorBox } from "./components/ui/feedback";
 import { Spinner } from "./components/ui/primitives";
+import { RoleProvider } from "./lib/role";
 import { LoginPage, SetupPage } from "./pages/Auth";
 import { OverviewPage } from "./pages/Overview";
 import { ServersPage } from "./pages/Servers";
@@ -35,7 +36,7 @@ export function App() {
   useEffect(
     () =>
       onUnauthorized(() => {
-        queryClient.setQueryData<AuthState>(["auth"], (old) => ({ setup_needed: old?.setup_needed ?? false, user: null }));
+        queryClient.setQueryData<AuthState>(["auth"], (old) => loggedOut(old));
       }),
     [queryClient],
   );
@@ -56,28 +57,34 @@ export function App() {
     );
   }
   const state = auth.data;
-  if (state.setup_needed || (location.pathname === "/setup" && !state.user)) return <SetupPage setupNeeded={state.setup_needed} />;
-  if (!state.user) return <LoginPage />;
+  // With company login, people sign in there; the local admin's first-time setup
+  // is still reachable through its one-time link (/setup).
+  const setupFirst = state.setup_needed && !state.company_login;
+  if (setupFirst || (location.pathname === "/setup" && !state.user)) return <SetupPage setupNeeded={state.setup_needed} />;
+  if (!state.user) return <LoginPage companyLogin={state.company_login ?? null} setupNeeded={state.setup_needed} />;
 
   return (
-    <Layout user={state.user}>
-      <Routes>
-        <Route path="/" element={<OverviewPage />} />
-        <Route path="/setup" element={<OverviewPage />} />
-        <Route path="/servers" element={<ServersPage />} />
-        <Route path="/servers/new" element={<AddServerPage />} />
-        <Route path="/servers/:name" element={<ServerDetailPage />} />
-        <Route path="/approvals" element={<ApprovalsPage />} />
-        <Route path="/tools" element={<ToolsPage />} />
-        <Route path="/apps" element={<AppsPage />} />
-        <Route path="/apps/new" element={<NewAppPage />} />
-        <Route path="/apps/:name" element={<AppDetailPage />} />
-        <Route path="/sign-ins" element={<SignInsPage />} />
-        <Route path="/activity" element={<ActivityPage />} />
-        <Route path="/try" element={<TryItPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<NotFoundPage />} />
-      </Routes>
-    </Layout>
+    <RoleProvider role={state.role ?? "viewer"}>
+      <Layout auth={state}>
+        <Routes>
+          <Route path="/" element={<OverviewPage />} />
+          <Route path="/setup" element={<OverviewPage />} />
+          <Route path="/login" element={<Navigate to="/" replace />} />
+          <Route path="/servers" element={<ServersPage />} />
+          <Route path="/servers/new" element={<AddServerPage />} />
+          <Route path="/servers/:name" element={<ServerDetailPage />} />
+          <Route path="/approvals" element={<ApprovalsPage />} />
+          <Route path="/tools" element={<ToolsPage />} />
+          <Route path="/apps" element={<AppsPage />} />
+          <Route path="/apps/new" element={<NewAppPage />} />
+          <Route path="/apps/:name" element={<AppDetailPage />} />
+          <Route path="/sign-ins" element={<SignInsPage />} />
+          <Route path="/activity" element={<ActivityPage />} />
+          <Route path="/try" element={<TryItPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </Layout>
+    </RoleProvider>
   );
 }

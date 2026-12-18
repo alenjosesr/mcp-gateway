@@ -170,6 +170,83 @@ next time they list; the gateway doesn't advertise a notice it can't send.
 Other commands: `make logs`, `make admin-link` (a new link, for example after
 losing the password), `make down`.
 
+## Configuration in Git
+
+Servers, sign-ins, apps and rules can live in a team's repository instead of
+the UI. A pipeline sends them to the gateway with `mcpgw apply`, and the UI
+shows each entry with a **Git: source** badge, read-only. Tool approval stays
+in the UI.
+
+```yaml
+source: support-platform          # every file names its source
+servers:
+  - name: tickets
+    url: https://tickets.internal.example.com/mcp
+    sign_in: company-token
+apps:
+  - name: support-assistant
+    rules:
+      - server: tickets
+        tools: [get_ticket, search_tickets]
+```
+
+[`examples/gitops/`](examples/gitops/) has a complete folder (sign-ins,
+servers, apps) and a [GitHub Actions workflow](examples/gitops/github-actions.yaml)
+that shows the plan on a pull request and applies it on `main`, with two keys:
+
+- **A plan key** (permission `plan`) for pull requests. A pull request from a
+  branch of the repository runs code nobody has reviewed yet, and it gets the
+  repository's secrets, so its key can only show the plan: the gateway
+  refuses anything but `--dry-run` with it (403).
+- **An apply key** (permission `apply`) only for the job that runs on pushes
+  to `main`. Store it as a secret of a GitHub *environment* (`production`)
+  restricted to the `main` branch, optionally with required reviewers, never
+  as a repository secret, so no workflow on another branch can read it.
+
+The workflow pins its actions to full commits and never uses
+`pull_request_target`.
+
+
+```sh
+export MCPGW_URL=https://mcp.example.com MCPGW_ADMIN_KEY=mgwa_...
+mcpgw apply -f gateway/ --dry-run     # the plan: what would be created, changed, switched off
+mcpgw apply -f gateway/ --prune       # apply; entries missing from the files are switched off
+mcpgw propose tickets --url https://tickets.staging.example.com/mcp   # review tools before a rollout
+mcpgw export -o approved.lock.yaml    # the approved tool definitions, the same text every time
+```
+
+`mcpgw` comes with the gateway's Python package; in a pipeline,
+`uvx --from git+https://github.com/alenjosesr/mcp-gateway mcpgw ...` runs it
+without installing anything (pin a tag or commit). Exit codes: 0 done, 1 the files or the key are wrong
+(each problem names the file and line, and nothing is changed), 2 wrong
+command line, 3 the gateway can't be reached, 4 `propose --fail-if-pending`
+while definitions wait for review.
+
+- **Admin keys** (`mgwa_…`) are made by an admin under Settings › Admin keys
+  (viewers can see them, not make or revoke them), shown once, stored as a
+  hash, and expire. Each belongs to one source and may `plan` (dry runs only),
+  `apply` (which includes the plan), `propose`, or a mix. A key with `apply`
+  or `propose` is an editor for its own source only: it changes only that
+  source's entries, and its rules may name only its own servers (plus servers
+  an admin adds to the key). It works only on `/api/apply`, `/api/propose`,
+  `/api/export` and `/api/whoami`; everywhere else in the admin API (approving
+  tools, settings, keys) it is refused with 403, and on `/mcp` with 401. App
+  keys, company tokens and console logins never work on these four endpoints.
+- **Secrets are references**, never values: `${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}`
+  from control's environment, or `${file:support-platform/docs-key}` from
+  `MCPGW_SECRETS_DIR`. They must start with the file's source. Control stores
+  them encrypted and reads them again every minute (`MCPGW_SECRET_REFRESH`).
+- **Allowed hosts stay the admin's.** Files may add a public HTTPS host whose
+  addresses are public. An internal host, an IP address or plain HTTP needs an
+  admin to allow that host for the source first (Settings › Allowed hosts,
+  *Sources*). An address another source registered can't be registered again.
+- **An admin can switch any entry off**, and `apply` never switches it back
+  on. `--prune` switches entries that left the files to *pruned* (never
+  deletes them), and `apply` switches them on again when they return. Pruned
+  entries can be deleted in the UI.
+- Apply is idempotent: a second run changes nothing, and an unchanged sign-in
+  keeps its token.
+
 ## Settings
 
 Everything is an environment variable starting with `MCPGW_`. The program
@@ -194,18 +271,29 @@ checks without starting.
 | `MCPGW_TRACE_LINK` | | Address of a trace in your tracing tool, with `{trace_id}` in it. Activity then links each call's trace ID there |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Where traces and metrics go, over OTLP/HTTP (`http://collector:4318`). Nothing is sent without it. `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` and the other standard `OTEL_` variables work as usual |
 | `MCPGW_PROXY` | | Company HTTP(S) proxy, such as `http://proxy.example.com:3128`. Only hosts marked *public* go through it, token services included; internal hosts never do. The gateway refuses public names its own DNS resolves to private, loopback, link-local or metadata addresses, but the proxy resolves them itself, so **the proxy must block cloud metadata (169.254.169.254 and friends) and internal ranges** |
-| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files and client certificate files are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
+| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files, client certificate files and `${file:…}` references are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
+| `MCPGW_SECRET_REFRESH` | `1m` | How often control reads `${env:…}` and `${file:…}` references of sign-ins from files again, and stores a changed secret |
+| `MCPGW_SECRET_<SOURCE>__<NAME>` | | Secrets for `${env:…}` references in a source's files, in control's environment. `<SOURCE>` is the source in capitals with `-` as `_` |
 | `MCPGW_OIDC_ISSUER` | | Your company login's issuer, such as `https://sso.example.com/realms/acme`. Set, `/mcp` also accepts its tokens (see below). Must be HTTPS unless it is `localhost` |
 | `MCPGW_OIDC_AUDIENCE` | `<public URL>/mcp` | What company tokens must be issued for (`aud`). For Entra ID, the gateway API's client ID |
 | `MCPGW_OIDC_PRESET` | required with the issuer | `keycloak`, `entra`, `okta`, `auth0` or `generic` (RFC 9068): where the token names the client, and how to tell a person from an app. There is no default, because a wrong guess could read an app's token as a person's |
 | `MCPGW_OIDC_PERSON_CLAIM` | | `generic` only: the claim that marks a person, as `claim` or `claim=value` (for example `uid` or `idtyp=user`). Without it, no `generic` token is a person, so rules with groups match nobody |
 | `MCPGW_OIDC_CLIENT_ID_CLAIMS` | from the preset | Claims holding the client ID, comma separated, first found wins. Never `sub` |
 | `MCPGW_OIDC_GROUPS_CLAIM` | `groups` | Claim holding a person's groups. A namespaced name like `https://example.com/groups` works |
-| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names the person behind a company token, and the admin behind a Try it run: `hash` (a keyed hash: the same person gets the same label on every copy, but it can't be turned back into a name), `id` (their `sub`, or the admin's name) or `none` |
+| `MCPGW_UI_OIDC_CLIENT_ID` | | Company login for the console: the client ID of the console's own OIDC client. Needs `MCPGW_OIDC_ISSUER`, `MCPGW_OIDC_PRESET` and `MCPGW_ADMIN_GROUPS` (see below) |
+| `MCPGW_UI_OIDC_CLIENT_SECRET` | | That client's secret, when it is confidential. `MCPGW_UI_OIDC_CLIENT_SECRET_FILE` reads it from a file, such as a mounted secret |
+| `MCPGW_UI_OIDC_NAME` | `company login` | The name on the login button: "Sign in with *Acme*" |
+| `MCPGW_UI_OIDC_SCOPES` | `openid profile email` | Scopes the console asks for. Add `groups` if your login only sends groups for that scope (Okta) |
+| `MCPGW_ADMIN_GROUPS` | required with the console client | Groups whose people may change everything, comma separated, as the login sends them (Keycloak: `/console-admins`; Entra ID: the group's object ID). No default: the gateway doesn't start without it |
+| `MCPGW_VIEWER_GROUPS` | | Groups whose people may see everything except secrets and change nothing. Everyone else gets no access |
+| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names the person behind a company token, and the admin behind a Try it run: `hash` (a keyed hash: the same person gets the same label on every copy, but it can't be turned back into a name), `id` (their `sub`; for a Try it run, the admin's login name) or `none` |
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
 | `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+
+The `mcpgw apply`, `propose` and `export` commands read `MCPGW_URL` (the
+gateway's address) and `MCPGW_ADMIN_KEY` (or `--key-file`).
 
 ### Company tokens for apps
 
@@ -249,6 +337,67 @@ read from the login's discovery document, again every hour and when a token
 names a key the gateway doesn't know (at most every 30 s). The gateway
 reaches the login directly, not through `MCPGW_PROXY`.
 
+### Company login for the console
+
+People can sign in to the console with your company login instead of the
+local admin's password. It uses the authorization code flow with PKCE, and
+what each person may do follows their groups:
+
+- people in `MCPGW_ADMIN_GROUPS` are **admins**: they may change everything;
+- people in `MCPGW_VIEWER_GROUPS` are **viewers**: they see every page, but
+  every button that changes something is dimmed with "Viewers can't change
+  this", and the server refuses their changes (403) anyway;
+- anyone else gets a "You don't have access to this console yet" page, and
+  no session.
+
+The role is decided at each sign-in and kept for the session (8 hours, or
+until they log out). Changing `MCPGW_ADMIN_GROUPS` or `MCPGW_VIEWER_GROUPS`
+ends every company session at the next restart, so a removed group can't
+linger; removing a person from a group at the login takes effect at their next
+sign-in. Logging out ends the console session and, if the login supports it,
+sends the browser to the login's own logout.
+
+**The local admin stays.** The login page keeps a small *Local admin* link: the
+way in when the company login is down, with the password from
+`mcpgw admin-link`. Keep that password somewhere safe for that day.
+
+Nothing made for `/mcp` works on the console or its API (app keys and company
+tokens alike), and the console's session cookie never works on `/mcp`.
+
+**Keycloak example.** In the realm the gateway already uses for
+`MCPGW_OIDC_ISSUER`, create a client for the console:
+
+| Setting | Value |
+|---|---|
+| Client ID | `mcp-gateway-console` |
+| Client authentication | On (confidential); copy the secret from *Credentials* |
+| Authentication flow | *Standard flow* only (no direct access grants, no service account) |
+| Valid redirect URIs | `https://gateway.example.com/api/auth/oidc/callback` |
+| Valid post logout redirect URIs | `https://gateway.example.com/login` |
+| Advanced > Proof Key for Code Exchange | `S256` |
+
+Then, under *Client scopes > mcp-gateway-console-dedicated > Add mapper > By
+configuration > Group Membership*: token claim name `groups`, *Full group path*
+on, *Add to ID token* on. Create the groups `console-admins` and
+`console-viewers` and put people in them. Then:
+
+```sh
+MCPGW_OIDC_ISSUER=https://sso.example.com/realms/acme
+MCPGW_OIDC_PRESET=keycloak
+MCPGW_UI_OIDC_CLIENT_ID=mcp-gateway-console
+MCPGW_UI_OIDC_CLIENT_SECRET_FILE=/run/secrets/mcpgw/console-client-secret
+MCPGW_UI_OIDC_NAME=Acme
+MCPGW_ADMIN_GROUPS=/console-admins
+MCPGW_VIEWER_GROUPS=/console-viewers
+```
+
+The redirect URI is `MCPGW_UI_URL` (by default the public URL) plus
+`/api/auth/oidc/callback`. Other logins work the same way: register a web
+application with that redirect URI, and make sure its ID token (or, failing
+that, its userinfo answer) carries the groups claim (`MCPGW_OIDC_GROUPS_CLAIM`).
+In Entra ID, turn on *groups* in the token configuration and use the groups'
+object IDs; in Okta, add a groups claim to the ID token.
+
 **Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus
 metrics at `/metrics` (`mcpgw_calls_total`, `mcpgw_call_duration_seconds`,
 `mcpgw_servers`, `mcpgw_token_expires_in_seconds`, ...) to requests with
@@ -290,7 +439,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and
 
 The integration tests start their own Postgres container (in memory, removed
 afterwards) and run two gateway copies as separate processes. Each of the
-seven rules in ADR section 22 has its own test.
+seven rules in ADR section 22 has its own test. The company login tests start
+a Keycloak container (`quay.io/keycloak/keycloak`) with a throwaway realm; the
+browser test of the console's company login also needs the built UI
+(`make ui`) and Google Chrome, and is skipped without them.
 
 What failed while building this, why, and what we changed is in the
 [build log](docs/build-log.md). Read it before changing renewal, health checks
@@ -313,6 +465,7 @@ scripts/seed_demo.py            fills a running local setup for `make demo`
 tests/                          unit, integration (Podman), e2e (compose or kind)
 deploy/                         Kustomize for Kubernetes and OpenShift, and a dev overlay for kind
 deploy/monitoring/              Grafana dashboard, Prometheus alert rules, collector config
+examples/gitops/                one team's configuration in Git, and a GitHub Actions workflow for it
 docs/adr/                       the design
 docs/build-log.md               what broke and how it was fixed
 docs/images/                    logo, social preview, screenshots (ui/scripts/ renders them)

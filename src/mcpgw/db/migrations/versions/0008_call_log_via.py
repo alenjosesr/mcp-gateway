@@ -5,18 +5,15 @@
 app's own calls leave it empty. Adding a nullable column to the partitioned
 table adds it to every partition, and older copies simply don't write it.
 
-The number is 0007 because 0006 is taken by the console login change on a
-parallel branch; whichever lands second points ``down_revision`` at the other.
-
-Revision ID: 0007
-Revises: 0005
+Revision ID: 0008
+Revises: 0007
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0007"
-down_revision = "0005"
+revision = "0008"
+down_revision = "0007"
 branch_labels = None
 depends_on = None
 

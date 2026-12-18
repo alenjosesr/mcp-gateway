@@ -1,0 +1,15 @@
+# Internal hosts (and plain HTTP, and IP addresses) need an admin to allow
+# them for this source first: Settings > Allowed hosts, with
+# support-platform under Sources. Files can add public HTTPS hosts themselves.
+source: support-platform
+servers:
+  - name: tickets
+    title: Tickets
+    owner: support-platform
+    url: https://tickets.internal.example.com/mcp
+    sign_in: company-token
+  - name: docs
+    title: Docs
+    owner: support-platform
+    url: https://docs.internal.example.com/mcp
+    sign_in: docs-key

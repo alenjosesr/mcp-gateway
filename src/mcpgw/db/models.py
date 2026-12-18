@@ -101,6 +101,9 @@ class SignIn(Base):
     used_by: Mapped[list[str]] = mapped_column(ARRAY(String(40)), default=list)
     source: Mapped[str] = mapped_column(String(60), default="ui")
     min_format: Mapped[int] = mapped_column(Integer, default=1)
+    #: For sign-ins from a file: secret name -> ``${env:…}`` or ``${file:…}``.
+    #: Not secret (it is in Git); ``control`` reads them again every minute.
+    secret_refs: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _now()
     updated_at: Mapped[datetime] = _now()
 
@@ -113,7 +116,9 @@ class Server(Base):
     name: Mapped[str] = mapped_column(String(40), unique=True)
     title: Mapped[str] = mapped_column(String(200), default="")
     description: Mapped[str] = mapped_column(Text, default="")
-    state: Mapped[str] = mapped_column(String(10), default="draft")  # draft, on, off, pruned
+    #: draft, on, off, pruned. ``off`` is an admin's switch and sticks; ``pruned``
+    #: means "no longer in its source's files", and ``apply`` may undo it.
+    state: Mapped[str] = mapped_column(String(10), default="draft")
     owner: Mapped[str] = mapped_column(String(200), default="")
     sign_in_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("sign_in.id", ondelete="SET NULL")
@@ -193,6 +198,8 @@ class ToolDefinition(Base):
     first_seen_at: Mapped[datetime] = _now()
     decided_by: Mapped[str | None] = mapped_column(String(200))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Set when a pipeline proposed it before a rollout (``mcpgw propose``): who and from where.
+    proposed_by: Mapped[str | None] = mapped_column(String(300))
 
 
 class CopyTool(Base):
@@ -214,7 +221,7 @@ class App(Base):
     name: Mapped[str] = mapped_column(String(40), unique=True)
     title: Mapped[str] = mapped_column(String(200), default="")
     owner: Mapped[str] = mapped_column(String(200), default="")
-    state: Mapped[str] = mapped_column(String(10), default="on")  # on, off
+    state: Mapped[str] = mapped_column(String(10), default="on")  # on, off, pruned (as servers)
     calls_per_minute: Mapped[int] = mapped_column(Integer, default=600)
     source: Mapped[str] = mapped_column(String(60), default="ui")
     min_format: Mapped[int] = mapped_column(Integer, default=1)
@@ -240,7 +247,12 @@ class AppClient(Base):
 
 
 class ApiKey(Base):
-    """App keys (release 1). Only the hash is stored; the key is shown once."""
+    """App keys and admin keys. Only the hash is stored; the key is shown once.
+
+    An admin key (``kind = "admin"``, release 2) belongs to one ``source``, has
+    named ``permissions`` (``apply``, ``propose``) and may name extra
+    ``servers`` that its files' rules may use besides the source's own.
+    """
 
     __tablename__ = "api_key"
     id: Mapped[uuid.UUID] = _uuid()
@@ -252,6 +264,9 @@ class ApiKey(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _now()
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source: Mapped[str | None] = mapped_column(String(60))
+    permissions: Mapped[list[str] | None] = mapped_column(ARRAY(String(20)))
+    servers: Mapped[list[str] | None] = mapped_column(ARRAY(String(40)))
 
 
 class Rule(Base):
@@ -294,11 +309,22 @@ class AdminUser(Base):
 
 
 class UiSession(Base):
-    """A UI login. Stored as a hash, lasts 8 hours, can be ended from the UI."""
+    """A UI login. Stored as a hash, lasts 8 hours, can be ended from the UI.
+
+    ``role`` is decided once, at login: ``admin`` (may change things) or
+    ``viewer``. ``method`` is ``password`` (the local admin) or ``oidc`` (the
+    company login). A company login also keeps ``roles_digest``, a digest of
+    ``MCPGW_ADMIN_GROUPS`` and ``MCPGW_VIEWER_GROUPS`` at login, so changing
+    those settings ends the sessions they made.
+    """
 
     __tablename__ = "ui_session"
     id_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    username: Mapped[str] = mapped_column(String(100))
+    username: Mapped[str] = mapped_column(String(200))
+    role: Mapped[str] = mapped_column(String(20), default="admin", server_default="admin")
+    method: Mapped[str] = mapped_column(String(20), default="password", server_default="password")
+    display_name: Mapped[str | None] = mapped_column(String(200))
+    roles_digest: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = _now()
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = _now()

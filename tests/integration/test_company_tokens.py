@@ -243,14 +243,27 @@ async def test_app_key_still_works_and_is_not_a_token(gw, keycloak):
 
 
 async def test_company_token_never_works_on_admin_api(gw, keycloak):
+    url = gw.stack.url()
     for token in (keycloak.app_token(), keycloak.person_token("ada")):
+        assert ping(gw.stack.mcp(), token) == 200  # a real token that works on /mcp
         headers = {"Authorization": f"Bearer {token}", "x-mcpgw-csrf": "1"}
         for path in ("/api/apps", "/api/servers", "/api/unknown-clients"):
-            assert httpx2.get(gw.stack.url() + path, headers=headers).status_code == 401
-        r = httpx2.post(
-            gw.stack.url() + "/api/apps", json={"name": "evil", "rules": []}, headers=headers
-        )
+            assert httpx2.get(url + path, headers=headers).status_code == 401
+        r = httpx2.post(url + "/api/apps", json={"name": "evil", "rules": []}, headers=headers)
         assert r.status_code == 401
+        # Nor on the pipeline endpoints, where only admin keys work; not even with
+        # the admin-key prefix in front of it.
+        for bearer in (token, "mgwa_" + token):
+            headers = {"Authorization": f"Bearer {bearer}"}
+            for method, path in (
+                ("GET", "/api/whoami"),
+                ("GET", "/api/export"),
+                ("POST", "/api/apply?dry_run=true"),
+                ("POST", "/api/propose"),
+            ):
+                r = httpx2.request(method, url + path, json={"source": "x"}, headers=headers)
+                # 401, or 403 for a change without the UI's CSRF header: never let in.
+                assert r.status_code in (401, 403), (method, path, r.text)
 
 
 async def test_rules_api_keeps_groups_and_refuses_an_empty_list(gw):

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 
 from mcpgw import approvals
-from mcpgw.api.deps import Admin, Session, State
+from mcpgw.api.deps import Editor, Session, State, Viewer
 from mcpgw.db.models import (
     AllowedHost,
     App,
@@ -22,8 +22,9 @@ from mcpgw.db.models import (
     SignInToken,
     ToolDefinition,
 )
-from mcpgw.egress import LOCAL_HOST_NAMES, host_of
+from mcpgw.egress import LOCAL_HOST_NAMES, host_of, normalise_url
 from mcpgw.names import check_name
+from mcpgw.registry import managed
 from mcpgw.registry.changes import record
 from mcpgw.registry.snapshot import TOKEN_TYPES, binding_problem
 from mcpgw.registry.snapshot import _sign_in as sign_in_snap
@@ -49,6 +50,7 @@ def _full_address(value: str | None) -> str | None:
     value = value.strip()
     if not value.startswith(("http://", "https://")) or not host_of(value):
         raise ValueError("enter a full address such as https://tickets.example.com/mcp")
+    normalise_url(value)  # refuses a user name or password in the address
     return value
 
 
@@ -197,7 +199,7 @@ async def _allow_host(session, url: str, kind: str, allow_http: bool, local: boo
 
 
 @router.get("")
-async def list_servers(session: Session, _: Admin) -> list[dict]:
+async def list_servers(session: Session, _: Viewer) -> list[dict]:
     """Every server with its status and tool counts."""
     servers = (await session.scalars(select(Server).order_by(Server.name))).all()
     copies = {c.server_id: c for c in (await session.scalars(select(ServerCopy))).all()}
@@ -216,7 +218,7 @@ async def list_servers(session: Session, _: Admin) -> list[dict]:
 
 
 @router.post("", status_code=201)
-async def add_server(body: ServerIn, session: Session, state: State, user: Admin) -> dict:
+async def add_server(body: ServerIn, session: Session, state: State, user: Editor) -> dict:
     """Save a new server as a draft, with its sign-in and allowed hosts."""
     if await session.scalar(select(Server).where(Server.name == body.name)):
         raise HTTPException(409, f"A server called {body.name} already exists.")
@@ -271,6 +273,8 @@ async def add_server(body: ServerIn, session: Session, state: State, user: Admin
             row = await session.scalar(select(SignIn).where(SignIn.name == choice.name))
             if row is None:
                 raise HTTPException(404, f"No sign-in is called {choice.name}.")
+            if problem := managed.edit_problem("sign-in", row):
+                raise HTTPException(409, problem)
             await store.bind_server(session, state.vault, row, body.name, body.url, choice.secrets)
             await store.drop_token(session, row)
             server.sign_in_id = row.id
@@ -278,7 +282,7 @@ async def add_server(body: ServerIn, session: Session, state: State, user: Admin
         raise HTTPException(400, str(problem)) from None
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="create",
         kind="server",
         name=body.name,
@@ -289,7 +293,7 @@ async def add_server(body: ServerIn, session: Session, state: State, user: Admin
 
 
 @router.get("/{name}")
-async def server_detail(name: str, session: Session, state: State, _: Admin) -> dict:
+async def server_detail(name: str, session: Session, state: State, _: Viewer) -> dict:
     """Copies, tools, sign-in state with time to expiry, and the apps that use it."""
     server = await _get(session, name)
     copy = await _copy(session, server)
@@ -353,17 +357,17 @@ async def server_detail(name: str, session: Session, state: State, _: Admin) -> 
 
 @router.patch("/{name}")
 async def change_server(
-    name: str, body: ServerPatch, session: Session, state: State, user: Admin
+    name: str, body: ServerPatch, session: Session, state: State, user: Editor
 ) -> dict:
     """Change a server. A new address must be confirmed or needs the secret again."""
     server = await _get(session, name)
     before = {"state": server.state, "title": server.title}
-    if server.source != "ui" and body.model_dump(exclude_unset=True).keys() - {"state"}:
-        raise HTTPException(
-            409,
-            f"This server comes from the file source {server.source}; "
-            "change it there. Admins can still switch it off.",
-        )
+    if body.model_dump(exclude_unset=True).keys() - {"state"} and (
+        problem := managed.edit_problem("server", server)
+    ):
+        raise HTTPException(409, problem)
+    if problem := managed.switch_problem("server", server, body.state):
+        raise HTTPException(409, problem)
     for field in (
         "title",
         "description",
@@ -402,7 +406,7 @@ async def change_server(
     server.updated_at = datetime.now(UTC)
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="update",
         kind="server",
         name=name,
@@ -422,6 +426,8 @@ async def _change_sign_in(
         new = await session.scalar(select(SignIn).where(SignIn.name == name))
         if new is None:
             raise HTTPException(404, f"No sign-in is called {name}.")
+        if new.source != server.source and (problem := managed.edit_problem("sign-in", new)):
+            raise HTTPException(409, problem)
     if new is not None and new.id == server.sign_in_id:
         return
     copy = await _copy(session, server)
@@ -438,7 +444,7 @@ async def _change_sign_in(
 
 
 @router.post("/{name}/test")
-async def test_server(name: str, session: Session, state: State, _: Admin) -> TestOut:
+async def test_server(name: str, session: Session, state: State, _: Editor) -> TestOut:
     """Check the server now, step by step, and store the result like a regular check.
 
     A sign-in that may not be used at this address is reported without
@@ -477,7 +483,7 @@ async def test_server(name: str, session: Session, state: State, _: Admin) -> Te
 
 
 @router.post("/{name}/confirm-address")
-async def confirm_address(name: str, session: Session, state: State, user: Admin) -> dict:
+async def confirm_address(name: str, session: Session, state: State, user: Editor) -> dict:
     """Let a fetched-token sign-in send its token to this server's new address."""
     server = await _get(session, name)
     copy = await _copy(session, server)
@@ -490,7 +496,7 @@ async def confirm_address(name: str, session: Session, state: State, user: Admin
         raise HTTPException(400, str(problem)) from None
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="confirm-address",
         kind="server",
         name=name,
@@ -501,12 +507,14 @@ async def confirm_address(name: str, session: Session, state: State, user: Admin
 
 
 @router.delete("/{name}")
-async def delete_server(name: str, session: Session, state: State, user: Admin) -> dict:
+async def delete_server(name: str, session: Session, state: State, user: Editor) -> dict:
     """Delete a server with its rules and approvals. A new one with this name starts fresh."""
     server = await _get(session, name)
+    if problem := managed.delete_problem("server", server):
+        raise HTTPException(409, problem)
     if server.sign_in_id and (row := await session.get(SignIn, server.sign_in_id)):
         store.unbind_server(state.vault, row, server.name)
     await session.delete(server)
-    await record(session, actor=user, action="delete", kind="server", name=name)
+    await record(session, actor=user.name, action="delete", kind="server", name=name)
     await session.commit()
     return {"ok": True}
