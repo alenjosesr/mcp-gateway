@@ -79,9 +79,15 @@ export function RulesEditor({ rules, onChange }: { rules: Rule[]; onChange: (r: 
                       </button>
                     </div>
                     {approved.map((t) => (
-                      <div key={t.id} className="flex items-start justify-between gap-3">
+                      <div key={t.id} className="min-w-0">
                         <Checkbox
-                          label={<code className="font-mono text-[12.5px]">{t.exposed_name}</code>}
+                          label={
+                            // The badge wraps under a long name on a phone instead of being cut off.
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <code className="font-mono text-[12.5px] [overflow-wrap:anywhere]">{t.exposed_name}</code>
+                              {t.may_change_data && <ChangesData />}
+                            </span>
+                          }
                           help={t.description ? t.description.slice(0, 140) + (t.description.length > 140 ? "…" : "") : undefined}
                           checked={chosen.has(t.name)}
                           onChange={(e) => {
@@ -91,7 +97,6 @@ export function RulesEditor({ rules, onChange }: { rules: Rule[]; onChange: (r: 
                             set(i, { ...rule, tools: [...next] });
                           }}
                         />
-                        {t.may_change_data && <ChangesData />}
                       </div>
                     ))}
                   </div>

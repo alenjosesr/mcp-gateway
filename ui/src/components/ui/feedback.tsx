@@ -176,7 +176,12 @@ export function StepList({ steps, animate = true }: { steps: { ok: boolean; text
   );
 }
 
-/** Copy to clipboard; the icon morphs into a tick for a moment. */
+/**
+ * Copy to clipboard; the icon morphs into a tick and the button turns green for
+ * a moment. Screen readers hear "Copied" from a live region, while the button
+ * keeps its name. `iconOnly` is a square icon button: 32 px with a mouse, 44 px
+ * on touch screens, named by `label` and with it as a tooltip.
+ */
 export function CopyButton({ text, label = "Copy", className, iconOnly }: { text: string; label?: string; className?: string; iconOnly?: boolean }) {
   const [done, setDone] = useState(false);
   const timer = useRef<number | undefined>(undefined);
@@ -198,11 +203,19 @@ export function CopyButton({ text, label = "Copy", className, iconOnly }: { text
     timer.current = window.setTimeout(() => setDone(false), 1600);
   };
   return (
-    <Button variant="quiet" size="sm" onClick={copy} className={cx(iconOnly && "w-8 px-0", className)} aria-label={done ? "Copied" : label} title={iconOnly ? label : undefined}>
-      <svg viewBox="0 0 16 16" className="size-4" aria-hidden="true">
+    <Button
+      variant="quiet"
+      size={iconOnly ? "icon" : "sm"}
+      onClick={copy}
+      className={cx(done && "border-ok text-ok", className)}
+      aria-label={label}
+      title={iconOnly ? (done ? "Copied" : label) : undefined}
+      data-copied={done || undefined}
+    >
+      <svg viewBox="0 0 16 16" className="size-4 flex-none" aria-hidden="true">
         <g style={{ transition: "opacity .2s, transform .25s", opacity: done ? 0 : 1, transform: done ? "scale(.6)" : "none", transformOrigin: "center" }}>
-          <rect x="5" y="5" width="8" height="9" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-          <path d="M3.5 10.5V3.5a1.5 1.5 0 0 1 1.5-1.5h5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+          <rect x="5.5" y="5.5" width="8" height="8.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+          <path d="M3 10.5V3.5A1.5 1.5 0 0 1 4.5 2h6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </g>
         <path
           d="M3.5 8.5 6.5 11.5 12.5 5"
@@ -215,6 +228,9 @@ export function CopyButton({ text, label = "Copy", className, iconOnly }: { text
         />
       </svg>
       {!iconOnly && <span aria-hidden="true">{done ? "Copied" : label}</span>}
+      <span className="visually-hidden" role="status">
+        {done ? "Copied" : ""}
+      </span>
     </Button>
   );
 }
@@ -230,7 +246,7 @@ export function OneLine({ value, copyLabel = "Copy" }: { value: string | null | 
       <code title={value} className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">
         {value}
       </code>
-      <CopyButton text={value} label={copyLabel} iconOnly className="h-7 w-7 flex-none" />
+      <CopyButton text={value} label={copyLabel} iconOnly />
     </span>
   );
 }

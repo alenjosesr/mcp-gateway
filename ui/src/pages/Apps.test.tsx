@@ -24,10 +24,10 @@ it("shows each app's context budget, louder when it is heavy", async () => {
     "GET /api/apps": [app("small", { tools: 4, tokens: 1400, level: "ok" }), app("big", { tools: 64, tokens: 41000, level: "high" })],
   });
   renderPage(<AppsPage />, { path: "/apps", url: "/apps" });
-  const small = (await screen.findByText("4 tools · ≈1.4k")).closest("span[title]")!;
-  const big = screen.getByText("64 tools · ≈41k").closest("span[title]")!;
+  const small = (await screen.findByText("4 tools · ≈1.4k tokens")).closest("span[title]")!;
+  const big = screen.getByText("64 tools · ≈41k tokens").closest("span[title]")!;
   expect(small.className).toContain("text-muted");
   expect(big.className).toContain("text-bad");
-  expect(big.textContent).toContain("too heavy");
+  expect(big.textContent).toContain("over budget");
   expect(big.getAttribute("title")).toContain("an estimate");
 });

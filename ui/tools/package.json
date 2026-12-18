@@ -1,0 +1,9 @@
+{
+  "name": "mcpgw-ui-tools",
+  "private": true,
+  "description": "Locked tools for `npm run gen:api`. openapi-typescript needs TypeScript's JavaScript API, which TypeScript 7 (the UI's compiler) no longer has, so it gets its own TypeScript 5 here.",
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

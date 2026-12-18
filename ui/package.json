@@ -9,7 +9,7 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "e2e": "playwright test",
-    "gen:api": "openapi-typescript http://localhost:8095/api/openapi.json -o src/api/schema.d.ts"
+    "gen:api": "npm ci --prefix tools --ignore-scripts --no-audit --no-fund && npm exec --prefix tools -- openapi-typescript \"${MCPGW_OPENAPI:-http://localhost:8095/api/openapi.json}\" -o src/api/schema.d.ts"
   },
   "dependencies": {
     "@fontsource/archivo": "^5.3.1",
@@ -30,15 +30,9 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "jsdom": "^31.3.0",
-    "openapi-typescript": "^7.13.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
-  },
-  "overrides": {
-    "openapi-typescript": {
-      "typescript": "$typescript"
-    }
   }
 }

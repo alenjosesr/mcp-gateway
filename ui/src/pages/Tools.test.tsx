@@ -44,3 +44,28 @@ it("says a tool with only rejected definitions is rejected, not waiting for revi
   expect(await screen.findByText("rejected")).toBeTruthy();
   expect(screen.queryByText(/waiting for review/)).toBeNull();
 });
+
+it("keeps app and tool names whole: cut with a tooltip, never broken at a hyphen", async () => {
+  const row: ToolRow = {
+    name: "tickets_search_tickets",
+    server: "tickets",
+    tool: "search_tickets",
+    state: "ok",
+    apps: ["support-assistant", "release-notes"],
+    description: "Find tickets whose title contains the text, newest first, at most fifty.",
+    may_change_data: false,
+    destructive: false,
+    definition_pending: false,
+  };
+  fakeBackend({ "GET /api/tools": [row] });
+  renderPage(<ToolsPage />, { path: "/tools", url: "/tools" });
+  const app = await screen.findByRole("link", { name: "support-assistant" });
+  expect(app.className).toContain("truncate"); // nowrap + ellipsis
+  expect(app.getAttribute("title")).toBe("support-assistant");
+  const tool = screen.getByText("tickets_search_tickets");
+  expect(tool.className).toContain("truncate");
+  expect(tool.getAttribute("title")).toBe("tickets_search_tickets");
+  const description = screen.getByText(/Find tickets whose title/);
+  expect(description.className).toContain("line-clamp-2");
+  expect(description.getAttribute("title")).toBe(row.description);
+});
