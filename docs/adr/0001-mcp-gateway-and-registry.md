@@ -619,7 +619,7 @@ This route gives up real protection. The UI says so when you switch it on:
 
 **Overview** answers "is anything wrong?" first. Numbers come second.
 
-**Context budget.** Many clients put every listed tool into the model's context before the first question; about 58 tools cost about 55k tokens, and tool choice gets worse past roughly 30 to 50 tools. The app page shows the tools `/mcp` serves the app, an estimate of their tokens (about 4 characters per token of the list as the gateway sends it, no tokenizer, because every model counts differently), and the tools the app hasn't called in the call-count window (30 days, or `MCPGW_LOG_DAYS` if shorter). Removing one goes through the normal rules update, so it is in the change log and apps are told their list changed. Removing from an `all-approved` rule turns it into a list, after a warning. Thresholds and sources are in `mcpgw/budget.py`.
+**Context budget.** Many clients put every listed tool into the model's context before the first question; about 58 tools cost about 55k tokens, and tool choice gets worse past roughly 30 to 50 tools. The app page shows the tools `/mcp` serves the app, an estimate of their tokens (about 4 characters per token of the list as the gateway sends it, no tokenizer, because every model counts differently), and the tools the app hasn't called in the call log's window (30 days, or `MCPGW_LOG_DAYS` if shorter). Only the app's own calls count, not an admin's Try it runs. Removing one goes through the normal rules update, so it is in the change log and apps are told their list changed. Removing from an `all-approved` rule turns it into a list, after a warning. Thresholds and sources are in `mcpgw/budget.py`.
 
 ```text
 ┌ Overview ────────────────────────────── last hour ▾ ──┐
