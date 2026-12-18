@@ -143,7 +143,7 @@ describe("saving the rules", () => {
       "GET /api/servers": [],
       "GET /api/servers/tickets": { name: "tickets", tools: [tool("get_ticket"), tool("create_ticket")], apps: [], token: null, problem: null },
       "GET /api/activity/stats": STATS,
-      "PUT /api/apps/support-assistant/rules": (body) => {
+      "PUT /api/apps/support-assistant/rules": (body: unknown) => {
         const rules = (body as AppDetail["rules"]).map((r) => ({ ...r, tools: r.tools === "all-approved" ? r.tools : [...r.tools].sort() }));
         stored = { ...stored, rules };
         saved = true;
