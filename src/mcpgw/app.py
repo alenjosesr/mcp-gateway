@@ -38,7 +38,12 @@ from mcpgw.db.engine import Database
 from mcpgw.db.migrate import check_key, migrate
 from mcpgw.gateway.calllog import CallLogWriter
 from mcpgw.gateway.limits import Limits
-from mcpgw.gateway.server import GatewayState, build_mcp, snapshot_listener
+from mcpgw.gateway.server import (
+    GatewayState,
+    build_mcp,
+    listen_stream_closer,
+    snapshot_listener,
+)
 from mcpgw.health import HealthChecker
 from mcpgw.identity import admin, new_admin_link
 from mcpgw.logs import setup_logging
@@ -194,10 +199,12 @@ def create_app(settings: Settings) -> FastAPI:
     ready = {"ok": False, "stopping": False}
 
     gateway_state = mcp_app = None
+    close_listen_streams = lambda: None  # noqa: E731
     if settings.runs_gateway:
         gateway_state = GatewayState(settings, holder, keeper, Limits(), CallLogWriter(db), copy_id)
         mcp, provider = build_mcp(gateway_state)
         holder.on_change(snapshot_listener(gateway_state, mcp, provider))
+        close_listen_streams = listen_stream_closer(mcp)
         mcp_app = mcp.http_app(
             path="/",
             stateless_http=True,
@@ -281,6 +288,7 @@ def create_app(settings: Settings) -> FastAPI:
         ready["ok"] = False
 
     app.state.begin_drain = begin_drain
+    app.state.close_listen_streams = close_listen_streams
     app.add_middleware(Entry, hosts=settings.host_names())
 
     @app.get("/healthz", include_in_schema=False)

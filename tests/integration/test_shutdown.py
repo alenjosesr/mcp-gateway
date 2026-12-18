@@ -15,6 +15,7 @@ import time
 import httpx2
 import pytest
 from fastmcp import Client
+from mcp.client.subscriptions import SubscriptionLost
 
 from tests.conftest import LOGS
 from tests.helpers import Stack, tickets_body
@@ -76,3 +77,35 @@ async def test_sigterm_drains_before_stopping(draining):
     took = time.monotonic() - stopped_at
     assert DRAIN_S <= took < DRAIN_S + 15, f"exited after {took:.1f} s"
     assert code in (0, -signal.SIGTERM)
+
+
+async def test_sigterm_closes_streams_that_wait_for_list_changes(draining):
+    """A listening app must not hold a stopping copy open for the 35 s calls get."""
+    key = draining.add_app("listening", [{"server": "tickets", "tools": "all-approved"}])
+    listening = asyncio.Event()
+    outcome: list[str] = []
+
+    async def listen() -> None:
+        try:
+            async with Client(draining.mcp(), auth=key) as c:
+                async with c.listen(tools_list_changed=True) as subscription:
+                    listening.set()
+                    async for _ in subscription:
+                        pass
+                    outcome.append("closed by the server")
+        except SubscriptionLost:
+            outcome.append("lost")
+        except Exception as error:  # closing the session after the copy stopped
+            outcome.append(f"then {type(error).__name__}")
+
+    task = asyncio.create_task(listen())
+    await asyncio.wait_for(listening.wait(), 10)
+    process = draining.copies[0].process
+    process.send_signal(signal.SIGTERM)
+    stopped_at = time.monotonic()
+    code = await asyncio.to_thread(process.wait, DRAIN_S + 45)
+    took = time.monotonic() - stopped_at
+    await asyncio.wait_for(task, 10)
+    assert DRAIN_S <= took < DRAIN_S + 10, f"exited after {took:.1f} s"
+    assert code in (0, -signal.SIGTERM)
+    assert outcome and outcome[0] == "closed by the server", outcome

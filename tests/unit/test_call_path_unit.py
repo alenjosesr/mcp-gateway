@@ -18,3 +18,19 @@ def test_error_kind_never_repeats_the_server_message():
     kind = _error_kind(error, StatusLog())
     assert "alice" not in kind
     assert kind == "MCPError, MCP error -32603"
+
+
+def test_listen_streams_can_be_closed():
+    """Shutdown ends ``subscriptions/listen`` streams through a private FastMCP name.
+
+    If a FastMCP upgrade moves it, this fails here rather than leaving copies
+    waiting 35 s on every rollout.
+    """
+    from fastmcp import FastMCP
+    from mcp.server.subscriptions import ListenHandler
+
+    from mcpgw.gateway.server import listen_stream_closer
+
+    closer = listen_stream_closer(FastMCP("contract"))
+    assert isinstance(getattr(closer, "__self__", None), ListenHandler)
+    closer()

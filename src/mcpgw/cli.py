@@ -31,9 +31,13 @@ def _draining_server(app, config):
     only after that, so a load balancer kept sending calls to a closed port. ADR
     section 19: the copy reports not ready at once, keeps taking calls for
     ``MCPGW_DRAIN`` while traffic moves away (uvicorn's "lame duck" period, during
-    which each connection closes after its next answer), then gives running calls
-    35 s to finish. A second Ctrl+C stops at once.
+    which each connection closes after its next answer). When the drain ends it
+    closes the streams that wait for list changes, which would otherwise hold the
+    copy open, and gives running calls 35 s to finish. A second Ctrl+C stops at
+    once.
     """
+    import asyncio
+
     import uvicorn
 
     class DrainingServer(uvicorn.Server):
@@ -41,6 +45,12 @@ def _draining_server(app, config):
             if not self.should_exit:
                 app.state.begin_drain()
             super().handle_exit(sig, frame)
+
+        async def shutdown(self, sockets=None) -> None:
+            asyncio.get_running_loop().call_later(
+                self.config.timeout_lame_duck, app.state.close_listen_streams
+            )
+            await super().shutdown(sockets)
 
     return DrainingServer(config)
 
