@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { get } from "../api/client";
 import type { AppSummary } from "../api/types";
 import { Table, Td, Th } from "../components/Table";
+import { UnknownClients } from "../components/UnknownClients";
 import { Empty, ErrorBox, PageHeader } from "../components/ui/feedback";
 import { Badge, ButtonLink, Dot, LoadingRows, Panel } from "../components/ui/primitives";
 import { approxTokens, LEVEL } from "../lib/budget";
@@ -89,6 +90,7 @@ export function AppsPage() {
           </Table>
         )}
       </Panel>
+      <UnknownClients apps={(apps.data ?? []).map((a) => a.name)} />
     </>
   );
 }

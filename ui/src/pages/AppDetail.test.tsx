@@ -21,6 +21,8 @@ const APP: AppDetail = {
   connected: false,
   connect,
   connect_servers: {},
+  clients: [],
+  oidc_issuer: null,
 };
 
 const STATS: Stats = { window: "1h", calls: 42, errors: 5, error_rate: 5 / 42, p95_ms: null, series: [], by_server: [], by_app: [] };

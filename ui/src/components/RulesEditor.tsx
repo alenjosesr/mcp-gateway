@@ -1,11 +1,13 @@
 /**
- * Rules editor: per server, "all approved tools" or a chosen list. One rule per
- * server (the API allows more, but one per server is all release 1 needs).
+ * Rules editor: per server, "all approved tools" or a chosen list, optionally
+ * only for people in some groups (RuleGroups). A server has one rule for
+ * everyone, plus any number of rules for groups.
  * Tools come from GET /api/servers/{name}; only approved ones can be picked.
  */
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { enc, get } from "../api/client";
 import type { Rule, ServerDetail, ServerSummary } from "../api/types";
+import { RuleGroups } from "./RuleGroups";
 import { ChangesData, Notice } from "./ui/feedback";
 import { Accordion } from "./ui/overlay";
 import { Button, Checkbox, cx, Select } from "./ui/primitives";
@@ -15,7 +17,7 @@ export function RulesEditor({ rules, onChange }: { rules: Rule[]; onChange: (r: 
   const details = useQueries({
     queries: rules.map((r) => ({ queryKey: ["server", r.server], queryFn: () => get<ServerDetail>(`/api/servers/${enc(r.server)}`) })),
   });
-  const unused = (servers.data ?? []).filter((s) => !rules.some((r) => r.server === s.name));
+  const used = new Set(rules.map((r) => r.server));
   const set = (i: number, rule: Rule) => onChange(rules.map((r, j) => (j === i ? rule : r)));
 
   return (
@@ -26,9 +28,10 @@ export function RulesEditor({ rules, onChange }: { rules: Rule[]; onChange: (r: 
         const approved = (detail?.tools ?? []).filter((t) => t.state === "approved");
         const all = rule.tools === "all-approved";
         const chosen = new Set(all ? [] : rule.tools);
-        const summary = all ? "all approved tools, including ones approved later" : `${chosen.size} of ${approved.length} approved tools`;
+        const tools = all ? "all approved tools, including ones approved later" : `${chosen.size} of ${approved.length} approved tools`;
+        const summary = rule.groups != null ? `${tools}, only for ${rule.groups.length ? rule.groups.join(", ") : "the groups below"}` : tools;
         return (
-          <div key={rule.server} className="rounded-xl border border-rule px-4 py-2.5">
+          <div key={`${rule.server}-${i}`} className="rounded-xl border border-rule px-4 py-2.5">
             <Accordion
               defaultOpen
               summary={
@@ -59,7 +62,7 @@ export function RulesEditor({ rules, onChange }: { rules: Rule[]; onChange: (r: 
                       all === value ? "border-accent bg-accent-soft text-ink" : "border-rule text-muted",
                     )}
                   >
-                    <input type="radio" name={`scope-${rule.server}`} checked={all === value} onChange={() => set(i, { ...rule, tools: value ? "all-approved" : [] })} className="accent-[var(--accent)]" />
+                    <input type="radio" name={`scope-${rule.server}-${i}`} checked={all === value} onChange={() => set(i, { ...rule, tools: value ? "all-approved" : [] })} className="accent-[var(--accent)]" />
                     {label}
                   </label>
                 ))}
@@ -96,11 +99,12 @@ export function RulesEditor({ rules, onChange }: { rules: Rule[]; onChange: (r: 
                     ))}
                   </div>
                 ))}
+              <RuleGroups rule={rule} onChange={(r) => set(i, r)} />
             </Accordion>
           </div>
         );
       })}
-      {unused.length > 0 && (
+      {(servers.data ?? []).length > 0 && (
         <div className="flex items-center gap-2">
           <label htmlFor="add-rule-server" className="text-[13px] text-muted">
             Add a server
@@ -109,13 +113,16 @@ export function RulesEditor({ rules, onChange }: { rules: Rule[]; onChange: (r: 
             id="add-rule-server"
             className="max-w-[260px]"
             value=""
-            onChange={(e) => e.target.value && onChange([...rules, { server: e.target.value, tools: [] }])}
+            onChange={(e) =>
+              e.target.value && onChange([...rules, used.has(e.target.value) ? { server: e.target.value, tools: [], groups: [] } : { server: e.target.value, tools: [] }])
+            }
           >
             <option value="">Choose a server</option>
-            {unused.map((s) => (
+            {(servers.data ?? []).map((s) => (
               <option key={s.name} value={s.name}>
                 {s.name}
                 {s.state !== "on" ? ` (${s.state})` : ""}
+                {used.has(s.name) ? " (another rule, for groups)" : ""}
               </option>
             ))}
           </Select>
