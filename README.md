@@ -46,6 +46,10 @@ Claude Code to it.
   model's context.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
+- **Notifications.** Slack or any webhook hears when tools wait for review
+  (with a link to Approvals), when a server goes down or comes back, when a
+  sign-in keeps being refused, and when an app key is about to expire. Set up
+  under Settings, with a test button and each channel's delivery status.
 - **Admin UI** with the whole path: add a server, approve its tools, create an
   app, copy the connect command.
 
@@ -160,7 +164,10 @@ checks without starting.
 | `MCPGW_ALLOWED_HOSTS` | | Extra `Host` header values to accept, comma separated |
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB) | Largest tool result passed on, at least 1024. Larger results, and compressed ones, are refused with a clear message |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls. Then running calls get 35 s, so allow drain + 35 s and a margin to stop (compose sets `stop_grace_period: 50s`) |
-| `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`) |
+| `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`). Links in notifications point here |
+| `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
+| `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
+| `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
 | `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
 
 To change the encryption key: add the new key at the top of the file and
