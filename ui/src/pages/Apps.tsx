@@ -15,7 +15,7 @@ export function AppsPage() {
   const apps = useQuery({ queryKey: ["apps"], queryFn: () => get<AppSummary[]>("/api/apps"), refetchInterval: LIVE });
   return (
     <>
-      <PageHeader title="Apps" question="What can each app use? Rules, keys, limits, and how to connect it." actions={<ButtonLink to="/apps/new">Create an app</ButtonLink>} />
+      <PageHeader title="Apps" question="What can each app use? Rules, keys, limits, and how to connect it." actions={<ButtonLink to="/apps/new" edits>Create an app</ButtonLink>} />
       <ErrorBox error={apps.error} what="Loading the apps" onRetry={() => apps.refetch()} className="mb-4" />
       <Panel className="overflow-hidden">
         {apps.isPending ? (
@@ -24,7 +24,7 @@ export function AppsPage() {
           <Empty
             title="No apps yet"
             text="An app is anything that calls the gateway: Claude Code, Cursor, a script. Create one, choose its tools, and you get its key."
-            action={{ label: "Create an app", to: "/apps/new" }}
+            action={{ label: "Create an app", to: "/apps/new" , edits: true }}
           />
         ) : (
           <Table label="Apps">

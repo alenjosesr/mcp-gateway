@@ -139,13 +139,13 @@ export function AppDetailPage() {
         actions={
           <>
             <span className="mr-2 flex items-center gap-2 text-[13px] text-muted">
-              <Switch checked={a.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${a.name} switched on`} disabled={setState.isPending} />
+              <Switch checked={a.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${a.name} switched on`} disabled={setState.isPending} edits />
               {a.state === "on" ? "On" : "Off"}
             </span>
             <ButtonLink variant="quiet" to={`/try?app=${enc(a.name)}`}>
               Try it
             </ButtonLink>
-            <Button variant="danger" onClick={() => setDeleting(true)}>
+            <Button variant="danger" onClick={() => setDeleting(true)} edits>
               Delete
             </Button>
           </>
@@ -181,7 +181,7 @@ export function AppDetailPage() {
                   Undo changes
                 </Button>
               )}
-              <Button onClick={() => saveRules.mutate()} busy={saveRules.isPending} disabled={!dirty || empty.length > 0 || noGroups.length > 0}>
+              <Button onClick={() => saveRules.mutate()} edits busy={saveRules.isPending} disabled={!dirty || empty.length > 0 || noGroups.length > 0}>
                 Save rules
               </Button>
             </div>
@@ -206,6 +206,7 @@ export function AppDetailPage() {
                   setAddingKey(true);
                 }}
                 disabled={a.keys.length >= 2}
+                edits
               >
                 {a.keys.length === 0 ? "Add a key" : "Add a second key"}
               </Button>
@@ -240,7 +241,7 @@ export function AppDetailPage() {
                       </Td>
                       <Td className="text-muted">{ago(k.last_used_at)}</Td>
                       <Td className="text-right">
-                        <Button variant="danger" size="sm" onClick={() => setDeletingKey(k.id)}>
+                        <Button variant="danger" size="sm" onClick={() => setDeletingKey(k.id)} edits>
                           Delete
                         </Button>
                       </Td>
@@ -265,7 +266,7 @@ export function AppDetailPage() {
                   <ErrorBox error={saveLimits.error} what="Saving" />
                   <div className="flex items-center justify-end gap-3">
                     <UnsavedHint show={limitsDirty} />
-                    <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending} disabled={!limitsDirty}>
+                    <Button size="sm" variant="quiet" onClick={() => saveLimits.mutate()} busy={saveLimits.isPending} disabled={!limitsDirty} edits>
                       Save
                     </Button>
                   </div>

@@ -60,7 +60,7 @@ export function UnknownClients({ apps }: { apps: string[] }) {
                         </option>
                       ))}
                     </Select>
-                    <Button size="sm" variant="quiet" disabled={!app} busy={add.isPending && add.variables?.client.id === c.id} onClick={() => add.mutate({ client: c, app })}>
+                    <Button size="sm" variant="quiet" edits disabled={!app} busy={add.isPending && add.variables?.client.id === c.id} onClick={() => add.mutate({ client: c, app })}>
                       Add to {app || "an app"}
                     </Button>
                   </div>
