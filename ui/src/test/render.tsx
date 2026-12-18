@@ -6,10 +6,11 @@ import { createMemoryRouter, Link, RouterProvider } from "react-router-dom";
 import { vi } from "vitest";
 import { ToastProvider } from "../components/ui/overlay";
 
-type Handler = (body: unknown) => unknown;
+type Handler = (body: unknown, path: string) => unknown;
 
 /**
- * `routes` maps "GET /api/x" to a value or a function of the request body; the
+ * `routes` maps "GET /api/x" to a value or a function of the request body (and the
+ * path, query string included); the
  * function may return a promise, to answer slowly like a real network. Unknown
  * calls get a 404.
  */
@@ -23,7 +24,7 @@ export function fakeBackend(routes: Record<string, unknown | Handler>) {
     const key = `${method} ${path}` in routes ? `${method} ${path}` : `${method} ${path.split("?")[0]}`;
     if (!(key in routes)) return new Response(JSON.stringify({ detail: `no fake for ${key}` }), { status: 404 });
     const value = routes[key];
-    const out = await (typeof value === "function" ? (value as Handler)(body) : value);
+    const out = await (typeof value === "function" ? (value as Handler)(body, path) : value);
     return new Response(JSON.stringify(out), { status: 200 });
   });
   vi.stubGlobal("fetch", fetch);

@@ -296,6 +296,12 @@ export interface CallRow {
   via?: string | null;
 }
 
+/** One page of calls, newest first (src/mcpgw/api/activity.py). `next` asks for the page after it. */
+export interface CallPage {
+  items: CallRow[];
+  next: string | null;
+}
+
 export interface ChangeRow {
   ts: ISODate;
   actor: string;
