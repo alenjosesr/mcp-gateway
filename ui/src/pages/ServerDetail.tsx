@@ -7,7 +7,7 @@ import type { ChangeRow, ServerDetail, SignInRow, SignInTypes, TestOut } from ".
 import { SecretInput } from "../components/SignInForm";
 import { Table, Td, Th } from "../components/Table";
 import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
-import { ChangesData, Empty, ErrorBox, Notice, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
+import { ChangesData, Empty, ErrorBox, Notice, OneLine, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Checkbox, Field, Input, LoadingRows, Panel, Select, Switch } from "../components/ui/primitives";
 import { ago, dateTime, hostOf, until } from "../lib/format";
@@ -241,8 +241,8 @@ export function ServerDetailPage() {
           <Panel className="p-5">
             <Accordion heading="h2" region defaultOpen summary={<Heading title="Connection" />} bodyClassName="pt-3">
               <dl className="grid gap-3 text-[13px]">
-                <Item label="Address">
-                  <code className="[overflow-wrap:anywhere] font-mono text-[12.5px] text-ink">{s.url ?? "–"}</code>
+                <Item label="Address" stacked>
+                  <OneLine value={s.url} copyLabel="Copy address" />
                 </Item>
                 <Item label="Copies">1 (one address per server in this release)</Item>
                 <Item label="Protocol">{s.protocol ?? "not known yet"}</Item>
@@ -334,9 +334,10 @@ function Heading({ title, sub }: { title: string; sub?: string }) {
   );
 }
 
-function Item({ label, children }: { label: string; children: React.ReactNode }) {
+/** `stacked`: the label sits above the value, so a long address gets the full width. */
+function Item({ label, children, stacked }: { label: string; children: React.ReactNode; stacked?: boolean }) {
   return (
-    <div className="grid grid-cols-[120px_minmax(0,1fr)] gap-2">
+    <div className={stacked ? "grid gap-1" : "grid grid-cols-[120px_minmax(0,1fr)] gap-2"}>
       <dt className="text-muted">{label}</dt>
       <dd className="text-ink">{children}</dd>
     </div>

@@ -177,7 +177,7 @@ export function StepList({ steps, animate = true }: { steps: { ok: boolean; text
 }
 
 /** Copy to clipboard; the icon morphs into a tick for a moment. */
-export function CopyButton({ text, label = "Copy", className }: { text: string; label?: string; className?: string }) {
+export function CopyButton({ text, label = "Copy", className, iconOnly }: { text: string; label?: string; className?: string; iconOnly?: boolean }) {
   const [done, setDone] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -198,7 +198,7 @@ export function CopyButton({ text, label = "Copy", className }: { text: string; 
     timer.current = window.setTimeout(() => setDone(false), 1600);
   };
   return (
-    <Button variant="quiet" size="sm" onClick={copy} className={className} aria-label={done ? "Copied" : label}>
+    <Button variant="quiet" size="sm" onClick={copy} className={cx(iconOnly && "w-8 px-0", className)} aria-label={done ? "Copied" : label} title={iconOnly ? label : undefined}>
       <svg viewBox="0 0 16 16" className="size-4" aria-hidden="true">
         <g style={{ transition: "opacity .2s, transform .25s", opacity: done ? 0 : 1, transform: done ? "scale(.6)" : "none", transformOrigin: "center" }}>
           <rect x="5" y="5" width="8" height="9" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
@@ -214,8 +214,24 @@ export function CopyButton({ text, label = "Copy", className }: { text: string; 
           style={{ strokeDasharray: 14, strokeDashoffset: done ? 0 : 14, transition: "stroke-dashoffset .3s ease-out" }}
         />
       </svg>
-      <span aria-hidden="true">{done ? "Copied" : label}</span>
+      {!iconOnly && <span aria-hidden="true">{done ? "Copied" : label}</span>}
     </Button>
+  );
+}
+
+/**
+ * An address or other long value on one line: it never breaks mid-word, a long
+ * one is cut with "…", the whole value is in the tooltip, and Copy takes all of it.
+ */
+export function OneLine({ value, copyLabel = "Copy" }: { value: string | null | undefined; copyLabel?: string }) {
+  if (!value) return <span className="text-muted">–</span>;
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <code title={value} className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink">
+        {value}
+      </code>
+      <CopyButton text={value} label={copyLabel} iconOnly className="h-7 w-7 flex-none" />
+    </span>
   );
 }
 
