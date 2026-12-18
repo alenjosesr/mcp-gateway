@@ -28,8 +28,8 @@ ui:  ## Build the UI into src/mcpgw/ui_dist
 	cd ui && npm run build
 
 image:  ## Build the gateway and samples images
-	$(CONTAINER) build -t localhost/mcp-gateway:dev --target runtime .
-	$(CONTAINER) build -t localhost/mcp-gateway-samples:dev --target samples .
+	$(CONTAINER) build -f Containerfile -t localhost/mcp-gateway:dev --target runtime .
+	$(CONTAINER) build -f Containerfile -t localhost/mcp-gateway-samples:dev --target samples .
 
 up:  ## Start the local setup (gateway, Postgres, two sample servers)
 	$(COMPOSE) up -d --build
