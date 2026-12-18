@@ -160,6 +160,22 @@ class GatewayTool(ProxyTool):
         made._state = state
         return made
 
+    def to_mcp_tool(self, **overrides: Any) -> mcp_types.Tool:
+        """The tool as apps list it, without FastMCP's own markers.
+
+        FastMCP adds ``_meta.fastmcp.tags`` and, for a result that isn't an
+        object, ``x-fastmcp-wrap-result`` to the output schema. Neither means
+        anything to other clients. The schema still says the result comes as
+        ``{"result": ...}``, which is what every call returns, and FastMCP
+        clients still unwrap it from the result's own ``_meta``.
+        """
+        listed = super().to_mcp_tool(**overrides)
+        meta = {k: v for k, v in (listed.meta or {}).items() if k != "fastmcp"}
+        schema = listed.output_schema
+        if schema is not None and "x-fastmcp-wrap-result" in schema:
+            schema = {k: v for k, v in schema.items() if k != "x-fastmcp-wrap-result"}
+        return listed.model_copy(update={"meta": meta or None, "output_schema": schema})
+
     async def _get_client(self):
         copy, server, headers, status = _UPSTREAM.get()
         return proxy_client(

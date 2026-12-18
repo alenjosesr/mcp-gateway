@@ -33,6 +33,7 @@ from mcp.server.request_state import RequestStateSecurity
 from mcpgw import __version__
 from mcpgw.crypto import token_hash
 from mcpgw.gateway.calllog import CallLogWriter, CallRecord
+from mcpgw.gateway.capabilities import HonestCapabilities
 from mcpgw.gateway.limits import Limits
 from mcpgw.gateway.tool import GatewayTool, trace_id
 from mcpgw.registry.holder import SnapshotHolder
@@ -174,7 +175,7 @@ def build_mcp(state: GatewayState) -> tuple[FastMCP, SnapshotProvider]:
         instructions=INSTRUCTIONS,
         providers=[provider],
         auth=AppKeyVerifier(state),
-        middleware=[RefusalLog(state)],
+        middleware=[RefusalLog(state), HonestCapabilities()],
         on_duplicate="error",
         # Lists are per app: a shared cache must never give one app another's list.
         cache_ttl=30,
