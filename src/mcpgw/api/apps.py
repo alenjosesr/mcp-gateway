@@ -57,7 +57,7 @@ class KeyIn(BaseModel):
     """A new key's lifetime and a name to recognise it by."""
 
     days: int = Field(default=90, ge=1, le=366)
-    name: str = ""
+    name: str = Field(default="", max_length=100)
 
 
 def connect_snippets(public_url: str, key: str) -> dict[str, str]:

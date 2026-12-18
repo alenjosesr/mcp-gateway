@@ -113,3 +113,13 @@ async def test_tools_waiting_for_review_show_the_pending_definition(stack, sampl
     assert approved["definition_pending"] is False
     assert approved["description"]
     stack.api("DELETE", "/api/servers/docs-waiting")
+
+
+async def test_a_key_name_longer_than_the_column_is_a_422_not_a_500(stack):
+    """The UI caps key names at 100 characters; the API must refuse longer ones itself."""
+    stack.add_app("named-keys", [])
+    r = stack.api("POST", "/api/apps/named-keys/keys", json={"name": "k" * 101, "days": 30})
+    assert r.status_code == 422, r.text
+    r = stack.api("POST", "/api/apps/named-keys/keys", json={"name": "k" * 100, "days": 30})
+    assert r.status_code == 201, r.text
+    stack.api("DELETE", "/api/apps/named-keys")
