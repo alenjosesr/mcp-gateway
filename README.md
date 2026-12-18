@@ -459,6 +459,59 @@ def verify(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
 
 Slack channels aren't signed: a Slack webhook address is itself the secret.
 
+## Verifying images
+
+Released images are `ghcr.io/alenjosesr/mcp-gateway` and
+`ghcr.io/alenjosesr/mcp-gateway-samples`, for `linux/amd64` and `linux/arm64`,
+tagged `v1.2.3`, `1.2.3`, `1.2` and `latest` (a pre-release such as
+`v1.2.3-rc.1` gets only its own two tags). They come only from this
+repository's [image workflow](.github/workflows/images.yml), started by a
+version tag. Each one is signed with [cosign](https://docs.sigstore.dev/)
+without a key: the signature is tied to that workflow through GitHub's OIDC
+token and logged in the public Rekor log. Check before you run one. You need
+cosign 3 or later.
+
+**The signature.** Works for the tag, the digest, and each architecture:
+
+```sh
+cosign verify ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
+  --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+.*|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+`refs/heads/main` is there because a maintainer can re-publish an existing tag
+by starting the workflow by hand, and only from main.
+
+**The SBOM** (SPDX JSON, made by [syft](https://github.com/anchore/syft)) is
+attached to each architecture's image, because the two hold different
+binaries. Look up the digest for yours, then verify and read it:
+
+```sh
+digest=$(podman manifest inspect ghcr.io/alenjosesr/mcp-gateway:v0.1.0 |
+  jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
+# With Docker: docker buildx imagetools inspect --raw ghcr.io/alenjosesr/mcp-gateway:v0.1.0 | jq ...
+
+cosign verify-attestation --type spdxjson \
+  --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+.*|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "ghcr.io/alenjosesr/mcp-gateway@$digest" | jq -r .payload | base64 -d | jq '.predicate.packages | length'
+```
+
+**Build provenance** ([SLSA](https://slsa.dev/spec/v1.0/provenance): which
+workflow, commit and runner built it) is a GitHub artifact attestation, also
+pushed next to the image:
+
+```sh
+gh attestation verify oci://ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
+  --repo alenjosesr/mcp-gateway \
+  --signer-workflow alenjosesr/mcp-gateway/.github/workflows/images.yml
+```
+
+`gh` reads the attestation from GitHub's API, which needs `gh auth login`; add
+`--bundle-from-oci` to read it from the registry instead. The same commands
+work for `mcp-gateway-samples`. To build both architectures yourself:
+`make image-multiarch` (Podman, nothing is pushed).
+
 ## Develop
 
 You need [uv](https://docs.astral.sh/uv/), Node 24 and Podman.
