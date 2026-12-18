@@ -6,6 +6,7 @@ import { ApiError, del, enc, get, patch, post, put } from "../api/client";
 import type { AppDetail, NewKey, Rule } from "../api/types";
 import { AddKeyDialog } from "../components/AddKeyDialog";
 import { ConnectTabs } from "../components/ConnectTabs";
+import { ContextBudgetPanel } from "../components/ContextBudget";
 import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
 import { Traffic } from "../components/Traffic";
@@ -46,6 +47,7 @@ export function AppDetailPage() {
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["app", name] });
+    queryClient.invalidateQueries({ queryKey: ["budget", name] });
     queryClient.invalidateQueries({ queryKey: ["apps"] });
     queryClient.invalidateQueries({ queryKey: ["tools"] });
     queryClient.invalidateQueries({ queryKey: ["overview"] });
@@ -168,6 +170,8 @@ export function AppDetailPage() {
               </Button>
             </div>
           </Panel>
+
+          <ContextBudgetPanel app={a.name} rulesDirty={dirty} onRulesChanged={() => setRules(null)} />
 
           <Panel className="p-6">
             <Traffic filter={{ app: a.name }} />
