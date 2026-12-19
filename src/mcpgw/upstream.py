@@ -11,6 +11,9 @@ counted while it is read and cut off past ``MCPGW_MAX_RESULT_BYTES``.
 
 from __future__ import annotations
 
+import asyncio
+import socket
+import ssl
 from typing import Any
 
 import httpx2
@@ -22,7 +25,8 @@ from mcp.types import ElicitRequestFormParams, ElicitResult
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from mcpgw.connections import POOLS
-from mcpgw.egress import make_http_client_factory
+from mcpgw.egress import approved_addresses, make_http_client_factory
+from mcpgw.tls import TLS
 
 #: Values of ``server_copy.protocol``: "legacy" for the initialize handshake,
 #: otherwise the modern protocol version the server spoke at the last check.
@@ -57,6 +61,97 @@ class StatusLog:
     def error(self) -> int | None:
         """The first HTTP error status, if any."""
         return next((c for c in self.codes if c >= 400), None)
+
+
+#: TLS alerts a server sends when it wants a client certificate and got none,
+#: or doesn't accept the one we sent (mTLS). Our own refusal of the server's
+#: certificate is ``CERTIFICATE_VERIFY_FAILED``, not an alert, so it isn't here.
+_CERTIFICATE_ALERTS = (
+    "ALERT_CERTIFICATE_REQUIRED",
+    "ALERT_BAD_CERTIFICATE",
+    "ALERT_UNKNOWN_CA",
+    "ALERT_CERTIFICATE_UNKNOWN",
+    "ALERT_CERTIFICATE_EXPIRED",
+    "ALERT_CERTIFICATE_REVOKED",
+    "ALERT_UNSUPPORTED_CERTIFICATE",
+    "ALERT_ACCESS_DENIED",
+)
+#: How long ``diagnose_certificate`` waits for a server to refuse us.
+DIAGNOSE_S = 2.0
+CLOSED_AFTER_HANDSHAKE = (
+    "The server closed the connection right after the TLS handshake: it wants a "
+    "client certificate, or doesn't accept this one"
+)
+
+
+def _alert(error: BaseException) -> str | None:
+    reason = getattr(error, "reason", None)
+    text = f"{reason if isinstance(reason, str) else ''} {error}".upper()
+    for alert in _CERTIFICATE_ALERTS:
+        if alert in text:
+            return alert.removeprefix("ALERT_").replace("_", " ").lower()
+    return None
+
+
+def certificate_refused(error: BaseException) -> str | None:
+    """The TLS alert, in words, if the server refused our client certificate; else ``None``."""
+    seen: set[int] = set()
+    stack = [error]
+    while stack:
+        e = stack.pop()
+        if id(e) in seen:
+            continue
+        seen.add(id(e))
+        if alert := _alert(e):
+            return alert
+        if isinstance(e, BaseExceptionGroup):
+            stack.extend(e.exceptions)
+        stack.extend(x for x in (e.__cause__, e.__context__) if x is not None)
+    return None
+
+
+async def diagnose_certificate(url: str, tls: TLS | None) -> str | None:
+    """After a failed HTTPS check: does the server refuse our client certificate, or want one?
+
+    Why: with TLS 1.3 a server checks the client certificate after the
+    handshake. Many servers (uvicorn among them) then close without an alert
+    we can read, and the request we were writing fails as a broken pipe, which
+    looks like any dropped connection. So this connects once more, to an
+    address the egress check approved in this task, finishes the handshake,
+    sends nothing and listens briefly: a server that accepts us waits for a
+    request; one that refuses us sends an alert or closes at once. Hosts
+    behind the company proxy aren't diagnosed.
+    """
+    parsed = httpx2.URL(url)
+    addresses = approved_addresses(parsed.host)
+    if parsed.scheme != "https" or not isinstance(addresses, tuple) or not addresses:
+        return None
+    context = tls.context() if tls else True
+    if context is True:
+        context = ssl.create_default_context()
+    address = addresses[0].split("%")[0]
+    return await asyncio.to_thread(_listen, address, parsed.port or 443, parsed.host, context)
+
+
+def _listen(address: str, port: int, host: str, context: ssl.SSLContext) -> str | None:
+    try:
+        with (
+            socket.create_connection((address, port), timeout=DIAGNOSE_S) as raw,
+            context.wrap_socket(raw, server_hostname=host) as connection,
+        ):
+            # The handshake finished. A server that accepts us now waits for a request.
+            try:
+                data = connection.recv(1)
+            except (ssl.SSLEOFError, ssl.SSLZeroReturnError):
+                return CLOSED_AFTER_HANDSHAKE
+    except ssl.SSLError as error:
+        # A closed connection *during* the handshake (a reset, an overloaded
+        # server) says nothing about our certificate; only a named alert does.
+        alert = _alert(error)
+        return f"The server refused the client certificate ({alert})" if alert else None
+    except OSError:  # a time-out included: the server is waiting for a request
+        return None
+    return None if data else CLOSED_AFTER_HANDSHAKE
 
 
 class TooLarge(httpx2.StreamError):
@@ -165,7 +260,7 @@ class _RefusedStream(httpx2.AsyncByteStream):
 def _transport(
     url: str,
     headers: dict[str, str],
-    ca_pem: str | None,
+    tls: TLS | None,
     timeout_s: float,
     status: StatusLog | None = None,
     size_limit: SizeLimit | None = None,
@@ -174,10 +269,10 @@ def _transport(
     if pooled:
 
         def factory(**kwargs) -> httpx2.AsyncClient:
-            return POOLS.client(url, ca_pem, **kwargs)
+            return POOLS.client(url, tls, **kwargs)
 
     else:
-        factory = make_http_client_factory(ca_pem)
+        factory = make_http_client_factory(tls)
 
     def with_timeout(headers=None, timeout=None, auth=None, **_ignored) -> httpx2.AsyncClient:
         # FastMCP asks for follow_redirects=True; we never follow them (ADR section 21),
@@ -227,7 +322,7 @@ def proxy_client(
     *,
     server_name: str,
     protocol: str | None,
-    ca_pem: str | None,
+    tls: TLS | None,
     timeout_s: float,
     status: StatusLog | None = None,
     size_limit: SizeLimit | None = None,
@@ -238,7 +333,7 @@ def proxy_client(
     headers, cookies, status log and MCP session are its own.
     """
     return ProxyClient(
-        _transport(url, headers, ca_pem, timeout_s, status, size_limit, pooled=True),
+        _transport(url, headers, tls, timeout_s, status, size_limit, pooled=True),
         forward_incoming_headers=False,
         mode=protocol_mode(protocol),
         sampling_handler=None,
@@ -261,14 +356,12 @@ def check_client(
     url: str,
     headers: dict[str, str],
     *,
-    ca_pem: str | None,
+    tls: TLS | None,
     timeout_s: float = 15.0,
     status: StatusLog | None = None,
 ) -> Client:
     """A client for health checks and tool listing: finds out which protocol the server speaks."""
-    return Client(
-        _transport(url, headers, ca_pem, timeout_s, status), mode="auto", timeout=timeout_s
-    )
+    return Client(_transport(url, headers, tls, timeout_s, status), mode="auto", timeout=timeout_s)
 
 
 def negotiated_protocol(client: Client) -> str:

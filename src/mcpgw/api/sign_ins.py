@@ -14,7 +14,9 @@ from mcpgw.names import check_name
 from mcpgw.registry.changes import record
 from mcpgw.registry.snapshot import _sign_in
 from mcpgw.sign_in import store
-from mcpgw.sign_in.service_token import Fetched, FetchError, fetch_token
+from mcpgw.sign_in.headers import sign
+from mcpgw.sign_in.renewal import SignInFailed
+from mcpgw.sign_in.service_token import Fetched, FetchError, credential, fetch_token
 from mcpgw.sign_in.types import ServiceTokenSettings, form_schemas, parse_settings
 
 router = APIRouter(prefix="/api/sign-ins", tags=["sign-ins"])
@@ -114,7 +116,8 @@ async def _test_new_secret(state, kind: str, settings: dict, secrets: dict | Non
     parsed = parse_settings({**settings, "type": kind})
     cleaned = store.clean_secrets(kind, parsed, secrets)
     try:
-        await _fetch_allowed(state, parsed, Secret(cleaned["values"]["client_secret"]))
+        secret = credential(parsed, {k: Secret(v) for k, v in cleaned["values"].items()})
+        await _fetch_allowed(state, parsed, secret)
     except (FetchError, EgressDenied) as error:
         raise HTTPException(
             400, f"The new secret didn't work, so the old one stays: {error}"
@@ -197,9 +200,16 @@ async def test_sign_in(name: str, session: Session, state: State, _: Admin) -> d
         raise HTTPException(404, f"No sign-in is called {name}.")
     snap = _sign_in(row, state.vault)
     if snap.type != "service_token":
+        # Reads the token file and the client certificate, as a call would.
+        try:
+            await sign(snap, state.keeper)
+        except SignInFailed as error:
+            return {"ok": False, "text": f"{str(error)[:1].upper()}{str(error)[1:]}."}
+        if snap.type == "token_file":
+            return {"ok": True, "text": f"Read a token from {snap.settings.path}."}
         return {"ok": True, "text": "Nothing to fetch for this type. Test a server that uses it."}
     try:
-        fetched = await _fetch_allowed(state, snap.settings, snap.values["client_secret"])
+        fetched = await _fetch_allowed(state, snap.settings, credential(snap.settings, snap.values))
     except EgressDenied as error:
         return {"ok": False, "text": f"The token URL is not allowed: {error}"}
     except FetchError as error:

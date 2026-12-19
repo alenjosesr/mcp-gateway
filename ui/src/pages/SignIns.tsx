@@ -10,7 +10,7 @@ import { ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, Dot, LoadingRows, Panel } from "../components/ui/primitives";
 import { ago, until } from "../lib/format";
 import { LIVE, useNow } from "../lib/live";
-import { cleanSettings, defaultsFor, fieldsOf, mergeDeep, secretKeys, TYPE_LABELS, type HeaderRow } from "../lib/schemaForm";
+import { cleanSettings, defaultsFor, fieldsOf, mergeDeep, secretKeys, TYPE_LABELS } from "../lib/schemaForm";
 
 export function SignInsPage() {
   const signIns = useQuery({ queryKey: ["sign-ins"], queryFn: () => get<SignInRow[]>("/api/sign-ins"), refetchInterval: LIVE });
@@ -36,7 +36,7 @@ export function SignInsPage() {
         </Panel>
       ) : signIns.data?.length === 0 ? (
         <Panel>
-          <Empty title="No sign-ins yet" text="A sign-in is made when you add a server that needs one: a client ID and secret, an API key, or a password." action={{ label: "Add a server", to: "/servers/new" }} />
+          <Empty title="No sign-ins yet" text="A sign-in is made when you add a server that needs one: a client ID and secret, an API key, a password or a token file." action={{ label: "Add a server", to: "/servers/new" }} />
         </Panel>
       ) : (
         <ul className="stagger grid gap-4">
@@ -138,6 +138,26 @@ function SignInCard({ s, onEdit, onDelete }: { s: SignInRow; onEdit: () => void;
             <dd className="font-mono text-[12.5px] text-ink">{String(settings.username ?? "")}</dd>
           </div>
         )}
+        {s.type === "token_file" && (
+          <div>
+            <dt className="text-muted">Token file</dt>
+            <dd className="[overflow-wrap:anywhere] font-mono text-[12.5px] text-ink">{String(settings.path ?? "")}</dd>
+          </div>
+        )}
+        {s.type === "service_token" && settings.send_credentials === "private_key_jwt" && (
+          <div>
+            <dt className="text-muted">Proves who it is with</dt>
+            <dd className="text-ink">a signed assertion ({String(settings.signing_alg ?? "RS256")})</dd>
+          </div>
+        )}
+        {(Boolean(settings.client_cert_pem) || Boolean(settings.client_cert_file)) && (
+          <div>
+            <dt className="text-muted">Client certificate</dt>
+            <dd className="[overflow-wrap:anywhere] text-ink">
+              {settings.client_cert_file ? <span className="font-mono text-[12.5px]">{String(settings.client_cert_file)}</span> : "pasted, key stored encrypted"}
+            </dd>
+          </div>
+        )}
         <div>
           <dt className="text-muted">Token</dt>
           <dd className="text-ink">
@@ -145,6 +165,8 @@ function SignInCard({ s, onEdit, onDelete }: { s: SignInRow; onEdit: () => void;
               <span className={new Date(s.token.expires_at).getTime() < now ? "text-bad" : undefined}>expires {until(s.token.expires_at, now)}</span>
             ) : s.type === "service_token" ? (
               "none held right now"
+            ) : s.type === "token_file" ? (
+              "read from the file on each call"
             ) : (
               "not needed"
             )}
@@ -193,7 +215,7 @@ function EditSignIn({ row, onClose }: { row: SignInRow; onClose: () => void }) {
       patch(`/api/sign-ins/${enc(row.name)}`, {
         settings: cleanSettings(fields, current ?? {}),
         secrets: Object.keys(secrets).length
-          ? Object.fromEntries(Object.entries(secrets).filter(([k]) => secretKeys(types.data![row.type].secrets, (current?.extra_headers as HeaderRow[] | undefined)).includes(k)))
+          ? Object.fromEntries(Object.entries(secrets).filter(([k]) => secretKeys(types.data![row.type].secrets, current ?? undefined).includes(k)))
           : null,
       }),
     onSuccess: () => {
@@ -225,7 +247,7 @@ function EditSignIn({ row, onClose }: { row: SignInRow; onClose: () => void }) {
             secretsOptional
             secretsHelp={
               row.type === "service_token"
-                ? "Leave empty to keep the stored secret. A new secret is tested first; if the test fails, the old one stays."
+                ? "Leave empty to keep the stored secrets. A new secret or key is tested first; if the test fails, the old one stays. To replace secrets, enter all of them."
                 : "Leave empty to keep the stored secret. To replace secrets, enter all of them."
             }
           />

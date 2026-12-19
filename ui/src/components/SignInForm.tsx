@@ -11,6 +11,7 @@ import { Button, Checkbox, cx, Field, Input, Select, Textarea } from "./ui/primi
 import {
   byOrder,
   fieldsOf,
+  MULTILINE_SECRETS,
   PRIMARY,
   SECRET_LABELS,
   secretKeys,
@@ -73,7 +74,7 @@ export function SignInFields({
   const fields = fieldsOf(schema);
   const primary = fields.filter((f) => PRIMARY[type].includes(f.key));
   const rest = fields.filter((f) => !PRIMARY[type].includes(f.key)).sort(byOrder);
-  const keys = secretKeys(types[type].secrets, settings.extra_headers as HeaderRow[] | undefined);
+  const keys = secretKeys(types[type].secrets, settings);
   const set = (key: string, v: unknown) => onSettings({ ...settings, [key]: v });
 
   return (
@@ -103,7 +104,9 @@ export function SignInFields({
             <span>
               <span className="font-medium text-ink">More settings</span>
               <span className="ml-2 text-[12.5px] text-muted">
-                {type === "service_token" ? "field names, where the token is in the answer, extra headers, certificate" : "extra headers, certificate"}
+                {type === "service_token"
+                  ? "how the secret is sent, field names, where the token is in the answer, extra headers, certificates"
+                  : "extra headers, certificates"}
               </span>
             </span>
           }
@@ -135,6 +138,13 @@ export function SecretInput({
   const meta = name.startsWith("header:")
     ? { label: `Value of the secret header ${name.slice(7)}` }
     : SECRET_LABELS[name] ?? { label: name };
+  if (MULTILINE_SECRETS.has(name)) {
+    return (
+      <Field label={meta.label} optional={optional} help={help ?? meta.help ?? "Stored encrypted. Nobody can read it back, including you."}>
+        {(p) => <Textarea {...p} mono autoComplete="off" spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} placeholder="-----BEGIN PRIVATE KEY-----" />}
+      </Field>
+    );
+  }
   return (
     <Field label={meta.label} optional={optional} help={help ?? meta.help ?? "Stored encrypted. Nobody can read it back, including you."}>
       {(p) => (
@@ -177,7 +187,7 @@ function FieldInput({ spec, value, onChange }: { spec: FieldSpec; value: unknown
     case "text":
       return (
         <Field label={spec.label} help={spec.help} optional={!spec.required}>
-          {(p) => <Textarea {...p} mono value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" />}
+          {(p) => <Textarea {...p} mono spellCheck={false} value={String(value ?? "")} onChange={(e) => onChange(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" />}
         </Field>
       );
     case "object":

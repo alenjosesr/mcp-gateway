@@ -59,7 +59,17 @@ describe("schema form", () => {
   });
 
   it("asks for one secret per secret header", () => {
-    expect(secretKeys(["client_secret"], [{ name: "X-Key", secret: true, value: null }, { name: "X-Plain", secret: false, value: "a" }])).toEqual(["client_secret", "header:X-Key"]);
+    expect(secretKeys(["client_secret"], { extra_headers: [{ name: "X-Key", secret: true, value: null }, { name: "X-Plain", secret: false, value: "a" }] })).toEqual(["client_secret", "header:X-Key"]);
+  });
+
+  it("asks for a private key instead of a client secret for a signed assertion", () => {
+    expect(secretKeys(["client_secret"], { send_credentials: "private_key_jwt" })).toEqual(["private_key"]);
+    expect(secretKeys(["client_secret"], { send_credentials: "basic" })).toEqual(["client_secret"]);
+  });
+
+  it("asks for the key of a pasted client certificate, not of certificate files", () => {
+    expect(secretKeys(["value"], { client_cert_pem: "-----BEGIN CERTIFICATE-----" })).toEqual(["value", "client_key"]);
+    expect(secretKeys(["value"], { client_cert_pem: " ", client_cert_file: "a/tls.crt" })).toEqual(["value"]);
   });
 
   it("merges stored settings over defaults", () => {

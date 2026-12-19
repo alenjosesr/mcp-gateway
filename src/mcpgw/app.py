@@ -38,7 +38,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Res
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST
 
-from mcpgw import __version__, telemetry
+from mcpgw import __version__, egress, secret_files, telemetry
 from mcpgw.api import activity, approvals, apps, auth, servers, sign_ins, system
 from mcpgw.api.deps import ControlState
 from mcpgw.crypto import Vault
@@ -222,6 +222,9 @@ def create_app(settings: Settings) -> FastAPI:
     """Build the application for the configured role."""
     setup_logging()
     telemetry.setup()
+    # Process-wide, like the environment they come from (ADR section 18).
+    egress.use_proxy(settings.proxy)
+    secret_files.use_folder(settings.secrets_dir)
     vault = Vault.from_file(settings.encryption_keys_file)
     db = Database.connect(settings)
     copy_id = settings.copy_id or socket.gethostname()
