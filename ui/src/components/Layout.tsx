@@ -99,7 +99,7 @@ export function Layout({ auth, children }: { auth: AuthState; children: ReactNod
       </a>
       <div className="relative z-10 flex min-h-screen flex-col lg:flex-row">
         {/* Narrow screens: a slim top bar with the logo and the menu button. */}
-        <header className="glass sticky top-2 z-30 mx-3 mt-3 flex items-center justify-between gap-3 py-2 pl-3 pr-2 lg:hidden">
+        <header className="glass glass-strong sticky top-2 z-30 mx-3 mt-3 flex items-center justify-between gap-3 py-2 pl-3 pr-2 lg:hidden">
           <Brand compact />
           <button
             type="button"

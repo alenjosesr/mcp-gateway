@@ -11,9 +11,10 @@ npm run dev        # Vite on :5173; proxies /api and /mcp to http://localhost:80
 npm test           # unit tests (vitest): diff, schema form, formatting, API client
 npm run e2e        # end-to-end tests in Google Chrome against a running gateway
 npm run gen:api    # regenerate src/api/schema.d.ts from a running backend
+../scripts/check-api-types.sh --write   # the same without a backend (CI checks it)
 ```
 
-`gen:api` reads `http://localhost:8095/api/openapi.json`; set `MCPGW_OPENAPI` for another address. It runs openapi-typescript from `tools/`, a small workspace with its own lockfile that pins openapi-typescript 7.13.0 and TypeScript 5.9.3, because the UI's TypeScript 7 has no JavaScript compiler API (build log 7 below). Regenerate after changing a request model in `src/mcpgw/api/`; `types.ts` re-exports the request types from it and holds the hand-written response types.
+`gen:api` reads `http://localhost:8095/api/openapi.json`; set `MCPGW_OPENAPI` for another address. It runs openapi-typescript from `tools/`, a small workspace with its own lockfile that pins openapi-typescript 7.13.0 and TypeScript 5.9.3, because the UI's TypeScript 7 has no JavaScript compiler API (build log 7 below). Regenerate after changing a request model in `src/mcpgw/api/`. `scripts/check-api-types.sh` builds the description in-process (no server, no database) and runs the same locked generator; CI runs it and fails when the committed file differs, and `--write` regenerates it; `types.ts` re-exports the request types from it and holds the hand-written response types.
 
 If you browse through Vite (`npm run dev`), start the backend with `MCPGW_ALLOWED_HOSTS=localhost:5173`. The backend checks the Host header. The simpler way is to run `npm run build` and browse the backend directly.
 

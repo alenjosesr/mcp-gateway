@@ -109,7 +109,7 @@ async def test_server_error_mentioning_401_is_not_a_refused_token(stack, samples
     assert samples.token_stats()["fetches"] == before
 
     async def logged():
-        rows = stack.api("GET", "/api/activity/calls", params={"app": "careful"}).json()
+        rows = stack.api("GET", "/api/activity/calls", params={"app": "careful"}).json()["items"]
         row = next((r for r in rows if r["tool"] == "fail_with_text"), None)
         return (
             row
@@ -136,7 +136,7 @@ async def test_a_huge_tool_name_does_not_stop_the_call_log(stack, key):
         await c.call_tool("tickets_get_ticket", {"number": 3})
 
     async def both_logged():
-        rows = stack.api("GET", "/api/activity/calls", params={"app": "careful"}).json()
+        rows = stack.api("GET", "/api/activity/calls", params={"app": "careful"}).json()["items"]
         long = [r for r in rows if r["tool"] and r["tool"].startswith("xxx")]
         normal = [r for r in rows if r["tool"] == "get_ticket"]
         return long and len(long[0]["tool"]) <= 200 and normal
