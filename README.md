@@ -48,13 +48,15 @@ Claude Code to it.
   many tokens their definitions take in the model's context (an estimate: 4
   characters of JSON per token), which tools it never calls, and one click to
   take them out of its rules. Overview flags apps past 50 tools or about 30k
-  tokens, where models start picking the wrong tool.
+  tokens, where models start picking the wrong tool. Rules for some groups
+  count in full: the figures are for the longest list anyone using the app gets.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
 - **Notifications.** Slack or any webhook hears when tools wait for review
   (with a link to Approvals), when a server goes down or comes back, when a
   sign-in keeps being refused, and when an app key is about to expire. Set up
   under Settings, with a test button and each channel's delivery status.
+  Webhooks are signed, so a receiver can check they came from the gateway.
 - **Try it.** Why an app can or can't call a tool, step by step. When it may,
   an admin can run the tool as that app, through the same checks as the app's
   own calls (rules, limits, result cap, sign-in). It always asks first and
@@ -203,8 +205,8 @@ that shows the plan on a pull request and applies it on `main`, with two keys:
   restricted to the `main` branch, optionally with required reviewers, never
   as a repository secret, so no workflow on another branch can read it.
 
-The workflow pins its actions to full commits and never uses
-`pull_request_target`.
+The workflow pins its actions and mcp-gateway itself to full commits, runs
+`mcpgw` from its lockfile, and never uses `pull_request_target`.
 
 
 ```sh
@@ -215,12 +217,17 @@ mcpgw propose tickets --url https://tickets.staging.example.com/mcp   # review t
 mcpgw export -o approved.lock.yaml    # the approved tool definitions, the same text every time
 ```
 
-`mcpgw` comes with the gateway's Python package; in a pipeline,
-`uvx --from git+https://github.com/alenjosesr/mcp-gateway mcpgw ...` runs it
-without installing anything (pin a tag or commit). Exit codes: 0 done, 1 the files or the key are wrong
+`mcpgw` comes with the gateway's Python package. A pipeline holds an admin
+key, so it runs `mcpgw` from a checkout of mcp-gateway at a full commit, with
+`uv run --locked --no-dev --project <checkout> mcpgw ...`: every dependency is
+then the locked version with its hash, never one published since (the example
+workflow checks the commit and does this). Exit codes: 0 done, 1 the files or the key are wrong
 (each problem names the file and line, and nothing is changed), 2 wrong
 command line, 3 the gateway can't be reached, 4 `propose --fail-if-pending`
 while definitions wait for review.
+The admin key goes only to an `https://` `MCPGW_URL`, or to plain `http://`
+on this computer (`localhost`, `127.0.0.0/8`, `::1`); anything else needs
+`--insecure-http` and prints a warning.
 
 - **Admin keys** (`mgwa_…`) are made by an admin under Settings › Admin keys
   (viewers can see them, not make or revoke them), shown once, stored as a
@@ -240,6 +247,12 @@ while definitions wait for review.
   addresses are public. An internal host, an IP address or plain HTTP needs an
   admin to allow that host for the source first (Settings › Allowed hosts,
   *Sources*). An address another source registered can't be registered again.
+- **Servers from files are always reviewed.** A file can't set
+  `on_change: accept` (new tools approved automatically), or a team could
+  approve its own tools; only the local setup allows it. An admin can choose
+  it for a test server on the server's page, and files that leave
+  `on_change` out keep that choice, until the files (or anyone) change the
+  server's address or sign-in: then it is back to review.
 - **An admin can switch any entry off**, and `apply` never switches it back
   on. `--prune` switches entries that left the files to *pruned* (never
   deletes them), and `apply` switches them on again when they return. Pruned
@@ -256,6 +269,7 @@ checks without starting.
 | Variable | Default | What |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN` |
+| `MCPGW_DATABASE_URL_FILE` | | A file holding that address instead, such as a mounted Secret, so the password isn't in the environment. Set one of the two |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required | One Fernet key per line, newest first. `mcpgw keygen` makes one |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use. Must be HTTPS unless it is `localhost` |
 | `MCPGW_ROLE` | `all` | `gateway`, `control` or `all` |
@@ -290,7 +304,7 @@ checks without starting.
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
-| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy to the proxy's own addresses (never `*` when other pods can reach the gateway: they could claim any address), or wrong passwords from anyone slow down everyone behind it |
 
 The `mcpgw apply`, `propose` and `export` commands read `MCPGW_URL` (the
 gateway's address) and `MCPGW_ADMIN_KEY` (or `--key-file`).
@@ -316,6 +330,10 @@ tokens with the client credentials grant. App keys keep working.
   Entra ID: the group's object ID). Such a rule never matches an app key or a
   token without a person. Entra ID leaves the groups out when a person is in
   more than 200; those people then match no group rule.
+- **Upgrading from 1.1:** finish the rollout before you set up company
+  tokens or groups, and never edit app rules on a 1.1 copy during a rollback.
+  1.1 doesn't know groups and saves a group rule as a rule for everyone
+  ([docs/upgrading.md](docs/upgrading.md)).
 - Tokens made for `/mcp` never work on the admin API.
 
 | Preset | Client ID | A person when |
@@ -363,6 +381,10 @@ way in when the company login is down, with the password from
 
 Nothing made for `/mcp` works on the console or its API (app keys and company
 tokens alike), and the console's session cookie never works on `/mcp`.
+
+Sessions are stored so that 1.1 copies can't read them: during a rolling
+upgrade or a rollback, a 1.1 copy shows the login page instead of taking a
+viewer for the admin ([docs/upgrading.md](docs/upgrading.md)).
 
 **Keycloak example.** In the realm the gateway already uses for
 `MCPGW_OIDC_ISSUER`, create a client for the console:
@@ -417,6 +439,25 @@ To change the encryption key: add the new key at the top of the file and
 restart the copies (they decrypt with either key, and encrypt with the first).
 Then run `mcpgw rotate-key` to re-encrypt every stored secret with it, and
 remove the old key.
+
+### Checking a webhook's signature
+
+A webhook channel gets a signing secret when it is saved (shown once; make a
+new one under Edit), unless you bring your own or turn signing off. Each
+message then carries `X-MCPGW-Timestamp` (Unix seconds) and
+`X-MCPGW-Signature: v1=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with
+the secret. Check it against the raw body, before parsing the JSON, and refuse
+old timestamps so a recorded message can't be replayed:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
+    expected = "v1=" + hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature) and abs(time.time() - int(timestamp)) < 300
+```
+
+Slack channels aren't signed: a Slack webhook address is itself the secret.
 
 ## Develop
 

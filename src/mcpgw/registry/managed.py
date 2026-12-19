@@ -7,6 +7,8 @@ what ``--prune`` switched off). So the admin may also switch it on again, but
 only from their own ``off``: a ``pruned`` entry returns through the files.
 Deleting is for pruned entries only; deleting one that is still in the files
 would let the next ``apply`` create it again, switched on, past the admin's off.
+An admin may also set a server's ``on_change``, because files can't choose
+``accept`` (new tools approved unseen) themselves; see ``registry.apply``.
 """
 
 from __future__ import annotations

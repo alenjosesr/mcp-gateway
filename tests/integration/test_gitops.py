@@ -9,6 +9,7 @@ this module build on each other in file order, like the pipeline would.
 
 from __future__ import annotations
 
+import copy
 import os
 import subprocess
 import sys
@@ -323,6 +324,172 @@ async def test_a_plan_key_shows_the_plan_and_can_change_nothing(
         headers={"Authorization": f"Bearer {plan}"},
     )
     assert r.status_code == 403 and "may not propose" in r.json()["detail"]
+
+
+def _as_applied(samples, **servers) -> dict[str, dict]:
+    """The files as the tests above left them, with extra fields on named servers."""
+    content = files_for(
+        samples,
+        docs_title="Company docs",
+        rules=[
+            {"server": "tickets", "tools": ["get_ticket"]},
+            {"server": "docs", "tools": "all-approved"},
+        ],
+    )
+    for server in content["servers.yaml"]["servers"]:
+        server.update(servers.get(server["name"], {}))
+    return content
+
+
+async def test_files_cannot_approve_their_own_tools_with_on_change_accept(
+    gstack, key, samples, tmp_path_factory, pg
+):
+    # The attack: a team's file sets on_change: accept, then a new tool arrives.
+    accept = {"on_change": "accept"}
+    content = _as_applied(samples, tickets=accept)
+    new = {"name": "tickets-2", "url": f"http://127.0.0.1:{samples.docs_port}/v2", **accept}
+    content["servers.yaml"]["servers"].append({**new, "allow_http": True})
+    folder = write_folder(tmp_path_factory.mktemp("gitops"), content)
+    run = mcpgw(gstack, key, "apply", "-f", str(folder))
+    assert run.returncode == 1, run.stdout
+    refused = "on_change: accept needs an admin; servers from files are always reviewed"
+    assert run.stderr.count(refused) == 2, run.stderr  # a changed server and a new one
+    assert f"servers.yaml:8: {refused}" in run.stderr
+    assert "Nothing was changed" in run.stderr
+    on_change = "SELECT name, on_change FROM server WHERE source = 'support-platform' ORDER BY 1"
+    assert db(gstack, pg, on_change).split() == ["docs|review", "tickets|review"]
+
+    proposer = admin_key(gstack, permissions=["propose"])
+    tool = {"name": "delete_everything", "description": "Deletes it all.", "inputSchema": {}}
+    r = httpx2.post(
+        gstack.url() + "/api/propose",
+        json={"server": "tickets", "url": "https://staging.invalid/mcp", "tools": [tool]},
+        headers={"Authorization": f"Bearer {proposer}"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["tools"] == [
+        {"tool": "delete_everything", "state": "pending", "new": True, "refuses_old_inputs": []}
+    ]
+    waiting = [a for a in gstack.api("GET", "/api/approvals").json() if a["server"] == "tickets"]
+    assert [a["tool"] for a in waiting] == ["delete_everything"]
+    r = gstack.api("POST", f"/api/approvals/{waiting[0]['id']}/reject", json={})
+    assert r.status_code == 200, r.text
+
+    # An admin may choose accept in the UI. Files that leave on_change out keep it,
+    # files that say accept then match it, and files may always ask for review.
+    r = gstack.api("PATCH", "/api/servers/tickets", json={"on_change": "accept"})
+    assert r.status_code == 200, r.text
+    for content in (_as_applied(samples), _as_applied(samples, tickets=accept)):
+        run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, content)))
+        assert run.returncode == 0 and "No changes" in run.stdout, run.stdout + run.stderr
+    assert "tickets|accept" in db(gstack, pg, on_change).split()
+    review = _as_applied(samples, tickets={"on_change": "review"})
+    run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, review)))
+    assert run.returncode == 0 and "on_change: accept -> review" in run.stdout, run.stdout
+    assert "tickets|review" in db(gstack, pg, on_change).split()
+
+
+async def test_an_admins_accept_ends_when_the_server_moves(
+    gstack, key, samples, tmp_path_factory, pg, secrets_dir
+):
+    # Accept was chosen for one address and sign-in. A team that points the server
+    # somewhere else must not keep it, or the new address's tools are approved unseen.
+    folder = tmp_path_factory.mktemp("gitops")
+    on_change = "SELECT name, on_change FROM server WHERE name IN ('tickets', 'docs') ORDER BY 1"
+    last_why = (
+        "SELECT after->>'why' FROM change_log WHERE kind = 'server' AND name = '{}' "
+        "ORDER BY id DESC LIMIT 1"
+    )
+    proposer = admin_key(gstack, permissions=["propose"])
+    tickets = f"http://127.0.0.1:{samples.tickets_port}/mcp"
+    redefined = _as_applied(samples)  # same sign-in name, other settings
+    redefined["sign-ins.yaml"]["sign_ins"][0]["settings"]["client_id"] = "support-platform-v2"
+    cases = (
+        ("address", _as_applied(samples, tickets={"url": tickets + "?v=2"})),
+        ("sign-in", _as_applied(samples, tickets={"sign_in": "docs-key"})),
+        ("sign-in tickets-token", redefined),
+    )
+    for i, (moved, content) in enumerate(cases):
+        r = gstack.api("PATCH", "/api/servers/tickets", json={"on_change": "accept"})
+        assert r.status_code == 200, r.text
+        if moved != "sign-in tickets-token":  # files can't keep accept while moving it
+            keep = copy.deepcopy(content)
+            keep["servers.yaml"]["servers"][0]["on_change"] = "accept"
+            run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, keep)))
+            assert run.returncode == 1 and "on_change: accept needs an admin" in run.stderr
+        run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, content)))
+        why = f"auto-accept switched off: {moved} changed by {SOURCE}"
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert "on_change: accept -> review" in run.stdout and f"why: {why}" in run.stdout
+        assert db(gstack, pg, on_change).split() == ["docs|review", "tickets|review"], moved
+        assert db(gstack, pg, last_why.format("tickets")) == why
+        # A new tool from the new address waits for review.
+        tool = {"name": f"drop_{i}", "inputSchema": {}}
+        r = httpx2.post(
+            gstack.url() + "/api/propose",
+            json={"server": "tickets", "url": tickets, "tools": [tool]},
+            headers={"Authorization": f"Bearer {proposer}"},
+        )
+        assert r.status_code == 200 and r.json()["tools"][0]["state"] == "pending", r.text
+        item = next(
+            a for a in gstack.api("GET", "/api/approvals").json() if a["tool"] == tool["name"]
+        )
+        assert gstack.api("POST", f"/api/approvals/{item['id']}/reject").status_code == 200
+        run = mcpgw(gstack, key, "apply", "-f", str(write_folder(folder, _as_applied(samples))))
+        assert run.returncode == 0, run.stdout + run.stderr
+
+    # A new secret value behind the same reference is a rotation, not a move.
+    assert gstack.api("PATCH", "/api/servers/docs", json={"on_change": "accept"}).status_code == 200
+    refreshes = "SELECT count(*) FROM change_log WHERE action = 'refresh-secret'"
+    before = int(db(gstack, pg, refreshes))
+    path = secrets_dir / SOURCE / "docs-key"
+    path.write_text("a-rotated-key\n")
+    try:
+
+        async def rotated(n=1):
+            return int(db(gstack, pg, refreshes)) >= before + n
+
+        await eventually(rotated, timeout=15)
+        assert db(gstack, pg, on_change).split() == ["docs|accept", "tickets|review"]
+    finally:
+        path.write_text(SAMPLE_DOCS_KEY + "\n")
+    await eventually(lambda: rotated(2), timeout=15)
+    assert db(gstack, pg, on_change).split() == ["docs|accept", "tickets|review"]
+    assert gstack.api("PATCH", "/api/servers/docs", json={"on_change": "review"}).status_code == 200
+
+    # The same in the UI: a new address ends accept, unless the admin chooses it again.
+    body = {"name": "ui-accept", "url": tickets, "allow_http": True, "on_change": "accept"}
+    assert gstack.api("POST", "/api/servers", json=body).status_code == 201
+    r = gstack.api("PATCH", "/api/servers/ui-accept", json={"url": tickets + "?v=2"})
+    assert r.status_code == 200, r.text
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "review"
+    assert (
+        db(gstack, pg, last_why.format("ui-accept"))
+        == "auto-accept switched off: address changed by admin"
+    )
+    again = {"url": tickets + "?v=3", "on_change": "accept"}
+    assert gstack.api("PATCH", "/api/servers/ui-accept", json=again).status_code == 200
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "accept"
+    # A sign-in edited in the UI is another sign-in too, for every accept server using it.
+    key_body = {"name": "ui-key", "type": "fixed", "settings": {"header": "X-Api-Key"}}
+    r = gstack.api("POST", "/api/sign-ins", json={**key_body, "secrets": {"value": "k1"}})
+    assert r.status_code == 201, r.text
+    use = {"sign_in": "ui-key", "secrets": {"value": "k1"}, "on_change": "accept"}
+    r = gstack.api("PATCH", "/api/servers/ui-accept", json=use)
+    assert r.status_code == 200, r.text
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "accept"
+    r = gstack.api("PATCH", "/api/sign-ins/ui-key", json={"secrets": {"value": "k2"}})
+    assert r.status_code == 200, r.text  # a new secret is a rotation
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "accept"
+    r = gstack.api("PATCH", "/api/sign-ins/ui-key", json={"settings": {"header": "X-Other"}})
+    assert r.status_code == 200, r.text
+    assert gstack.api("GET", "/api/servers/ui-accept").json()["on_change"] == "review"
+    assert (
+        db(gstack, pg, last_why.format("ui-accept"))
+        == "auto-accept switched off: sign-in ui-key changed by admin"
+    )
+    assert gstack.api("DELETE", "/api/servers/ui-accept").status_code == 200
+    assert gstack.api("DELETE", "/api/sign-ins/ui-key").status_code == 200
 
 
 async def test_an_admin_can_switch_a_file_entry_off_but_not_edit_it_and_apply_keeps_it_off(
@@ -813,3 +980,79 @@ async def test_export_writes_the_approved_state_the_same_way_every_time(gstack, 
     assert "made-in-ui" not in first.read_text()
     run = mcpgw(gstack, key, "export", "--source", "team-b")
     assert run.returncode == 1 and "can export only that source" in run.stderr
+
+
+async def test_applies_of_two_sources_at_once_wait_for_each_other(gstack):
+    # Both add the same public host: without the shared lock, both insert it (a 500),
+    # or the second overwrites the first one's source on it.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    teams = ("team-x", "team-y")
+    keys = {t: admin_key(gstack, t) for t in teams}
+    rounds = 6
+    start = Barrier(len(teams))
+
+    def apply(team: str, n: int) -> httpx2.Response:
+        doc = {
+            "source": team,
+            "servers": [
+                {
+                    "name": f"{team}-{n}",
+                    "url": f"https://shared-{n}.invalid/{team}",
+                    "host_kind": "public",
+                }
+            ],
+        }
+        start.wait(timeout=30)
+        return httpx2.post(
+            gstack.url() + "/api/apply",
+            json=doc,
+            headers={"Authorization": f"Bearer {keys[team]}"},
+            timeout=60,
+        )
+
+    with ThreadPoolExecutor(len(teams)) as pool:
+        for n in range(rounds):
+            results = list(pool.map(apply, teams, [n] * len(teams)))
+            assert [r.status_code for r in results] == [200, 200], [r.text for r in results]
+    allowed = hosts(gstack)
+    for n in range(rounds):
+        assert sorted(allowed[f"shared-{n}.invalid"]["sources"]) == list(teams)
+
+
+async def test_propose_cannot_flood_the_approval_queue(gstack, pg):
+    proposer = admin_key(gstack, permissions=["propose"])
+
+    def propose(prefix: str, n: int) -> httpx2.Response:
+        tools = [{"name": f"{prefix}_{i}", "inputSchema": {}} for i in range(n)]
+        return httpx2.post(
+            gstack.url() + "/api/propose",
+            json={"server": "docs", "url": "https://staging.invalid/mcp", "tools": tools},
+            headers={"Authorization": f"Bearer {proposer}"},
+            timeout=60,
+        )
+
+    pending = (
+        "SELECT count(*) FROM tool_definition "
+        "WHERE state = 'pending' AND original_name LIKE 'flood%'"
+    )
+    try:
+        assert propose("flood_a", 300).status_code == 200
+        r = propose("flood_b", 300)
+        assert r.status_code == 409, r.text[:300]
+        assert "would have 600 definitions waiting for review; at most 500" in r.json()["detail"]
+        assert db(gstack, pg, pending) == "300"  # nothing of the second one was kept
+        # Proposing the same names again replaces them; the queue doesn't grow.
+        assert propose("flood_a", 300).status_code == 200
+        assert db(gstack, pg, pending) == "300"
+        # Two at once can't both pass the cap: one waits for the other.
+        db(gstack, pg, "DELETE FROM tool_definition WHERE original_name LIKE 'flood%'")
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(2) as pool:
+            both = list(pool.map(propose, ["flood_c", "flood_d"], [300, 300]))
+        assert sorted(r.status_code for r in both) == [200, 409], [r.text[:200] for r in both]
+        assert db(gstack, pg, pending) == "300"
+    finally:
+        db(gstack, pg, "DELETE FROM tool_definition WHERE original_name LIKE 'flood%'")

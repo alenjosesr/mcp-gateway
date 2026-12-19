@@ -346,6 +346,19 @@ async def test_a_company_user_called_admin_is_not_the_local_admin(tmp_path, logi
     assert person.username == "Admin (company login)"
 
 
+async def test_a_long_subject_fits_the_session_and_the_change_log(tmp_path, login):
+    console = make(tmp_path, login)
+    short = await finish(console, login, preferred_username=None, email=None, sub="u-42")
+    assert short.username == "u-42"
+    long = "x" * 500
+    person = await finish(console, login, preferred_username=None, email=None, sub=long)
+    assert person.username == "sub:" + hashlib.sha256(long.encode()).hexdigest()[:40]
+    assert len(person.username) <= 200 and len(person.display_name) <= 200
+    # Two long subjects that start alike are still two people.
+    other = await finish(console, login, preferred_username=None, email=None, sub=long + "y")
+    assert other.username != person.username
+
+
 async def test_logout_url(tmp_path, login):
     console = make(tmp_path, login)
     assert console.logout_url() is None  # nothing read yet

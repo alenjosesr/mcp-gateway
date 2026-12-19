@@ -41,6 +41,7 @@ import contextvars
 import ipaddress
 import re
 import socket
+import string
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -54,9 +55,12 @@ from mcpgw.tls import TLS
 
 #: Names Podman and Docker give "this computer" inside a container.
 LOCAL_HOST_NAMES = {"host.containers.internal", "host.docker.internal"}
+#: Cloud metadata services outside link-local space: AWS IPv6, GCP IPv6 and
+#: Alibaba Cloud. (169.254.169.254 is link-local anyway; listed for clarity.)
 _METADATA = {
     ipaddress.ip_address("169.254.169.254"),
     ipaddress.ip_address("fd00:ec2::254"),
+    ipaddress.ip_address("fd20:ce::254"),
     ipaddress.ip_address("100.100.100.200"),
 }
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
@@ -118,9 +122,12 @@ def normalise_url(url: str) -> str:
     """One spelling per address, to tell whether two addresses name the same server.
 
     Lowercase scheme and host, no trailing dot on the host, no default port,
-    ``//`` collapsed, no trailing ``/``, no fragment. The query stays as it is.
-    Store the address as it was given; compare this. Raises ``ValueError`` for
-    an address with a user name or password in it (``https://user:pw@host``):
+    escapes of unreserved characters decoded (``%6D`` is ``m``) and the others
+    in lowercase, dot segments removed (``/a/../mcp`` is ``/mcp``, RFC 3986
+    section 5.2.4), ``//`` collapsed, no trailing ``/``, and no query or
+    fragment: ``/mcp?team=b`` is the same server as ``/mcp``. Store the
+    address as it was given; compare this. Raises ``ValueError`` for an
+    address with a user name or password in it (``https://user:pw@host``):
     those belong in a sign-in, and ``@`` is a classic way to hide the real host.
     """
     parts = urlsplit(url.strip())
@@ -132,8 +139,25 @@ def normalise_url(url: str) -> str:
     netloc = f"[{host}]" if ":" in host else host
     if port is not None and port != _DEFAULT_PORT.get(scheme):
         netloc += f":{port}"
-    path = re.sub(r"/{2,}", "/", parts.path).rstrip("/")
-    return urlunsplit((scheme, netloc, path, parts.query, ""))
+    # Escapes first, so %2E%2E is a dot segment too; empty segments are "//".
+    path = _ESCAPE.sub(_unescape_unreserved, parts.path)
+    segments: list[str] = []
+    for segment in path.split("/"):
+        if segment == "..":
+            if segments:
+                segments.pop()
+        elif segment not in ("", "."):
+            segments.append(segment)
+    return urlunsplit((scheme, netloc, "/" + "/".join(segments) if segments else "", "", ""))
+
+
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
+
+
+def _unescape_unreserved(match: re.Match) -> str:
+    char = chr(int(match.group(1), 16))
+    return char if char in _UNRESERVED else match.group(0).lower()
 
 
 def address_in_disguise(host: str) -> bool:

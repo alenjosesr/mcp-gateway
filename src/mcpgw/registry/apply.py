@@ -16,6 +16,14 @@ Why this exists: ADR section 7, "Files and the UI don't fight". The rules:
   Settings first. Apply never changes a host's kind or plain-HTTP choice, and
   ``prune`` takes the source off the hosts its files no longer use, never
   deleting the host.
+* **Servers from files are always reviewed.** A file may not set
+  ``on_change: accept`` (new tools approved automatically), so a team can't
+  approve its own tools. Only the local setup allows it, or an admin who
+  switches that server to ``accept`` in the UI. A file that leaves
+  ``on_change`` out leaves the admin's choice alone, and a file may always
+  ask for ``review``. The admin's ``accept`` holds for the address and
+  sign-in it was chosen for: a file that changes either switches it back to
+  ``review``, or a team could point the server somewhere else.
 * An app's rules are replaced as a whole.
 * ``prune`` switches entries of the source that are missing from the files to
   ``pruned`` (never deletes them), and ``apply`` switches a ``pruned`` entry
@@ -30,7 +38,9 @@ Why this exists: ADR section 7, "Files and the UI don't fight". The rules:
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -116,6 +126,7 @@ class Applier:
         self.problems: list[dict] = []
         self.notes: list[dict] = []
         self.changes: dict[tuple[str, str], Change] = {}
+        self.dns: dict[str, str | None] = {}  # host → why it fails the address check
 
     def _problem(self, loc: list, msg: str) -> None:
         self.problems.append({"loc": loc, "msg": msg})
@@ -133,8 +144,13 @@ class Applier:
         if self.problems:
             raise files.Problems(self.problems)
 
-    async def run(self, raw: Any, *, prune: bool) -> Result:
-        """Check everything, then change what differs. Raises ``files.Problems``."""
+    async def run(self, raw: Any, *, prune: bool, dry_run: bool = False) -> Result:
+        """Check everything, then change what differs. Raises ``files.Problems`` or ``Busy``.
+
+        The slow part (DNS for the hosts the files may add) runs before the lock,
+        which then covers only the reads and writes of shared rows. A dry run
+        takes no lock: its plan may be a moment old, and it never blocks an apply.
+        """
         doc = files.parse(raw)
         src = self.source = doc.source
         if src != self.key.source:
@@ -150,10 +166,20 @@ class Applier:
         self.problems = files.check(doc)
         self._fail_if_problems()
         self.users = files.used_by(doc)
-        # Two applies of one source at once would interleave; they wait instead.
-        await self.session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"mcpgw-apply:{src}"}
-        )
+        self.wanted_hosts = self._wanted_hosts(doc)
+        if len(self.wanted_hosts) > MAX_HOSTS:
+            raise files.Problems(
+                [
+                    {
+                        "loc": ["servers"],
+                        "msg": f"these files use {len(self.wanted_hosts)} hosts; "
+                        f"one source may use at most {MAX_HOSTS}",
+                    }
+                ]
+            )
+        await self._resolve_hosts()
+        if not dry_run:
+            await self._lock()
         s = self.session
         self.servers = {r.name: r for r in (await s.scalars(select(Server))).all()}
         self.sign_ins = {r.name: r for r in (await s.scalars(select(SignIn))).all()}
@@ -161,9 +187,10 @@ class Applier:
         self.copies = {c.server_id: c for c in (await s.scalars(select(ServerCopy))).all()}
         self.hosts = {h.host: h for h in (await s.scalars(select(AllowedHost))).all()}
         self._check_owners(doc)
-        await self._check_hosts(doc)
+        await self._check_hosts()
         self._check_addresses(doc)
         self._check_rules(doc)
+        self._check_on_change(doc)
         self._fail_if_problems()
         self._apply_hosts(doc)
         await self._apply_servers(doc)
@@ -229,9 +256,28 @@ class Applier:
             entry["allow_http"] |= str(si.settings["token_url"]).lower().startswith("http:")
         return wanted
 
-    async def _check_hosts(self, doc: files.FileDoc) -> None:
+    async def _lock(self) -> None:
+        """Wait up to ``LOCK_WAIT_S`` for other applies, of any source; then ``Busy``.
+
+        Applies share rows (a host's sources, names unique across sources), so two
+        at once would lose an update or collide. They are rare, so one waits, but
+        never without limit.
+        """
+        deadline = time.monotonic() + LOCK_WAIT_S
+        lock = text("SELECT pg_try_advisory_xact_lock(hashtext(:k))")
+        while not await self.session.scalar(lock, {"k": "mcpgw-apply"}):
+            if time.monotonic() >= deadline:
+                raise Busy("Another apply is running. Nothing was changed; try again.")
+            await asyncio.sleep(0.2)
+
+    async def _resolve_hosts(self) -> None:
+        """Check the addresses of every host the files may add, all at once, before the lock."""
+        hosts = [h for h, want in self.wanted_hosts.items() if not self._static_why(h, want)]
+        found = await asyncio.gather(*(self._dns_problem(h) for h in hosts))
+        self.dns = dict(zip(hosts, found, strict=True))
+
+    async def _check_hosts(self) -> None:
         """Every host the files use must be allowed for this source, or be safe to add."""
-        self.wanted_hosts = self._wanted_hosts(doc)
         for host, want in self.wanted_hosts.items():
             row = self.hosts.get(host)
             if row is not None and self.source in row.sources:
@@ -245,17 +291,21 @@ class Applier:
             if why := await self._why_not_add(host, want, row):
                 self._problem(want["loc"], why)
 
-    async def _why_not_add(self, host: str, want: dict, row: AllowedHost | None) -> str | None:
-        """Why the files may not add ``host`` themselves, or None if they may."""
-        admin = f"An admin must allow {{}} {host} for source {self.source} in Settings"
+    def _admin(self, what: str, host: str) -> str:
+        return f"An admin must allow {what} {host} for source {self.source} in Settings"
+
+    def _static_why(self, host: str, want: dict) -> str | None:
+        """Why the files may not add ``host``, from its name and use alone."""
         if address_in_disguise(host):
-            return admin.format("the address") + "; files can add only public DNS names"
+            return self._admin("the address", host) + "; files can add only public DNS names"
         if want["kind"] != "public" or host in LOCAL_HOST_NAMES:
-            return admin.format("internal host")
+            return self._admin("internal host", host)
         if want["allow_http"]:
-            return admin.format("plain HTTP to host")
-        if row is not None and (row.kind != "public" or row.allow_http):
-            return admin.format("host")  # an admin's host with other settings: theirs to share
+            return self._admin("plain HTTP to host", host)
+        return None
+
+    async def _dns_problem(self, host: str) -> str | None:
+        """Why ``host`` fails the public-address check right now, or None."""
         try:
             await check_url(
                 f"https://{host}/",
@@ -263,8 +313,17 @@ class Applier:
                 local_setup=self.local_setup,
             )
         except EgressDenied as error:
-            return f"{admin.format('host')}: {error}"
+            return str(error)
         return None
+
+    async def _why_not_add(self, host: str, want: dict, row: AllowedHost | None) -> str | None:
+        """Why the files may not add ``host`` themselves, or None if they may."""
+        if why := self._static_why(host, want):
+            return why
+        if row is not None and (row.kind != "public" or row.allow_http):
+            return self._admin("host", host)  # an admin's host with other settings: theirs
+        problem = self.dns[host] if host in self.dns else await self._dns_problem(host)
+        return f"{self._admin('host', host)}: {problem}" if problem else None
 
     def _check_addresses(self, doc: files.FileDoc) -> None:
         """An address another source registered can't be registered again, in any spelling."""
@@ -302,6 +361,27 @@ class Applier:
                         f"rules may name only servers of {self.source}; the server "
                         f"{rule.server} {_owner(row)}. An admin can add it to this key's servers",
                     )
+
+    def _check_on_change(self, doc: files.FileDoc) -> None:
+        """``on_change: accept`` approves new tools unseen: only an admin may switch it on."""
+        if self.local_setup:
+            return
+        for i, s in enumerate(doc.servers):
+            row = self.servers.get(s.name)
+            kept = row is not None and row.on_change == "accept" and not self._moved(s, row)
+            if s.on_change == "accept" and not kept:
+                self._problem(
+                    ["servers", i, "on_change"],
+                    "on_change: accept needs an admin; servers from files are always reviewed. "
+                    "An admin can switch this server to accept in the UI",
+                )
+
+    def _moved(self, s: files.ServerFile, row: Server) -> str | None:
+        """What the files change of the server an admin chose ``accept`` for, if anything."""
+        if (copy := self.copies.get(row.id)) is None or copy.url != s.url:
+            return "address"
+        current = next((r.name for r in self.sign_ins.values() if r.id == row.sign_in_id), None)
+        return "sign-in" if current != s.sign_in else None
 
     # -- changes -----------------------------------------------------------------------
 
@@ -348,9 +428,11 @@ class Applier:
                 "owner": s.owner,
                 "timeout_s": s.timeout_s,
                 "hide_errors": s.hide_errors,
-                "on_change": s.on_change,
             }
+            if s.on_change is not None:  # left out: an admin's choice stays
+                values["on_change"] = s.on_change
             if row is None:
+                values.setdefault("on_change", "review")
                 row = Server(name=s.name, state="on", source=self.source, **values)
                 self.session.add(row)
                 await self.session.flush()
@@ -360,6 +442,13 @@ class Applier:
                 self.servers[s.name], self.copies[row.id] = row, copy
                 self._change("server", s.name, "create").fields["url"] = {"after": s.url}
                 continue
+            # An admin's accept was chosen for this address and sign-in, not the next ones.
+            moved = None if self.local_setup else self._moved(s, row)
+            if moved and row.on_change == "accept":
+                values["on_change"] = "review"
+                self._change("server", s.name).fields["why"] = {
+                    "after": f"auto-accept switched off: {moved} changed by {self.source}"
+                }
             for attr, value in values.items():
                 self._set(row, "server", s.name, attr, value)
             copy = self.copies[row.id]
@@ -403,8 +492,31 @@ class Applier:
                 continue
             if row is None:
                 self._change("sign_in", s.name, "create").fields["type"] = {"after": s.type}
+            else:
+                self._end_accept_if_redefined(saved)
             saved.source, saved.secret_refs = self.source, refs or None
             self.sign_ins[s.name] = saved
+
+    def _end_accept_if_redefined(self, sign_in: SignIn) -> None:
+        """A new type, settings or secret references make it another sign-in: accept ends.
+
+        A new secret value behind the same reference is a rotation, not a move.
+        """
+        fields = self.changes[("sign_in", sign_in.name)].fields
+        redefined = [f for f in fields if f in ("type", "secret_refs") or f.startswith("settings.")]
+        if not redefined or self.local_setup:
+            return
+        for server in self.servers.values():
+            if server.sign_in_id == sign_in.id and server.on_change == "accept":
+                self._set(server, "server", server.name, "on_change", "review")
+                self._change("server", server.name).fields.setdefault(
+                    "why",
+                    {
+                        "after": f"auto-accept switched off: sign-in {sign_in.name} changed by "
+                        f"{self.source}"
+                    },
+                )
+                server.updated_at = datetime.now(UTC)
 
     async def _sign_in_differs(self, row: SignIn, s, settings, resolved: dict) -> bool:
         """Note what differs between the stored sign-in and the file; True if anything does."""
@@ -516,12 +628,28 @@ class Applier:
         return missing
 
 
+class Busy(Exception):
+    """Another apply held the lock for longer than ``LOCK_WAIT_S``. Nothing was changed."""
+
+
+#: How long an apply waits for others before it gives up (409, try again).
+LOCK_WAIT_S = 10.0
+#: Hosts one source's files may use: each one costs a DNS lookup per apply.
+MAX_HOSTS = 200
 _KINDS = (("sign_in", "sign_ins"), ("server", "servers"), ("app", "apps"))
 _LABEL = {"sign_in": "sign-in", "server": "server", "app": "app"}
 
 
 async def apply(
-    session: AsyncSession, vault: Vault, key: Principal, raw: Any, *, prune: bool, local_setup: bool
+    session: AsyncSession,
+    vault: Vault,
+    key: Principal,
+    raw: Any,
+    *,
+    prune: bool,
+    local_setup: bool,
+    dry_run: bool = False,
 ) -> Result:
     """Apply one document in the caller's transaction. The caller commits or rolls back."""
-    return await Applier(session, vault, key, local_setup=local_setup).run(raw, prune=prune)
+    applier = Applier(session, vault, key, local_setup=local_setup)
+    return await applier.run(raw, prune=prune, dry_run=dry_run)

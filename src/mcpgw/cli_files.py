@@ -9,6 +9,10 @@ on a command line:
 * ``MCPGW_URL``: the control address, such as ``https://mcp.example.com``;
 * ``MCPGW_ADMIN_KEY``, or ``--key-file`` with the key in it.
 
+The key goes only to an ``https://`` address, or plain ``http://`` on this
+computer (``localhost``, ``127.0.0.0/8``, ``::1``). Anything else needs
+``--insecure-http``, and gets a warning: anyone on the way could read the key.
+
 Exit codes, for CI:
 
 * 0: done (or nothing to do);
@@ -21,12 +25,14 @@ Exit codes, for CI:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx2
 import yaml
@@ -156,10 +162,38 @@ def load(target: Path) -> Loaded:
 # -- talking to control -----------------------------------------------------------------
 
 
-def _client(key_file: str | None) -> httpx2.Client:
+def _loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_address(url: str, insecure_http: bool) -> None:
+    """The admin key goes over HTTPS, or plain HTTP only on this computer or when asked."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise CliError("MCPGW_URL must be a full address such as https://mcp.example.com")
+    if parts.scheme == "https" or _loopback(parts.hostname):
+        return
+    if not insecure_http:
+        raise CliError(
+            f"MCPGW_URL {url} is plain HTTP, so anyone on the way could read the admin key. "
+            "Use https://, or pass --insecure-http if you must"
+        )
+    print(
+        f"warning: sending the admin key to {parts.hostname} over plain HTTP (--insecure-http)",
+        file=sys.stderr,
+    )
+
+
+def _client(key_file: str | None, insecure_http: bool = False) -> httpx2.Client:
     url = os.environ.get("MCPGW_URL", "").rstrip("/")
     if not url:
         raise CliError("set MCPGW_URL to the control address, such as https://mcp.example.com")
+    _check_address(url, insecure_http)
     if key_file:
         try:
             key = Path(key_file).read_text(encoding="utf-8").strip()
@@ -249,7 +283,7 @@ def plan_lines(result: dict) -> list[str]:
 def cmd_apply(args) -> int:
     """Send the files to control and print the plan (or what was done)."""
     loaded = load(Path(args.file))
-    with _client(args.key_file) as client:
+    with _client(args.key_file, args.insecure_http) as client:
         response = _call(
             client,
             "POST",
@@ -265,6 +299,8 @@ def cmd_apply(args) -> int:
                 print(f"{where}: {problem.get('msg')}", file=sys.stderr)
             print(f"Nothing was changed: {len(detail)} problem(s).", file=sys.stderr)
             return PROBLEM
+    if response.status_code == 409:  # a change at the same time: running again helps
+        raise CliError(str(_refused(response)), UNREACHABLE)
     if response.status_code != 200:
         raise _refused(response)
     print("\n".join(plan_lines(response.json())))
@@ -304,7 +340,7 @@ def cmd_propose(args) -> int:
         tools = asyncio.run(_read_tools(args.url, headers))
     except Exception as error:
         raise CliError(f"can't list the tools at {args.url}: {error}") from None
-    with _client(args.key_file) as client:
+    with _client(args.key_file, args.insecure_http) as client:
         body = {"server": args.server, "url": args.url, "tools": tools}
         response = _call(client, "POST", "/api/propose", json=body)
     if response.status_code != 200:
@@ -373,7 +409,7 @@ def lockfile(data: dict) -> str:
 
 def cmd_export(args) -> int:
     """Write the approved definitions of the key's source as a lockfile."""
-    with _client(args.key_file) as client:
+    with _client(args.key_file, args.insecure_http) as client:
         params = {"source": args.source} if args.source else {}
         response = _call(client, "GET", "/api/export", params=params)
     if response.status_code != 200:
@@ -390,11 +426,13 @@ def cmd_export(args) -> int:
 def add_commands(sub) -> None:
     """Add apply, propose and export to the ``mcpgw`` command line."""
     key_help = "file with the admin key (default: the MCPGW_ADMIN_KEY variable)"
+    http_help = "allow a plain http:// MCPGW_URL that isn't this computer (the key isn't encrypted)"
     apply = sub.add_parser("apply", help="make control match your files (needs an admin key)")
     apply.add_argument("-f", "--file", required=True, help="a YAML file, or a folder of them")
     apply.add_argument("--prune", action="store_true", help="switch off entries not in the files")
     apply.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
     apply.add_argument("--key-file", help=key_help)
+    apply.add_argument("--insecure-http", action="store_true", help=http_help)
     apply.set_defaults(func=cmd_apply)
     propose = sub.add_parser("propose", help="put a test address's tools up for review")
     propose.add_argument("server", help="the server's name")
@@ -406,11 +444,13 @@ def add_commands(sub) -> None:
         "--fail-if-pending", action="store_true", help="exit 4 while anything waits for review"
     )
     propose.add_argument("--key-file", help=key_help)
+    propose.add_argument("--insecure-http", action="store_true", help=http_help)
     propose.set_defaults(func=cmd_propose)
     export = sub.add_parser("export", help="write the approved tool definitions (lockfile)")
     export.add_argument("--source", help="the source (default: the key's own)")
     export.add_argument("-o", "--output", help="write to this file instead of the screen")
     export.add_argument("--key-file", help=key_help)
+    export.add_argument("--insecure-http", action="store_true", help=http_help)
     export.set_defaults(func=cmd_export)
 
 
