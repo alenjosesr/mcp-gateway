@@ -73,12 +73,6 @@ spec:
           envFrom:
             - configMapRef:
                 name: mcp-gateway
-          env:
-            - name: MCPGW_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: mcp-gateway-db
-                  key: url
           resources:
             requests: {cpu: 50m, memory: 128Mi}
             limits: {memory: 256Mi}
@@ -90,6 +84,9 @@ spec:
           volumeMounts:
             - name: keys
               mountPath: /var/lib/mcpgw/keys
+              readOnly: true
+            - name: db
+              mountPath: /var/lib/mcpgw/db
               readOnly: true
       containers:
         - name: gateway
@@ -104,11 +101,6 @@ spec:
           env:
             - name: MCPGW_ROLE
               value: gateway
-            - name: MCPGW_DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: mcp-gateway-db
-                  key: url
           # The port opens only once the copy has loaded its first snapshot.
           startupProbe:
             httpGet: {path: /healthz, port: http}
@@ -139,12 +131,22 @@ spec:
             - name: keys
               mountPath: /var/lib/mcpgw/keys
               readOnly: true
+            - name: db
+              mountPath: /var/lib/mcpgw/db
+              readOnly: true
       volumes:
         - name: keys
           secret:
             secretName: mcp-gateway-key
             # Readable by any user: OpenShift's user is random, and there is
             # only the app in this container.
+            defaultMode: 0444
+        # The database address as a file (MCPGW_DATABASE_URL_FILE), so the
+        # password isn't in the environment, where crash reports and child
+        # processes could see it.
+        - name: db
+          secret:
+            secretName: mcp-gateway-db
             defaultMode: 0444
 ---
 apiVersion: v1

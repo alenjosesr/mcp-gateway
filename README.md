@@ -48,13 +48,15 @@ Claude Code to it.
   many tokens their definitions take in the model's context (an estimate: 4
   characters of JSON per token), which tools it never calls, and one click to
   take them out of its rules. Overview flags apps past 50 tools or about 30k
-  tokens, where models start picking the wrong tool.
+  tokens, where models start picking the wrong tool. Rules for some groups
+  count in full: the figures are for the longest list anyone using the app gets.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
 - **Notifications.** Slack or any webhook hears when tools wait for review
   (with a link to Approvals), when a server goes down or comes back, when a
   sign-in keeps being refused, and when an app key is about to expire. Set up
   under Settings, with a test button and each channel's delivery status.
+  Webhooks are signed, so a receiver can check they came from the gateway.
 - **Admin UI** with the whole path: add a server, approve its tools, create an
   app, copy the connect command.
 
@@ -261,6 +263,7 @@ checks without starting.
 | Variable | Default | What |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN` |
+| `MCPGW_DATABASE_URL_FILE` | | A file holding that address instead, such as a mounted Secret, so the password isn't in the environment. Set one of the two |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required | One Fernet key per line, newest first. `mcpgw keygen` makes one |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use. Must be HTTPS unless it is `localhost` |
 | `MCPGW_ROLE` | `all` | `gateway`, `control` or `all` |
@@ -294,7 +297,7 @@ checks without starting.
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
-| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy to the proxy's own addresses (never `*` when other pods can reach the gateway: they could claim any address), or wrong passwords from anyone slow down everyone behind it |
 
 The `mcpgw apply`, `propose` and `export` commands read `MCPGW_URL` (the
 gateway's address) and `MCPGW_ADMIN_KEY` (or `--key-file`).
@@ -320,6 +323,10 @@ tokens with the client credentials grant. App keys keep working.
   Entra ID: the group's object ID). Such a rule never matches an app key or a
   token without a person. Entra ID leaves the groups out when a person is in
   more than 200; those people then match no group rule.
+- **Upgrading from 1.1:** finish the rollout before you set up company
+  tokens or groups, and never edit app rules on a 1.1 copy during a rollback.
+  1.1 doesn't know groups and saves a group rule as a rule for everyone
+  ([docs/upgrading.md](docs/upgrading.md)).
 - Tokens made for `/mcp` never work on the admin API.
 
 | Preset | Client ID | A person when |
@@ -367,6 +374,10 @@ way in when the company login is down, with the password from
 
 Nothing made for `/mcp` works on the console or its API (app keys and company
 tokens alike), and the console's session cookie never works on `/mcp`.
+
+Sessions are stored so that 1.1 copies can't read them: during a rolling
+upgrade or a rollback, a 1.1 copy shows the login page instead of taking a
+viewer for the admin ([docs/upgrading.md](docs/upgrading.md)).
 
 **Keycloak example.** In the realm the gateway already uses for
 `MCPGW_OIDC_ISSUER`, create a client for the console:
@@ -421,6 +432,25 @@ To change the encryption key: add the new key at the top of the file and
 restart the copies (they decrypt with either key, and encrypt with the first).
 Then run `mcpgw rotate-key` to re-encrypt every stored secret with it, and
 remove the old key.
+
+### Checking a webhook's signature
+
+A webhook channel gets a signing secret when it is saved (shown once; make a
+new one under Edit), unless you bring your own or turn signing off. Each
+message then carries `X-MCPGW-Timestamp` (Unix seconds) and
+`X-MCPGW-Signature: v1=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with
+the secret. Check it against the raw body, before parsing the JSON, and refuse
+old timestamps so a recorded message can't be replayed:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
+    expected = "v1=" + hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature) and abs(time.time() - int(timestamp)) < 300
+```
+
+Slack channels aren't signed: a Slack webhook address is itself the secret.
 
 ## Develop
 

@@ -347,7 +347,8 @@ async def app_detail(name: str, session: Session, state: State, _: Viewer) -> di
 async def app_budget(name: str, session: Session, state: State, _: Viewer) -> dict:
     """How much of a model's context this app's tool list takes, and which tools go unused.
 
-    The tools are exactly what ``tools/list`` on ``/mcp`` gives the app; the
+    The tools are exactly what ``tools/list`` on ``/mcp`` gives the app (for
+    a person in every group its rules name, so the longest list); the
     tokens are an estimate (``mcpgw.budget``). Calls come from the per-minute
     counts, which are kept for ``MCPGW_LOG_DAYS``, so the window is the shorter
     of that and 30 days. "Unused" is only claimed when the app is older than
@@ -402,7 +403,7 @@ async def app_budget(name: str, session: Session, state: State, _: Viewer) -> di
         entry["tokens"] += n
     if snapshot:
         for entry in by_server.values():
-            entry["covers"] = budget.covers(snapshot, snap, snapshot.servers[entry["server"]].id)
+            entry["covers"] = budget.covers(snapshot, snapshot.servers[entry["server"]].id)
     total = sum(t["tokens"] for t in listed)
     return {
         "app": app.name,

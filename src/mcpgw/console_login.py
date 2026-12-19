@@ -119,6 +119,18 @@ def _text(value: Any) -> str | None:
     return value.strip()[:MAX_ID] if isinstance(value, str) and value.strip() else None
 
 
+def _subject(sub: str) -> str:
+    """``sub`` as a username: as it is when it fits the column, else ``sub:`` and a hash.
+
+    A hash and not a cut, so two long subjects that start alike stay two people
+    in the change log. One issuer is accepted, so ``sub`` alone names a person.
+    """
+    sub = sub.strip()
+    if len(sub) <= MAX_ID:
+        return sub
+    return "sub:" + hashlib.sha256(sub.encode()).hexdigest()[:40]
+
+
 class ConsoleLogin:
     """Company login for the console, built from the settings once per process."""
 
@@ -226,7 +238,9 @@ class ConsoleLogin:
         claims = await self.check_id_token(tokens.get("id_token"), flow.nonce)
         groups = await self._groups(metadata, claims, tokens.get("access_token"))
         username = (
-            _text(claims.get("preferred_username")) or _text(claims.get("email")) or claims["sub"]
+            _text(claims.get("preferred_username"))
+            or _text(claims.get("email"))
+            or _subject(claims["sub"])
         )
         if username.casefold() == "admin":
             username = f"{username} (company login)"  # never mistaken for the local admin
