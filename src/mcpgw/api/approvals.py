@@ -15,6 +15,7 @@ from mcpgw.db.models import App, Rule, Server, ToolDefinition
 from mcpgw.names import name_problem
 from mcpgw.registry.changes import record
 from mcpgw.rules import rule_matches
+from mcpgw.schema_compat import refused_inputs
 
 router = APIRouter(prefix="/api", tags=["approvals"])
 
@@ -90,6 +91,12 @@ async def list_approvals(session: Session, _: Viewer) -> list[dict]:
                 "first_seen_at": d.first_seen_at,
                 "definition": d.definition,
                 "previous": previous.definition if previous else None,
+                "proposed_by": d.proposed_by,
+                "refuses_old_inputs": refused_inputs(
+                    previous.definition.get("inputSchema"), d.definition.get("inputSchema")
+                )
+                if previous
+                else [],
                 "hidden_characters": approvals.hidden_characters(d.definition),
                 "may_change_data": approvals.may_change_data(d.definition),
                 "destructive": approvals.is_destructive(d.definition),

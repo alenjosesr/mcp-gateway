@@ -39,7 +39,18 @@ from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST
 
 from mcpgw import __version__, egress, secret_files, telemetry
-from mcpgw.api import activity, approvals, apps, auth, notifications, servers, sign_ins, system
+from mcpgw.api import (
+    activity,
+    admin_keys,
+    approvals,
+    apps,
+    auth,
+    gitops,
+    notifications,
+    servers,
+    sign_ins,
+    system,
+)
 from mcpgw.api.deps import ControlState
 from mcpgw.console_login import console_login_from_settings
 from mcpgw.crypto import Vault
@@ -61,6 +72,7 @@ from mcpgw.maintenance import Housekeeper, ensure_partitions
 from mcpgw.notify.delivery import Notifier
 from mcpgw.oidc import verifier_from_settings
 from mcpgw.registry.holder import SnapshotHolder
+from mcpgw.registry.secret_refs import SecretRefresher
 from mcpgw.settings import Settings
 from mcpgw.sign_in.renewal import TokenKeeper
 
@@ -263,6 +275,7 @@ def create_app(settings: Settings) -> FastAPI:
     telemetry.watch(holder, keeper, gateway_state.calllog if gateway_state else None)
     # Only control sends notifications: gateway copies never wait for a webhook.
     notifier = Notifier(settings, db, vault)
+    refresher = SecretRefresher(db, vault, settings.secret_refresh.total_seconds())
     if not settings.runs_gateway:
 
         async def keep_hosts(new, old) -> None:
@@ -294,6 +307,7 @@ def create_app(settings: Settings) -> FastAPI:
             if settings.runs_control:
                 checker.start()
                 notifier.start()
+                refresher.start()
             housekeeper.start()
             ready["ok"] = not ready["stopping"]
             log.info(
@@ -307,6 +321,7 @@ def create_app(settings: Settings) -> FastAPI:
                 await housekeeper.stop()
                 await checker.stop()
                 await notifier.stop()
+                await refresher.stop()
                 await holder.stop()
                 if gateway_state:
                     await gateway_state.calllog.stop()
@@ -394,7 +409,18 @@ def create_app(settings: Settings) -> FastAPI:
             checker,
             console=console_login_from_settings(settings, vault),
         )
-        for module in (auth, servers, sign_ins, approvals, apps, activity, system, notifications):
+        for module in (
+            auth,
+            servers,
+            sign_ins,
+            approvals,
+            apps,
+            activity,
+            system,
+            notifications,
+            admin_keys,
+            gitops,
+        ):
             app.include_router(module.router)
         app.include_router(apps.unknown_router)
         _mount_ui(app, settings.ui_dir or UI_DIR)

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { get, post } from "../api/client";
 import type { Approval } from "../api/types";
-import { ChangesData, Empty, ErrorBox, PageHeader } from "../components/ui/feedback";
+import { ChangesData, Empty, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
 import { Accordion, useToast } from "../components/ui/overlay";
 import { Badge, Button, Checkbox, cx, Field, Input, LoadingRows, Panel } from "../components/ui/primitives";
 import { diffJson, diffWords, revealHidden, sameJson, stableJson } from "../lib/diff";
@@ -117,6 +117,11 @@ function ApprovalCard({ a }: { a: Approval }) {
             {a.may_change_data && <ChangesData />}
             {a.destructive && <Badge tone="bad" title="The server doesn't say otherwise, so treat it as able to delete or overwrite data">may delete data</Badge>}
             {hidden && <Badge tone="bad">{a.hidden_characters.length} hidden characters</Badge>}
+            {a.proposed_by && (
+              <Badge tone="info" title={`Proposed by ${a.proposed_by}. Approving it now changes nothing for apps until the server offers it.`}>
+                proposed before a rollout
+              </Badge>
+            )}
           </div>
         </div>
         <span className="text-[13px] text-muted">first seen {ago(a.first_seen_at)}</span>
@@ -167,6 +172,19 @@ function ApprovalCard({ a }: { a: Approval }) {
           <pre className="whitespace-pre-wrap rounded-lg bg-[var(--row-hover)] p-3 font-mono text-[12px] text-text">{revealHidden(stableJson(a.definition))}</pre>
         )}
       </Accordion>
+
+      {(a.refuses_old_inputs ?? []).length > 0 && (
+        <div className="mt-4">
+          <Notice tone="warn" title="Apps that still use the approved version may be refused">
+            <p className="text-[13px]">Apps can keep the old tool list for a while after a rollout. This new version may refuse inputs the approved one accepted:</p>
+            <ul className="mt-1.5 list-disc pl-5 text-[13px]">
+              {a.refuses_old_inputs!.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+          </Notice>
+        </div>
+      )}
 
       {hidden && (
         <div className="mt-4 rounded-xl border border-[color-mix(in_srgb,var(--bad)_40%,transparent)] bg-bad-soft p-4">

@@ -22,8 +22,9 @@ from mcpgw.db.models import (
     SignInToken,
     ToolDefinition,
 )
-from mcpgw.egress import LOCAL_HOST_NAMES, host_of
+from mcpgw.egress import LOCAL_HOST_NAMES, host_of, normalise_url
 from mcpgw.names import check_name
+from mcpgw.registry import managed
 from mcpgw.registry.changes import record
 from mcpgw.registry.snapshot import TOKEN_TYPES, binding_problem
 from mcpgw.registry.snapshot import _sign_in as sign_in_snap
@@ -49,6 +50,7 @@ def _full_address(value: str | None) -> str | None:
     value = value.strip()
     if not value.startswith(("http://", "https://")) or not host_of(value):
         raise ValueError("enter a full address such as https://tickets.example.com/mcp")
+    normalise_url(value)  # refuses a user name or password in the address
     return value
 
 
@@ -271,6 +273,8 @@ async def add_server(body: ServerIn, session: Session, state: State, user: Edito
             row = await session.scalar(select(SignIn).where(SignIn.name == choice.name))
             if row is None:
                 raise HTTPException(404, f"No sign-in is called {choice.name}.")
+            if problem := managed.edit_problem("sign-in", row):
+                raise HTTPException(409, problem)
             await store.bind_server(session, state.vault, row, body.name, body.url, choice.secrets)
             await store.drop_token(session, row)
             server.sign_in_id = row.id
@@ -355,15 +359,22 @@ async def server_detail(name: str, session: Session, state: State, _: Viewer) ->
 async def change_server(
     name: str, body: ServerPatch, session: Session, state: State, user: Editor
 ) -> dict:
-    """Change a server. A new address must be confirmed or needs the secret again."""
+    """Change a server. A new address must be confirmed or needs the secret again.
+
+    ``on_change: accept`` was chosen for one address and sign-in: changing either
+    switches it back to ``review`` (outside the local setup), unless the same
+    request chooses ``accept`` again.
+    """
     server = await _get(session, name)
     before = {"state": server.state, "title": server.title}
-    if server.source != "ui" and body.model_dump(exclude_unset=True).keys() - {"state"}:
-        raise HTTPException(
-            409,
-            f"This server comes from the file source {server.source}; "
-            "change it there. Admins can still switch it off.",
-        )
+    old_sign_in, moved = server.sign_in_id, None
+    # An admin may switch a file's server off, or choose how its tool changes are handled.
+    if body.model_dump(exclude_unset=True).keys() - {"state", "on_change"} and (
+        problem := managed.edit_problem("server", server)
+    ):
+        raise HTTPException(409, problem)
+    if problem := managed.switch_problem("server", server, body.state):
+        raise HTTPException(409, problem)
     for field in (
         "title",
         "description",
@@ -378,6 +389,7 @@ async def change_server(
         if value is not None:
             setattr(server, field, value)
     if body.url and body.url != (copy := await _copy(session, server)).url:
+        moved = "address"
         # A new host gets the kind of the old one: a server on a public host stays
         # under the public-address check. New entries default to internal, which
         # is what the local setup and most company servers are.
@@ -399,6 +411,13 @@ async def change_server(
                 raise HTTPException(400, str(problem)) from None
     if "sign_in" in body.model_fields_set:
         await _change_sign_in(session, state, server, body.sign_in, body.secrets)
+        moved = moved or ("sign-in" if server.sign_in_id != old_sign_in else None)
+    after = body.model_dump(exclude_unset=True, exclude={"secrets"})
+    # Accept was chosen for the old address or sign-in. Only choosing it again keeps it.
+    kept = body.on_change == "accept" or state.settings.local_setup
+    if moved and server.on_change == "accept" and not kept:
+        server.on_change = after["on_change"] = "review"
+        after["why"] = f"auto-accept switched off: {moved} changed by {user.name}"
     server.updated_at = datetime.now(UTC)
     await record(
         session,
@@ -407,7 +426,7 @@ async def change_server(
         kind="server",
         name=name,
         before=before,
-        after=body.model_dump(exclude_unset=True, exclude={"secrets"}),
+        after=after,
     )
     await session.commit()
     return {"ok": True}
@@ -422,6 +441,8 @@ async def _change_sign_in(
         new = await session.scalar(select(SignIn).where(SignIn.name == name))
         if new is None:
             raise HTTPException(404, f"No sign-in is called {name}.")
+        if new.source != server.source and (problem := managed.edit_problem("sign-in", new)):
+            raise HTTPException(409, problem)
     if new is not None and new.id == server.sign_in_id:
         return
     copy = await _copy(session, server)
@@ -504,6 +525,8 @@ async def confirm_address(name: str, session: Session, state: State, user: Edito
 async def delete_server(name: str, session: Session, state: State, user: Editor) -> dict:
     """Delete a server with its rules and approvals. A new one with this name starts fresh."""
     server = await _get(session, name)
+    if problem := managed.delete_problem("server", server):
+        raise HTTPException(409, problem)
     if server.sign_in_id and (row := await session.get(SignIn, server.sign_in_id)):
         store.unbind_server(state.vault, row, server.name)
     await session.delete(server)

@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { del, enc, get, post } from "../api/client";
 import type { CompanyLoginStatus, SettingsPage as SettingsData } from "../api/types";
+import { AdminKeys } from "../components/AdminKeys";
 import { NotificationChannels } from "../components/NotificationChannels";
 import { Table, Td, Th } from "../components/Table";
 import { Empty, ErrorBox, Notice, OneLine, PageHeader, SectionTitle } from "../components/ui/feedback";
@@ -20,13 +21,18 @@ export function SettingsPage() {
   const [host, setHost] = useState("");
   const [kind, setKind] = useState<"internal" | "public">("internal");
   const [http, setHttp] = useState(false);
+  const [sources, setSources] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
   const add = useMutation({
-    mutationFn: () => post("/api/settings/hosts", { host: host.trim(), kind, allow_http: http }),
+    mutationFn: () => {
+      const list = sources.split(",").map((x) => x.trim()).filter(Boolean);
+      return post("/api/settings/hosts", { host: host.trim(), kind, allow_http: http, sources: list.length ? list : undefined });
+    },
     onSuccess: () => {
       toast(`${host.trim()} is allowed.`);
       setHost("");
       setHttp(false);
+      setSources("");
       queryClient.invalidateQueries({ queryKey: ["settings"] });
     },
   });
@@ -96,6 +102,14 @@ export function SettingsPage() {
               <Button type="submit" busy={add.isPending} disabled={!host.trim()}>
                 Allow host
               </Button>
+              <Field
+                className="sm:col-span-3"
+                label="Sources"
+                optional
+                help="Whose files may use this host: ui is the web UI, the others are sources in Git. Files can add public HTTPS hosts themselves; an internal host, an address or plain HTTP needs you to list their source here. Leave empty to keep the current list (ui for a new host)."
+              >
+                {(p) => <Input {...p} mono placeholder="ui, support-platform" value={sources} onChange={(e) => setSources(e.target.value)} />}
+              </Field>
               <Checkbox className="sm:col-span-3" label="Allow plain HTTP" help="Only for a laptop or traffic inside one cluster." checked={http} onChange={(e) => setHttp(e.target.checked)} />
             </form>
           </EditOnly>
@@ -109,7 +123,7 @@ export function SettingsPage() {
                   <Th>Host</Th>
                   <Th>Where</Th>
                   <Th>HTTP</Th>
-                  <Th>Added by</Th>
+                  <Th>Sources</Th>
                   <Th>
                     <span className="visually-hidden">Actions</span>
                   </Th>
@@ -198,6 +212,9 @@ export function SettingsPage() {
             </dl>
           </Panel>
         </div>
+      </div>
+      <div className="mt-5">
+        <AdminKeys />
       </div>
       <div id="notifications" className="mt-5 scroll-mt-6">
         <NotificationChannels />

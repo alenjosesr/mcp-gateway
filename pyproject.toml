@@ -21,6 +21,7 @@ dependencies = [
   "opentelemetry-exporter-otlp-proto-http==1.46.2",
   "opentelemetry-exporter-prometheus==0.67b2",
   "joserfc==1.8.0",
+  "pyyaml==6.0.5",
 ]
 
 [project.scripts]

@@ -1,0 +1,13 @@
+# Apps and what they may use. Each apply replaces an app's rules as a whole.
+# App keys are secrets, so they are made in the UI, never here.
+source: support-platform
+apps:
+  - name: support-assistant
+    title: Support assistant
+    owner: support-platform
+    calls_per_minute: 120
+    rules:
+      - server: tickets
+        tools: [get_ticket, search_tickets]
+      - server: docs
+        tools: all-approved

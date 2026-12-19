@@ -1,0 +1,22 @@
+# Sign-ins of the support-platform team. Secrets are never written here:
+# only references, which control resolves from its own environment and its
+# secrets folder (MCPGW_SECRETS_DIR). Each one must start with the source.
+source: support-platform
+sign_ins:
+  - name: company-token
+    type: service_token
+    settings:
+      token_url: https://tokens.example.com/oauth/token
+      client_id: support-platform
+      send_credentials: headers
+      credential_names: {id: X-Client-Id, secret: X-Client-Secret}
+      response: {token: serviceAccessToken, expires_in: expires_in}
+    secrets:
+      # control's environment: MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET=...
+      client_secret: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}
+  - name: docs-key
+    type: fixed
+    settings: {header: X-Api-Key, prefix: ""}
+    secrets:
+      # A file in control's secrets folder, such as a mounted Kubernetes Secret.
+      value: ${file:support-platform/docs-key}

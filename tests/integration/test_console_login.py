@@ -30,6 +30,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 #: Routes that change nothing although they aren't GETs (see tests/unit/test_routes.py).
 NOT_CHANGES = {("post", "/api/try")}
+#: Pipeline routes take only an admin key, never a UI session (see tests/unit/test_routes.py).
+PIPELINE = {("post", "/api/apply"), ("post", "/api/propose")}
 
 
 @pytest.fixture(scope="module")
@@ -162,6 +164,10 @@ async def test_viewer_reads_everything_and_changes_nothing(gw):
             for param in ("{key_id}", "{client_row}", "{host}"):
                 url = url.replace(param, "x")
             r = client.request(method.upper(), url, json={})
+            if (method, path) in PIPELINE:
+                assert r.status_code == 401, f"{method.upper()} {path}: {r.status_code} {r.text}"
+                assert "needs an admin key" in r.json()["detail"]
+                continue
             assert r.status_code == 403, f"{method.upper()} {path}: {r.status_code} {r.text}"
             assert "Viewers can't change this" in r.json()["detail"]
             tried += 1
