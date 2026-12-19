@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MCPGW_", extra="ignore")
 
     database_url: str = Field(description="Postgres address, postgresql://user:pass@host/db")
+    database_url_file: Path | None = Field(
+        default=None,
+        description="File holding the Postgres address instead (a mounted Secret)",
+    )
     encryption_keys_file: Path = Field(description="File with one Fernet key per line")
     public_url: str = "http://localhost:8080"
     ui_url: str | None = None
@@ -88,6 +92,22 @@ class Settings(BaseSettings):
         default_factory=list,
         description="Local setup only: sample servers the add-server form offers, as JSON",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _url_from_file(cls, data: object) -> object:
+        """Read ``MCPGW_DATABASE_URL_FILE``, so the password needn't be in the environment."""
+        if not isinstance(data, dict) or not data.get("database_url_file"):
+            return data
+        if data.get("database_url"):
+            raise ValueError("set MCPGW_DATABASE_URL or MCPGW_DATABASE_URL_FILE, not both")
+        path = Path(data["database_url_file"])
+        try:
+            url = path.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            reason = error.strerror
+            raise ValueError(f"MCPGW_DATABASE_URL_FILE: can't read {path}: {reason}") from None
+        return {**data, "database_url": url}
 
     @field_validator(
         "max_stale", "reload_interval", "health_interval", "tools_interval", "drain", mode="before"

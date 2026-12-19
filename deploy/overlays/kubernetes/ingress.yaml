@@ -1,0 +1,32 @@
+# One host: /mcp goes to the gateway copies, everything else (UI, admin API)
+# to control. The program refuses plain HTTP for anything but localhost
+# (ADR section 19, "HTTPS"), so TLS ends here.
+#
+# Your controller must let a request run for at least 35 s (calls may take
+# that long, ADR section 18) and keep streamed answers open; most defaults
+# allow 60 s. Check yours if long calls end with a 504.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp-gateway
+spec:
+  # ingressClassName: nginx   # leave unset to use the cluster's default class
+  tls:
+    - hosts: [mcp.example.com]
+      secretName: mcp-gateway-tls
+  rules:
+    - host: mcp.example.com
+      http:
+        paths:
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port: {name: http}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: control
+                port: {name: http}
