@@ -1,0 +1,375 @@
+---
+title: Deploy with compose
+description: Run mcp-gateway on one machine with Podman or Docker compose. Covers the local setup in the repository, a second stack on the same computer, and a small team server behind HTTPS with its own compose file.
+---
+
+import { Tabs, TabItem, Steps, Aside, Card, CardGrid, LinkCard, FileTree, Badge } from '@astrojs/starlight/components';
+
+Postgres is the only thing mcp-gateway needs. One image runs the whole
+program. That makes one machine with compose a good home for a laptop, a
+demo, or a small team.
+
+This page has two parts. First, the `compose.yaml` in the repository, which
+is **the local setup**: it is for your own computer. Second, a separate
+compose file for **a team server** behind HTTPS.
+
+<Aside type="caution" title="compose.yaml is for your own computer">
+The repository's `compose.yaml` turns on laptop mode (`MCPGW_LOCAL_SETUP=true`),
+starts two sample servers with sample credentials, and uses the database
+password `mcpgw`. Its ports listen on `127.0.0.1` only. Don't open it to other
+computers. For a shared server, use [the team server file](#a-team-server-behind-https)
+below.
+</Aside>
+
+## The local setup
+
+You need Podman (with `podman compose`) or Docker, and a clone of the
+repository.
+
+<Steps>
+
+1. **Start it.** From the repository folder:
+
+   ```sh title="Terminal"
+   make up
+   ```
+
+   `make up` runs `podman compose up -d --build` and then prints a one-time
+   admin link. With Docker, run `make up CONTAINER=docker`.
+
+2. **Open the link** and set the admin password (at least 12 characters).
+   The link works once, for 15 minutes.
+
+3. **Follow Getting started.** Add a server, approve its tools, create an
+   app and copy the connect command from its page. Apps connect to
+   `http://localhost:8080/mcp`.
+
+</Steps>
+
+To start with sample data and live traffic instead of an empty gateway, run
+[the 5-minute demo](/mcp-gateway/get-started/demo/) (`make demo`).
+
+### What starts
+
+| Service | What it does |
+|---|---|
+| `postgres` | Postgres 18, pinned by digest. Data lives in the `pgdata` volume |
+| `keys` | Runs once: `mcpgw keygen --output /var/lib/mcpgw/keys/encryption.key`. Writes a random encryption key into the `keys` volume, unless one is already there |
+| `metrics-token` | Runs once: `mcpgw keygen --token`. Writes a random bearer token for `/metrics` into the `metrics-token` volume |
+| `gateway` | The gateway, both roles in one container (`MCPGW_ROLE=all`). Read-only file system, no capabilities |
+| `tokens` | A sample token service (local setup only) |
+| `tickets`, `docs` | Two sample MCP servers that the add-server form offers (local setup only) |
+
+Two profiles add more:
+
+| Profile | Adds |
+|---|---|
+| `--profile ha` | `gateway-2`, a second copy with `MCPGW_ROLE=gateway` on port 8082. Use it to see what production does with two copies. See [High availability](/mcp-gateway/guides/high-availability/#try-two-copies-on-your-computer) |
+| `--profile monitoring` | Prometheus (9090), Grafana (3000) with the dashboard ready, and an OpenTelemetry collector (4318). See [Monitoring](/mcp-gateway/guides/monitoring/#try-it-locally) |
+| `--profile demo` | `demo-traffic`, which makes calls with the demo apps' keys. `make demo` starts it |
+
+### Ports
+
+Every port listens on `127.0.0.1`, so only your computer can reach it. Each
+one has a variable, so you can move it.
+
+| Variable | Default | What |
+|---|---|---|
+| `MCPGW_HTTP_PORT` | `8080` | Gateway and console. Apps use `http://localhost:8080/mcp` |
+| `MCPGW_HTTP_PORT_2` | `8082` | The second gateway copy (`--profile ha`) |
+| `SAMPLE_TOKENS_PORT` | `9000` | The sample token service |
+| `SAMPLE_TICKETS_PORT` | `9001` | The sample tickets server |
+| `PROMETHEUS_PORT` | `9090` | Prometheus (`--profile monitoring`) |
+| `GRAFANA_PORT` | `3000` | Grafana (`--profile monitoring`) |
+| `OTEL_COLLECTOR_PORT` | `4318` | OpenTelemetry collector (`--profile monitoring`) |
+
+Port 8080 taken? Start on another port:
+
+```sh title="Terminal"
+MCPGW_HTTP_PORT=8090 make up
+```
+
+### Everyday commands
+
+| Command | What it does |
+|---|---|
+| `make up` | Build the images and start the local setup, then print an admin link |
+| `make logs` | Follow the gateway's logs |
+| `make admin-link` | Print a new one-time admin link, for example after you lose the password |
+| `make down` | Stop everything, including demo traffic. Keeps the data |
+| `podman compose down -v` | Stop everything and delete the volumes: the database, the encryption key and the metrics token |
+
+The same commands without `make`:
+
+```sh title="Terminal"
+podman compose up -d --build
+podman compose exec gateway mcpgw admin-link
+podman compose logs -f gateway
+podman compose --profile demo down
+```
+
+### The key and the token
+
+The `keys` and `metrics-token` services each write a file once, into a
+volume. The gateway mounts both volumes read-only.
+
+- **The encryption key** is at `/var/lib/mcpgw/keys/encryption.key`. It
+  encrypts every stored secret and token. If you delete the `keys` volume,
+  the stored secrets can't be read. The gateway then refuses to start with
+  the database, so you must start over with `down -v`.
+- **The metrics token** is at `/var/lib/mcpgw/metrics/token`. Prometheus must
+  send it to read `/metrics`. Read it with:
+
+  ```sh title="Terminal"
+  podman compose exec gateway cat /var/lib/mcpgw/metrics/token
+  ```
+
+## A second stack on the same computer
+
+The compose file names its stack `mcp-gateway`. A second clone of the
+repository on the same computer would take over the first one's containers
+and data. Give the second stack its own project name and its own ports:
+
+```sh title="Terminal"
+export COMPOSE_PROJECT_NAME=mcp-gateway-2 SAMPLE_TOKENS_PORT=9100 SAMPLE_TICKETS_PORT=9101
+MCPGW_HTTP_PORT=8180 make up     # make demo takes DEMO_PORT=8180 instead
+```
+
+If you also use `--profile ha` or `--profile monitoring`, move
+`MCPGW_HTTP_PORT_2`, `PROMETHEUS_PORT`, `GRAFANA_PORT` and
+`OTEL_COLLECTOR_PORT` too. If the two clones hold different code, set
+`MCPGW_IMAGE` and `MCPGW_SAMPLES_IMAGE` to different image names, because
+`make demo` builds the images.
+
+Keep `COMPOSE_PROJECT_NAME` exported in that terminal. Every later
+`podman compose` or `make` command needs it, or it acts on the first stack.
+
+## A team server behind HTTPS
+
+For a small team, run the gateway on one server with HTTPS in front. Three
+things change from the local setup:
+
+- **HTTPS.** App keys and passwords must not travel in plain text. The
+  gateway refuses to start if `MCPGW_PUBLIC_URL` uses `http://` for anything
+  but `localhost`.
+- **No laptop mode and no samples.** Leave `MCPGW_LOCAL_SETUP` and
+  `MCPGW_SAMPLES` unset.
+- **Real addresses.** Behind a proxy, every request comes from the proxy's
+  address. Set `FORWARDED_ALLOW_IPS` to that address, so the gateway reads
+  the real client address from `X-Forwarded-For`. Without it, wrong
+  passwords from anyone slow down logins for everyone.
+
+An override of `compose.yaml` can't cleanly remove the sample services or
+their place in `depends_on`. So use a separate file. This one runs Postgres,
+the gateway and [Caddy](https://caddyserver.com/), which gets a certificate
+for your host and forwards requests.
+
+<FileTree>
+- mcp-gateway-server/
+  - compose.server.yaml
+  - Caddyfile
+  - secrets/ the folder is mode 0700
+    - db_password
+    - db_url
+</FileTree>
+
+<Tabs>
+<TabItem label="compose.server.yaml">
+
+```yaml title="compose.server.yaml"
+# mcp-gateway on one server, behind Caddy for HTTPS.
+# Start: podman compose -f compose.server.yaml up -d
+name: mcp-gateway-server
+
+x-gateway-image: &image ghcr.io/alenjosesr/mcp-gateway:0.1.0
+
+services:
+  postgres:
+    # postgres:18-alpine, pinned by digest (the same as the repo's compose.yaml)
+    image: docker.io/library/postgres@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    environment:
+      POSTGRES_USER: mcpgw
+      POSTGRES_DB: mcpgw
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes: [pgdata:/var/lib/postgresql]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mcpgw"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # Makes the encryption key once, in a volume. Back it up (see Backup and restore).
+  keys:
+    image: *image
+    command: ["keygen", "--output", "/var/lib/mcpgw/keys/encryption.key"]
+    volumes: [keys:/var/lib/mcpgw/keys]
+    network_mode: none
+    restart: "no"
+
+  # The bearer token for /metrics, made once.
+  metrics-token:
+    image: *image
+    command: ["keygen", "--token", "--output", "/var/lib/mcpgw/metrics/token"]
+    volumes: [metrics-token:/var/lib/mcpgw/metrics]
+    network_mode: none
+    restart: "no"
+
+  gateway:
+    image: *image
+    environment:
+      MCPGW_DATABASE_URL_FILE: /run/secrets/db_url
+      MCPGW_PUBLIC_URL: https://mcp.example.com
+      MCPGW_METRICS_TOKEN_FILE: /var/lib/mcpgw/metrics/token
+      MCPGW_COPY_ID: gateway-1
+      # One copy and no load balancer to move traffic away: don't wait on stop.
+      MCPGW_DRAIN: 0s
+      # Trust X-Forwarded-For only from Caddy (its fixed address below).
+      FORWARDED_ALLOW_IPS: 172.30.0.10
+    secrets: [db_url]
+    volumes:
+      - keys:/var/lib/mcpgw/keys:ro
+      - metrics-token:/var/lib/mcpgw/metrics:ro
+    networks: [backend]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Drain + 35 s for running calls + a margin.
+    stop_grace_period: 50s
+    depends_on:
+      postgres: {condition: service_healthy}
+      keys: {condition: service_completed_successfully}
+      metrics-token: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      start_period: 20s
+      retries: 10
+    restart: unless-stopped
+
+  caddy:
+    image: docker.io/library/caddy:2
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro,z
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      backend:
+        ipv4_address: 172.30.0.10
+    depends_on:
+      gateway: {condition: service_healthy}
+    restart: unless-stopped
+
+networks:
+  backend:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+secrets:
+  db_password:
+    file: ./secrets/db_password
+  db_url:
+    file: ./secrets/db_url
+
+volumes:
+  pgdata:
+  keys:
+  metrics-token:
+  caddy-data:
+  caddy-config:
+```
+
+</TabItem>
+<TabItem label="Caddyfile">
+
+```text title="Caddyfile"
+mcp.example.com {
+	reverse_proxy gateway:8080
+}
+```
+
+Caddy gets and renews a certificate for `mcp.example.com` by itself, keeps
+the `Host` header, and adds `X-Forwarded-For`. The host must point at this
+server, and ports 80 and 443 must be open to the internet for the
+certificate check. Use your own proxy instead if you have one; the gateway
+only needs the same three things.
+
+</TabItem>
+</Tabs>
+
+<Steps>
+
+1. **Set your host.** Replace `mcp.example.com` in both files. Pick the image
+   version you want and [check its signature](/mcp-gateway/guides/hardening/#verify-the-image)
+   before you use it.
+
+2. **Create the secrets.** The database password, and the database address
+   that holds it. Compose mounts these files as they are, so the gateway's
+   user (1001) must be able to read them:
+
+   ```sh title="Terminal"
+   mkdir -m 700 secrets
+   openssl rand -hex 24 > secrets/db_password
+   printf 'postgresql://mcpgw:%s@postgres:5432/mcpgw' "$(cat secrets/db_password)" > secrets/db_url
+   chmod 644 secrets/db_password secrets/db_url
+   ```
+
+3. **Check the file.** This only prints the merged file. It starts nothing:
+
+   ```sh title="Terminal"
+   podman compose -f compose.server.yaml config
+   ```
+
+4. **Start it:**
+
+   ```sh title="Terminal"
+   podman compose -f compose.server.yaml up -d
+   ```
+
+5. **Get the admin link** and open it:
+
+   ```sh title="Terminal"
+   podman compose -f compose.server.yaml exec gateway mcpgw admin-link
+   ```
+
+   The link points at `https://mcp.example.com`.
+
+6. **Back up the encryption key now.** Copy it somewhere safe, away from
+   this server. Without it, a database backup is no use. See
+   [Backup and restore](/mcp-gateway/guides/backup-and-restore/#what-to-back-up).
+
+</Steps>
+
+<Aside type="tip" title="Company login and monitoring">
+Add the `MCPGW_OIDC_*` and `MCPGW_UI_OIDC_*` variables to the `gateway`
+service to use your company login. See
+[Company login](/mcp-gateway/guides/company-login/). For metrics, give
+Prometheus the token from the `metrics-token` volume. See
+[Monitoring](/mcp-gateway/guides/monitoring/).
+</Aside>
+
+### What this file doesn't do
+
+- **One copy.** If the container stops, calls stop until it is back. For
+  two or more copies and rolling updates, use
+  [Kubernetes](/mcp-gateway/guides/deploy-kubernetes/) or see
+  [High availability](/mcp-gateway/guides/high-availability/).
+- **No database backups.** Plan them yourself. See
+  [Backup and restore](/mcp-gateway/guides/backup-and-restore/).
+- **Postgres on the same machine.** Point `secrets/db_url` at a managed
+  Postgres instead if you have one. It needs a direct connection, not a
+  pooler in transaction mode.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Hardening checklist" href="/mcp-gateway/guides/hardening/" description="Everything to check before you open the gateway to your company." />
+	<LinkCard title="Backup and restore" href="/mcp-gateway/guides/backup-and-restore/" description="What to back up, how to restore, and how to change the encryption key." />
+	<LinkCard title="Deploy on Kubernetes" href="/mcp-gateway/guides/deploy-kubernetes/" description="Two roles, autoscaled copies, network rules and a 60 s drain." />
+	<LinkCard title="Settings reference" href="/mcp-gateway/reference/settings/" description="Every environment variable, with its default and an example." />
+</CardGrid>

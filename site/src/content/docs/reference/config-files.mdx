@@ -1,0 +1,363 @@
+---
+title: Config files
+description: The YAML format that mcpgw apply sends. Lists every field of sign-ins, servers, apps and rules with its type, default and allowed values, and covers secret references, source rules and what files can't do.
+---
+
+import { Aside, Badge, Card, CardGrid, FileTree, LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import Diagram from '../../../components/Diagram.astro';
+
+A team keeps its sign-ins, servers and apps in YAML files in Git. [`mcpgw apply`](/mcp-gateway/reference/cli/#mcpgw-apply) sends them to control with an [admin key](/mcp-gateway/reference/admin-api/#admin-keys). This page is the format reference. For the workflow (plan on pull requests, apply on `main`), read [GitOps](/mcp-gateway/guides/gitops/).
+
+<Diagram name="gitops" caption="Files in Git, a plan on every pull request, an apply on main. Tool approval stays with a person." />
+
+Entries in files are **the same bodies the admin API takes**, so the console and the files share one validation path. Only five things differ, all on purpose:
+
+1. Unknown fields are refused. A typo such as `tool:` for `tools:` can't quietly turn a rule into "all approved tools".
+2. A server names its sign-in (`sign_in: company-token`) instead of creating one inline.
+3. `secrets:` holds [references](#secret-references) only, never a value.
+4. An app has no `key_days`. Keys are secrets, made in the console, never in Git.
+5. A server's `on_change` has no default. Left out, it keeps what an admin chose in the console.
+
+## Layout
+
+One **source** is one team's set of files. Every file names the source, and `mcpgw apply -f <folder>` reads every `.yaml` and `.yml` file under the folder as one document.
+
+<FileTree>
+- gateway/
+  - sign-ins.yaml `source: support-platform`
+  - servers.yaml `source: support-platform`
+  - apps.yaml `source: support-platform`
+</FileTree>
+
+- Every file needs `source:`, and all files in one apply must have the same one. Apply each source on its own.
+- The lists under `sign_ins`, `servers` and `apps` are merged across files. You can split them however you like.
+- Empty files, or files with only comments, are skipped.
+- Errors point at the file and line: `servers.yaml:12: …`.
+
+## A complete example
+
+Every field is shown, with its default where it has one. You only need the fields marked as required.
+
+```yaml title="gateway/support-platform.yaml"
+# Required in every file: the name of these files. Lowercase letters, digits
+# and single '-', up to 40 characters. Not "ui" (that means the console).
+source: support-platform
+
+sign_ins:
+  # A token service: client ID + secret + token URL -> a token that is renewed.
+  - name: company-token                       # required
+    type: service_token                       # required: none, fixed, basic, service_token, token_file
+    settings:
+      token_url: https://tokens.example.com/oauth/token   # required
+      client_id: support-platform                         # required
+      send_credentials: basic                 # basic, form, json, headers, query, private_key_jwt
+      method: POST                            # POST or GET
+      grant_type: client_credentials          # empty for services without OAuth grant types
+      extra_fields: {scope: tickets.read}     # sent with the token request
+      send_resource: true                     # send the MCP "resource" field (RFC 8707)
+      response:                               # where the token is in the answer (dotted paths)
+        token: access_token
+        expires_in: expires_in
+      default_lifetime_s: 300                 # when the answer gives no lifetime
+      attach: {header: Authorization, prefix: "Bearer "}
+    secrets:
+      # A reference, never a value. Read from control's environment.
+      client_secret: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}
+    used_by: []                               # servers in these files; servers that name it are added
+
+  # An API key in a header.
+  - name: docs-key
+    type: fixed
+    settings:
+      header: X-Api-Key                       # default Authorization
+      prefix: ""                              # default "Bearer "
+    secrets:
+      # A file in control's secrets folder (MCPGW_SECRETS_DIR).
+      value: ${file:support-platform/docs-key}
+
+servers:
+  - name: tickets                             # required: lowercase, digits, single '-', up to 40
+    url: https://tickets.internal.example.com/mcp   # required: a full address
+    title: Tickets
+    description: Read and create support tickets.
+    owner: support-platform
+    sign_in: company-token                    # a sign-in in these files; leave out for none
+    host_kind: internal                       # internal (default) or public
+    allow_http: false                         # plain HTTP needs an admin for this host
+    timeout_s: 30                             # 1 to 600
+    hide_errors: false                        # true: apps get "<server> returned an error"
+    # on_change: review                       # leave out to keep the admin's choice
+
+  - name: docs
+    url: https://docs.internal.example.com/mcp
+    title: Docs
+    owner: support-platform
+    sign_in: docs-key
+
+apps:
+  - name: support-assistant                   # required
+    title: Support assistant
+    owner: support-platform
+    calls_per_minute: 120                     # 1 to 100000, default 600, counted per gateway copy
+    rules:                                    # replaced as a whole on every apply
+      - server: tickets
+        tools: [get_ticket, search_tickets]   # the server's own tool names
+      - server: docs
+        tools: all-approved                   # the default
+      - server: tickets
+        tools: [create_ticket]
+        groups: [support-leads]               # only for people in these groups
+```
+
+Check it without changing anything:
+
+```bash title="Plan"
+export MCPGW_URL=https://mcp.example.com
+export MCPGW_ADMIN_KEY=mgwa_...
+mcpgw apply -f gateway/ --dry-run
+```
+
+```text title="Output (a first apply of a smaller file)"
+Source docs-test: dry run, nothing was changed
+  + host     example.com  create
+      kind: public
+      sources: ["docs-test"]
+  + server   docs-test-search  create
+      url: https://example.com/mcp
+      sign_in: (none) -> docs-test-token
+  + sign-in  docs-test-token  create
+      type: none
+  + app      docs-test-bot  create
+      rule + docs-test-search: all-approved
+Plan: 4 to create, 0 to change, 0 to switch off, 0 unchanged.
+```
+
+A dry run is the real transaction, rolled back. The plan it shows is exactly what a real run does.
+
+## Sign-ins
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | required | Lowercase letters, digits and single `-`, up to 40 characters |
+| `type` | string | required | `none`, `fixed`, `basic`, `service_token` or `token_file` |
+| `settings` | map | `{}` | Depends on `type`. See below. Unknown settings are refused. |
+| `secrets` | map | none | Secret name → [reference](#secret-references). Which names each type needs is listed below. |
+| `used_by` | list of server names | `[]` | Servers in these files that may use it. Every server that names this sign-in is added. |
+
+<Aside type="caution" title="One sign-in, several servers">
+A sign-in used by more than one server opens all of them. Each server could use the token against the others. The console warns about this. Give each server its own sign-in unless they really share one account.
+</Aside>
+
+### Settings every type takes
+
+| Setting | Type | Default | Notes |
+|---|---|---|---|
+| `extra_headers` | list | `[]` | Headers sent with every request. Each has `name`, `secret` (default `false`) and, for non-secret headers, `value`. |
+| `ca_pem` | string | none | Your company's certificate authority, as PEM text, for internal HTTPS |
+| `client_cert_pem` | string | none | A client certificate (mTLS), as PEM text. Its key is the secret `client_key`. |
+| `client_cert_file` | string | none | Or a certificate file in the secrets folder, such as `support-platform/tls.crt` |
+| `client_key_file` | string | none | The key file next to it, such as `support-platform/tls.key` |
+
+You can't set `Host`, `Cookie`, `Connection`, `Keep-Alive`, `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`, `Expect`, `Content-*`, `Proxy-*` or `Mcp-*` as a header. Those belong to the HTTP connection. Give either a pasted certificate or two files, not both, and never put a private key in `ca_pem` or `client_cert_pem`.
+
+A secret extra header's value goes under `secrets` as `header:<name>`:
+
+```yaml title="A secret extra header"
+settings:
+  extra_headers:
+    - {name: X-Tenant, value: support}
+    - {name: X-Tenant-Key, secret: true}
+secrets:
+  "header:X-Tenant-Key": ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TENANT_KEY}
+```
+
+### Per type
+
+<Tabs>
+	<TabItem label="none">
+		No sign-in. Only for servers on a private network. The console shows a warning.
+
+		No settings of its own, no secrets.
+	</TabItem>
+	<TabItem label="fixed">
+		A fixed header, such as an API key or a long-lived token. Secret: `value`.
+
+		| Setting | Default |
+		|---|---|
+		| `header` | `Authorization` |
+		| `prefix` | `"Bearer "` (may be empty) |
+	</TabItem>
+	<TabItem label="basic">
+		HTTP Basic. Secret: `password`.
+
+		| Setting | Default |
+		|---|---|
+		| `username` | required, 1 to 200 characters |
+	</TabItem>
+	<TabItem label="service_token">
+		Client ID + secret + token URL gives a token that expires and is renewed. This covers standard OAuth client credentials and in-house token services with their own field names. Secret: `client_secret`, or `private_key` with `send_credentials: private_key_jwt`.
+
+		| Setting | Default | Notes |
+		|---|---|---|
+		| `token_url` | required | An `http` or `https` address. Plain HTTP gets a warning. |
+		| `client_id` | required | 1 to 500 characters |
+		| `send_credentials` | `basic` | `basic`, `form`, `json`, `headers`, `query` or `private_key_jwt`. `query` gets a warning: URLs end up in logs. |
+		| `signing_alg` | `RS256` | Only with `private_key_jwt`: `RS256` or `ES256` |
+		| `key_id` | none | Only with `private_key_jwt`: the `kid`, if the service wants one |
+		| `credential_names` | `{id: client_id, secret: client_secret}` | The field or header names that carry the ID and secret |
+		| `method` | `POST` | `POST` or `GET`. `private_key_jwt` needs `POST`. |
+		| `grant_type` | `client_credentials` | Empty for services without OAuth grant types |
+		| `extra_fields` | `{}` | Sent with the request, such as `scope` |
+		| `send_resource` | `true` | Send the MCP `resource` field (RFC 8707) |
+		| `response` | `{token: access_token, expires_in: expires_in}` | Dotted paths in the answer. Also `expires_in_ms` and `expires_at`. |
+		| `default_lifetime_s` | `300` | 10 to 86400. Used when the answer gives no lifetime. |
+		| `attach` | `{header: Authorization, prefix: "Bearer "}` | How the token is sent to the server |
+		| `new_token_cancels_old` | `false` | Each fetch cancels the previous token at the service |
+
+		An in-house service with its own names:
+
+		```yaml title="A token service with custom field names"
+		- name: company-token
+		  type: service_token
+		  settings:
+		    token_url: https://tokens.example.com/oauth/token
+		    client_id: support-platform
+		    send_credentials: headers
+		    credential_names: {id: X-Client-Id, secret: X-Client-Secret}
+		    response: {token: serviceAccessToken, expires_in: expires_in}
+		  secrets:
+		    client_secret: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}
+		```
+	</TabItem>
+	<TabItem label="token_file">
+		A token your platform keeps in a file and replaces regularly, such as a Kubernetes projected service account token. No secret is stored: the file is read again whenever it changes.
+
+		| Setting | Default | Notes |
+		|---|---|---|
+		| `path` | required | A file in the secrets folder. In files, it must start with your source: `support-platform/token`. |
+		| `header` | `Authorization` | |
+		| `prefix` | `"Bearer "` | May be empty |
+	</TabItem>
+</Tabs>
+
+The settings of each type come from one model in the code, which also builds the console's forms. [`GET /api/sign-ins/types`](/mcp-gateway/reference/api/operations/sign_in_types_api_sign_ins_types_get/) returns their JSON schemas.
+
+## Servers
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | required | Lowercase letters, digits and single `-`, up to 40 characters. Apps see tools as `{name}_{tool}`. |
+| `url` | string | required | A full `http://` or `https://` address, with no user name or password in it |
+| `title` | string | the name | Shown in the console and in each app's instructions |
+| `description` | string | `""` | Its first line goes into each app's instructions |
+| `owner` | string | `""` | A team or person, for people reading the console |
+| `sign_in` | string | none | The name of a sign-in **in these files** |
+| `host_kind` | `internal` or `public` | `internal` | The kind of host the server's address is on. See [hosts](#hosts). |
+| `allow_http` | boolean | `false` | Ask for plain HTTP on this host. Needs an admin. |
+| `timeout_s` | number | `30` | 1 to 600. A call that takes longer is refused and never retried. |
+| `hide_errors` | boolean | `false` | `true`: apps get `<server> returned an error` instead of the server's own error text |
+| `on_change` | `review` or `accept` | left out | Left out, a new server is `review` and an existing one keeps the admin's choice. Files can't set `accept`. See below. |
+
+Files can't set `max_in_flight` (default 50) or a server's state. A new server from a file starts switched on. Its tools still wait for review.
+
+### `on_change: accept` is refused in files
+
+`accept` approves a server's new tools without anyone looking. A team's apply key could then approve its own tools, so files can't set it:
+
+```text title="Refused"
+servers.yaml:9: on_change: accept needs an admin; servers from files are always reviewed. An admin can switch this server to accept in the UI
+```
+
+An admin can switch a file-managed server to `accept` on its page in the console. That choice holds for the address and sign-in it was made for. A file that changes either switches the server back to `review`. Only the local setup (`MCPGW_LOCAL_SETUP`) lets files set `accept`.
+
+## Apps
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | required | Lowercase letters, digits and single `-`, up to 40 characters |
+| `title` | string | `""` | |
+| `owner` | string | `""` | |
+| `calls_per_minute` | integer | `600` | 1 to 100,000, counted per gateway copy |
+| `rules` | list | `[]` | Replaced as a whole on every apply. See below. |
+
+No `key_days` and no keys: make keys in the console. Company-login client IDs are added in the console too.
+
+### Rules
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `server` | string | required | A server of this source, or one an admin added to the key's servers |
+| `tools` | list of tool names, or `all-approved` | `all-approved` | The server's **own** tool names (`get_ticket`), not the names apps see |
+| `groups` | list of group IDs | none (everyone) | Only for people in one of these groups, by the ID the company login sends. At most 50 groups, 200 characters each. An empty list is refused, so it can't quietly mean everyone. |
+
+There are no deny rules, so the order never matters. `all-approved` covers every tool of the server that has an approved definition, including ones approved later. A rule with `groups` never matches an app key or a token without a person. Read [Rules and groups](/mcp-gateway/concepts/rules-and-groups/).
+
+## Secret references
+
+Files live in Git, so a secret in a file is always a reference. Control reads it from its own environment or its secrets folder, stores it encrypted like a secret typed into the console, and reads it again every [`MCPGW_SECRET_REFRESH`](/mcp-gateway/reference/settings/#mcpgw_secret_refresh). A secret your platform replaces is picked up without another apply.
+
+| Form | Read from | Rule |
+|---|---|---|
+| `${env:NAME}` | Control's environment | `NAME` starts with `MCPGW_SECRET_`, then the source in capitals with `-` as `_`, then `__`. For `support-platform`: `MCPGW_SECRET_SUPPORT_PLATFORM__…` |
+| `${file:path}` | [`MCPGW_SECRETS_DIR`](/mcp-gateway/reference/settings/#mcpgw_secrets_dir) | A relative path whose first part is the source: `support-platform/docs-key`. `..` is refused, and the file must really be inside the folder after following links. |
+
+**One team can't read another team's secrets.** The source is fixed in the admin key, and every reference must start with that source's name. Source names never contain `_` or two `-` in a row, so no source's prefix is the start of another's. Token files and certificate files follow the same path rule.
+
+The whole value must be one reference, and references work only under `secrets:`. These are refused:
+
+```text title="Refused references"
+sign-ins.yaml:5: references work only under secrets:
+sign-ins.yaml:7: the variable 'MCPGW_SECRET_OTHER_TEAM__KEY' must start with MCPGW_SECRET_DOCS_TEST__ (the source in capitals), such as MCPGW_SECRET_DOCS_TEST__TOKEN
+sign-ins.yaml:7: MCPGW_SECRET_DOCS_TEST__KEY is not set in the environment of control
+```
+
+A reference that can't be read during an apply stops the apply. Later, during a refresh, it keeps the stored secret and logs a warning.
+
+## Hosts
+
+[Allowed hosts](/mcp-gateway/concepts/security-model/) are the admin's boundary for where the gateway may connect. A file may add a host by itself only if all of these hold:
+
+- the server says `host_kind: public`;
+- the host is a DNS name, not an IP address in any form;
+- the address is `https`;
+- every address the name resolves to right now is public.
+
+Anything else (an internal host, an IP address, plain HTTP) needs an admin to allow that host for your source in **Settings › Allowed hosts** first:
+
+```text title="An internal host the admin hasn't allowed"
+servers.yaml:8: An admin must allow internal host tickets.internal.example.com for source support-platform in Settings
+```
+
+Token URLs count too. Apply never changes a host's kind or plain-HTTP choice. One source may use at most 200 hosts. `--prune` takes your source off hosts its files no longer use, but never deletes the host.
+
+## What apply does
+
+- **One transaction.** A problem anywhere changes nothing. Only one apply runs at a time: a second one waits up to 10 seconds, then gives up with `Another apply is running. Nothing was changed; try again.`
+- **Your source only.** A key changes only its own source's entries. A name that belongs to another source, or to the console, is refused: `the server tickets was added in the UI; this key can change only the entries of support-platform`.
+- **One address, one server.** An address another source registered can't be registered again, in any spelling.
+- **Idempotent.** An entry that already matches isn't written, so a second apply changes nothing. This matters for sign-ins: saving one throws its token away.
+- **An admin's off sticks.** Apply updates an entry the admin switched off, but leaves it off.
+- **Prune switches off, never deletes.** With `--prune`, entries of your source that are missing from the files become `pruned`. When they come back in the files, apply switches them on again. Without `--prune`, missing entries are listed only.
+
+Every change is in the change log, with the key's name and source as the actor.
+
+## What files can't do
+
+| Not in files | Why | Where instead |
+|---|---|---|
+| Approving tools | A team must not approve its own tools | The Approvals page, or [`mcpgw propose`](/mcp-gateway/reference/cli/#mcpgw-propose) to send them for review early |
+| `on_change: accept` | The same reason | An admin, on the server's page |
+| App keys | Keys are secrets | The app's page in the console |
+| Company-login client IDs | They take one click | The Apps page (unknown clients are offered) |
+| Internal hosts, IP addresses, plain HTTP | The admin's boundary | **Settings › Allowed hosts** |
+| Secret values | Git is not a secret store | References to control's environment or secrets folder |
+| Taking over entries made in the console | Not built yet | Delete it in the console and apply the file (its approvals start over) |
+
+## Next
+
+<CardGrid>
+	<LinkCard title="GitOps guide" description="A plan key on pull requests, an apply key on main." href="/mcp-gateway/guides/gitops/" />
+	<LinkCard title="mcpgw apply" description="Flags, environment and exit codes." href="/mcp-gateway/reference/cli/#mcpgw-apply" />
+	<LinkCard title="Sign-ins" description="How the gateway signs in to servers, and renews tokens." href="/mcp-gateway/concepts/sign-ins/" />
+	<LinkCard title="Tool approval" description="Why tools always wait for a person." href="/mcp-gateway/concepts/tool-approval/" />
+</CardGrid>

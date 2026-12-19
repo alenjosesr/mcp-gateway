@@ -1,0 +1,124 @@
+---
+title: Any OIDC login
+description: Use any OpenID Connect login with the generic preset. RFC 9068 access tokens carry client_id; you name the claim that marks a person, and the gateway checks everything else the same way.
+---
+
+import { Aside, Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+Use the `generic` preset for a login that isn't Keycloak, Entra ID, Okta or Auth0. It
+expects access tokens in the RFC 9068 profile ("JWT Profile for OAuth 2.0 Access Tokens"),
+where `client_id` is required. Nothing in RFC 9068 reliably says whether a person is behind
+a token, so you name that sign yourself.
+
+## What your login must offer
+
+- A discovery document at `<issuer>/.well-known/openid-configuration` that names exactly
+  the issuer you configure, over `https://`.
+- Access tokens signed with a public key (`RS*`, `PS*`, `ES*` or `EdDSA`), with `iss`,
+  `aud`, `exp` and a client ID claim.
+- An audience you can set to the gateway, such as `https://mcp.example.com/mcp`.
+- For the console: the authorization code flow with PKCE (`S256`), an ID token, and a
+  groups claim in the ID token or the userinfo answer.
+
+## Part 1: tokens for apps on /mcp
+
+<Steps>
+
+1. **Register the gateway as a resource** at your login, with the audience
+   `https://mcp.example.com/mcp` (or set `MCPGW_OIDC_AUDIENCE` to whatever your login puts
+   in `aud`).
+
+2. **Register a client for each service** with the client credentials grant.
+
+3. **Find the client ID claim.** Ask your login for a token and decode its payload. RFC
+   9068 tokens carry `client_id`. If yours uses another claim, list it in
+   `MCPGW_OIDC_CLIENT_ID_CLAIMS`, comma separated; the first one found wins. A token with
+   none of them is refused: the gateway never falls back to `sub`.
+
+   ```sh title="Look at a token's claims"
+   TOKEN=$(curl -sS https://login.example.com/oauth2/token \
+     -u "$SERVICE_CLIENT_ID:$SERVICE_CLIENT_SECRET" \
+     -d grant_type=client_credentials | jq -r .access_token)
+   jq -R 'split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson' <<<"$TOKEN"
+   ```
+
+4. **Find a sign of a person.** Compare a client-credentials token with a token a person
+   got. Pick a claim your login documents as present only for people, or with a value
+   that says so, and set `MCPGW_OIDC_PERSON_CLAIM`:
+
+   | Value | Means |
+   |---|---|
+   | `uid` | A person when the token has a non-empty `uid` claim. |
+   | `token_use=user` | A person when `token_use` equals `user`, or is a list that holds `user`. |
+   | `idtyp=user` | The same, for a claim called `idtyp`. |
+
+   Don't use "`sub` differs from the client ID": many logins give service accounts a
+   `sub` of their own. Without `MCPGW_OIDC_PERSON_CLAIM`, no token is a person, rules
+   with groups match nobody, and each copy logs a warning at start.
+
+5. **Configure the gateway** and restart every copy:
+
+   ```sh title="Environment: company tokens from any OIDC login"
+   MCPGW_OIDC_ISSUER=https://login.example.com
+   MCPGW_OIDC_PRESET=generic
+   MCPGW_OIDC_PERSON_CLAIM=token_use=user
+   # Only if your login doesn't use these defaults:
+   # MCPGW_OIDC_AUDIENCE=https://mcp.example.com/mcp
+   # MCPGW_OIDC_CLIENT_ID_CLAIMS=client_id,azp
+   # MCPGW_OIDC_GROUPS_CLAIM=groups
+   ```
+
+6. **Add each client ID to an app** on the gateway's **Apps** page under
+   **Company tokens**.
+
+</Steps>
+
+## Part 2: the console
+
+<Steps>
+
+1. **Register a web application** at the same issuer, with the authorization code grant.
+
+   | Setting | Value |
+   |---|---|
+   | Redirect URI | `https://mcp.example.com/api/auth/oidc/callback` |
+   | Post-logout redirect URI | `https://mcp.example.com/login` |
+   | PKCE | `S256` (required, if your login can require it) |
+   | Client authentication | A client secret (`client_secret_basic` or `client_secret_post`), or none for a public client |
+
+   The gateway uses `client_secret_basic` unless the discovery document says the login
+   doesn't take it. Then it sends the secret in the form body.
+
+2. **Put the groups in the ID token.** If your login can't, put them in the userinfo
+   answer: the gateway asks userinfo when the ID token has no groups claim.
+
+3. **Configure the gateway** and restart every control copy:
+
+   ```sh title="Environment: console login with any OIDC login"
+   MCPGW_OIDC_ISSUER=https://login.example.com
+   MCPGW_OIDC_PRESET=generic
+   MCPGW_UI_OIDC_CLIENT_ID=mcp-gateway-console
+   MCPGW_UI_OIDC_CLIENT_SECRET_FILE=/run/secrets/mcpgw/console-client-secret
+   MCPGW_UI_OIDC_NAME=Example SSO
+   MCPGW_ADMIN_GROUPS=mcp-console-admins
+   MCPGW_VIEWER_GROUPS=mcp-console-viewers
+   ```
+
+   Add `MCPGW_UI_OIDC_SCOPES` if your login needs a scope for groups, such as
+   `openid profile email groups`. It must include `openid`.
+
+</Steps>
+
+<Aside type="tip" title="Check the settings before a restart">
+	`mcpgw check-config` loads the settings and the key file and prints the same messages a
+	copy prints at start, without starting it.
+</Aside>
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Company login overview" href="/mcp-gateway/guides/company-login/" />
+	<LinkCard title="Settings reference" description="Every company-login setting with its default." href="/mcp-gateway/reference/settings/#company-tokens-on-mcp" />
+	<LinkCard title="Rules and groups" href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Manage config from Git" href="/mcp-gateway/guides/gitops/" />
+</CardGrid>

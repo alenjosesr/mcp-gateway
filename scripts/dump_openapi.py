@@ -16,8 +16,8 @@ import tempfile
 from pathlib import Path
 
 
-def main() -> None:
-    """Build the app with throwaway settings and print its OpenAPI JSON on stdout."""
+def build_openapi() -> dict:
+    """Build the app with throwaway settings and return its OpenAPI description."""
     with tempfile.TemporaryDirectory() as tmp:
         from mcpgw.crypto import Vault
 
@@ -36,8 +36,12 @@ def main() -> None:
             role="all",
             local_setup=True,
         )
-        schema = create_app(settings).openapi()
-    json.dump(schema, sys.stdout, indent=2)
+        return create_app(settings).openapi()
+
+
+def main() -> None:
+    """Print the OpenAPI JSON on stdout."""
+    json.dump(build_openapi(), sys.stdout, indent=2)
     sys.stdout.write("\n")
 
 

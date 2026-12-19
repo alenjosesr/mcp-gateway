@@ -1,0 +1,182 @@
+---
+title: Notifications
+description: How mcp-gateway tells people about tools waiting for review and about alerts, on Slack or any webhook. Covers the events, the outbox written in the same transaction, retries, repeat suppression, recoveries, signing and egress rules.
+---
+
+import { Aside, Card, CardGrid, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
+import Diagram from '../../../components/Diagram.astro';
+
+An approval queue nobody hears about protects nobody, and an alert that only shows on Overview reaches only people who look. So the gateway sends the things that need a person to **notification channels**: Slack incoming webhooks, or any HTTPS endpoint that takes JSON.
+
+You set channels up under **Settings › Notifications**. This page explains what is sent and how delivery works. For step-by-step setup and HMAC verification code, see the [notifications guide](/mcp-gateway/guides/notifications/). For every payload, see [Webhook payloads](/mcp-gateway/reference/webhooks/).
+
+## What is sent
+
+A channel subscribes to one or both of two topics.
+
+| Topic | Event | When | Link in the message |
+|---|---|---|---|
+| `review_needed` | `review_needed` | New or changed tool definitions of a server wait for review. One message per server and batch, naming each tool (up to 15, then "and N more"), whether it is new or changed, and any hidden characters | Approvals |
+| `alert` | `alert` | A server copy is down or can't sign in | The server |
+| `alert` | `resolved` | That server works again | The server |
+| `alert` | `alert` | A sign-in keeps being refused by its token service (3 refusals in a row) | Sign-ins |
+| `alert` | `resolved` | That sign-in got a token again | Sign-ins |
+| `alert` | `alert` | More than half of all servers (at least 3) failed within a minute, so the gateway suspects its own network | Servers |
+| `alert` | `resolved` | Fewer than half fail now | Servers |
+| `alert` | `alert` | An app key expires within 14 days. Checked every hour, sent at most once a day per key | The app |
+| (any) | `test` | You pressed **Send test** | Settings |
+
+Recoveries come with the `alert` topic: subscribe to alerts and you get both.
+
+Proposals from `mcpgw propose` send `review_needed` too, so reviewers hear about a release's changes before the rollout.
+
+<Aside type="note" title="Not sent: no database">
+"No database for too long" is never sent. It happens exactly when the outbox can't be written, and it is raised on gateway copies, which never send. Watch for it with the `McpSnapshotOld` [alert rule](/mcp-gateway/reference/alerts/) instead.
+</Aside>
+
+### What a message never holds
+
+Messages name things only: server, tool, sign-in and app names an admin created, plus error texts that were already stripped of credentials (cut at 300 characters). Never a tool's arguments or results, never a secret, and never the channel's own address. Links point into the console at [`MCPGW_UI_URL`](/mcp-gateway/reference/settings/#mcpgw_ui_url), or `MCPGW_PUBLIC_URL` if that isn't set.
+
+## Slack and webhook channels
+
+<Tabs>
+<TabItem label="Slack">
+
+A Slack channel posts to a [Slack incoming webhook](https://api.slack.com/messaging/webhooks). The message has the title in bold as the notification text, the details below it, a button that opens the console page, and a footer naming the gateway's host:
+
+```text title="How a review request reads in Slack"
+*tickets: 2 tool definitions wait for review*
+get_ticket (changed)
+delete_ticket (new)
+Changed tools are hidden from apps until someone approves them.
+[ Review in the console ]
+MCP gateway at mcp.example.com
+```
+
+Slack checks its own webhook addresses, so Slack messages aren't signed. The webhook URL alone lets anyone post to that Slack channel, so the gateway treats it as a secret.
+
+</TabItem>
+<TabItem label="Webhook">
+
+A webhook channel POSTs one JSON body per message to your endpoint:
+
+```json title="A webhook body"
+{
+  "id": "42",
+  "event": "alert",
+  "title": "tickets is down",
+  "text": "can't connect: tickets.internal.example.com\nIts tools are hidden from apps until it works again.",
+  "link": "https://mcp.example.com/servers/tickets",
+  "at": "2026-12-19T06:12:03.511204+00:00",
+  "gateway": "https://mcp.example.com",
+  "details": { "server": "tickets", "status": "down" }
+}
+```
+
+`id` is the same on every attempt of one message, so your receiver can drop a repeat. `details` holds the fields for that event. Each event's body is in [Webhook payloads](/mcp-gateway/reference/webhooks/).
+
+</TabItem>
+</Tabs>
+
+## How delivery works
+
+<Diagram
+	name="outbox"
+	caption="Messages commit with their event, control copies claim and send them, and failures are retried with doubling waits."
+/>
+
+### Written with the event
+
+When something happens (a health check finds a server down, a sign-in is refused, new tools are listed), the gateway writes one outbox row per channel that wants it, **in the same database transaction** as the event itself:
+
+- if the event commits, its messages commit with it, so a restart of `control` loses none;
+- if the event rolls back, nothing is sent about something that didn't happen;
+- queuing runs in a savepoint, so a broken notification can never undo a health result or a token renewal.
+
+### Sent by control, never by gateway copies
+
+Only `control` copies send, so a gateway copy serving calls never waits for Slack. Several `control` copies share the outbox the way they share health checks:
+
+- each claims due rows with `FOR UPDATE SKIP LOCKED`, so two copies never take the same row;
+- it pushes the row's next attempt 60 seconds forward (a lease) and commits, so no lock is held during the HTTP request;
+- every send ends within 15 seconds, well inside the lease, so a receiver that answers one byte at a time can't make the lease run out and the row go out twice at once;
+- up to 10 messages go out at the same time per copy, so one slow receiver doesn't hold up the others.
+
+A copy that dies mid-send leaves the row to another copy after the lease. Delivery is therefore **at least once**: use the body's `id` to drop repeats.
+
+### Retries
+
+| Answer | What happens |
+|---|---|
+| 2xx | Sent |
+| 5xx, 408, 429, a timeout or a connection error | Retried after [`MCPGW_NOTIFY_RETRY`](/mcp-gateway/reference/settings/#mcpgw_notify_retry) (30 s), doubling each time, up to 1 hour between tries |
+| Any other 4xx | Failed at once: the receiver won't change its mind |
+| A redirect (3xx) | Failed at once: redirects are never followed |
+| A row that can't be read (the channel's address can't be decrypted, or the message can't be decoded) | Failed at once: retrying would fail the same way |
+
+After [`MCPGW_NOTIFY_ATTEMPTS`](/mcp-gateway/reference/settings/#mcpgw_notify_attempts) tries (6 by default), the row is marked `failed`. With the defaults, the waits are 30 s, 1 min, 2 min, 4 min and 8 min, so a message is given up about 15 minutes after the first try. Sent and failed messages are kept for 30 days, then deleted.
+
+### Repeats and recoveries
+
+Repeats are limited per channel and subject (one server copy, one sign-in, one key, one batch of tools):
+
+- **The same alert again within [`MCPGW_NOTIFY_REPEAT`](/mcp-gateway/reference/settings/#mcpgw_notify_repeat)** (30 minutes) is dropped. For review requests, the subject is the server and the exact list of tools, so a tool whose description holds today's date doesn't ping every few minutes, while a request naming other tools still goes out.
+- **A recovery is sent only if the channel's last message on that subject was an alert.** Nobody hears "works again" about something they never heard was broken, and never twice.
+
+A flapping server still shows every change: only exact repeats are dropped, so the channel's picture stays correct. Two copies queuing about the same subject at the same moment take a lock on that channel and subject first, so the second sees the first one's message.
+
+## Signing
+
+A webhook channel signs its messages by default. The gateway makes a secret that starts with `whsec_` when you save the channel and shows it **once**, like an app key. You can bring your own (16 to 200 characters), make a new one later, or turn signing off.
+
+Each signed message carries two headers:
+
+```http title="Signature headers"
+X-MCPGW-Timestamp: 1797660723
+X-MCPGW-Signature: v1=5f2c...e9a1
+```
+
+The signature is `v1=` and the hex HMAC-SHA256 of `"<timestamp>.<body>"` with the channel's secret, over the exact bytes of the body. Your receiver recomputes it, compares in constant time, and rejects old timestamps to stop replays. The [notifications guide](/mcp-gateway/guides/notifications/) has tested receiver code in Python and Node.
+
+## Egress rules
+
+A webhook address is an outbound request from inside your network, so it follows the same [egress rules](/mcp-gateway/concepts/security-model/) as servers:
+
+- **Saving a channel allows its host**, the same way saving a server does, with the kind (public or internal) and plain-HTTP choice you make. The host is recorded as added by that channel.
+- **The address is checked when you save it, and again before every send**, because DNS answers change. Link-local and cloud metadata addresses are always refused, and a public host must resolve to public addresses.
+- **Redirects are never followed.**
+- **The address is stored encrypted and never shown again.** The API and the console show only its host, and errors name only the host.
+
+Deleting a channel deletes its queued messages. Its host stays allowed; remove it under **Settings › Allowed hosts** if nothing else uses it.
+
+## Send test and delivery status
+
+**Send test** sends a test message straight away, outside the outbox, and shows the outcome: `Delivered to hooks.slack.com.` or the reason it failed. It works on a switched-off channel too.
+
+Every outcome is stored on the channel. **Settings › Notifications** shows, per channel:
+
+- the last delivery: when, and whether it worked, with the error;
+- messages waiting, sent and failed in the last 24 hours;
+- the 10 most recent messages, each with its state, attempts and next attempt.
+
+When a switched-on channel's last delivery failed, Overview lists it under **Needs you**: "Notification channel ops-slack can't deliver: hooks.slack.com answered HTTP 404". The `control` log has a `Notification sent` or `Notification failed` line for every attempt.
+
+```sh title="List channels and their delivery status"
+curl -s -b cookies.txt http://localhost:8080/api/notifications
+```
+
+```sh title="Send a test message"
+curl -s -X POST -b cookies.txt -H 'X-MCPGW-CSRF: 1' \
+  http://localhost:8080/api/notifications/ops-slack/test
+```
+
+Endpoint pages: [list](/mcp-gateway/reference/api/operations/list_channels_api_notifications_get/), [add](/mcp-gateway/reference/api/operations/add_channel_api_notifications_post/), [test](/mcp-gateway/reference/api/operations/test_channel_api_notifications__name__test_post/), [new secret](/mcp-gateway/reference/api/operations/new_secret_api_notifications__name__secret_post/).
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Set up Slack and webhooks" description="Step by step, with HMAC verification in Python and Node." href="/mcp-gateway/guides/notifications/" />
+	<LinkCard title="Webhook payloads" description="The body of every event." href="/mcp-gateway/reference/webhooks/" />
+	<LinkCard title="Monitoring" description="Prometheus alert rules for the same conditions." href="/mcp-gateway/guides/monitoring/" />
+</CardGrid>

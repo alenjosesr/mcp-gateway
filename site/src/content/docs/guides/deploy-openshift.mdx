@@ -1,0 +1,195 @@
+---
+title: Deploy on OpenShift
+description: Install mcp-gateway on OpenShift with the openshift overlay in deploy/. Routes instead of an Ingress, a longer router timeout for /mcp, DNS on port 5353, the router's namespaces in the network rules, and the random user.
+---
+
+import { Steps, Aside, CardGrid, LinkCard, FileTree, Badge } from '@astrojs/starlight/components';
+
+The OpenShift overlay is the Kubernetes base plus two Routes and a small
+patch to the network rules. Everything on
+[Deploy on Kubernetes](/mcp-gateway/guides/deploy-kubernetes/) applies here
+too: Postgres, the two Secrets, the image, the drain, the probes and the
+metrics. This page covers only what differs.
+
+<Aside type="caution" title="Not yet tested on a real OpenShift cluster">
+CI renders the overlay and validates it against the OpenShift 4.15 Route
+schema with `kubeconform`. It has **not been run on a real OpenShift
+cluster** yet. The parts that differ from Kubernetes are small, and listed
+below. If you try it, please report what you find.
+</Aside>
+
+## What differs from Kubernetes
+
+| Topic | Kubernetes overlay | OpenShift overlay |
+|---|---|---|
+| Public address | An Ingress, TLS from Secret `mcp-gateway-tls` | Two Routes on one host, TLS ends at the router (`edge`), HTTP redirects to HTTPS |
+| Long calls | Your controller's timeout, usually 60 s | The router ends a request after 30 s by default, so the `gateway` Route sets `haproxy.router.openshift.io/timeout: 60s` |
+| Who may connect | Namespaces labelled `mcp-gateway/client=true` | The same, plus the router's namespaces, added by a patch |
+| DNS | Port 53 | OpenShift's DNS pods listen on 5353 behind port 53. The base allows both |
+| User | The image's user, 1001 | A random user in group 0 (`restricted-v2` SCC). The image allows it: group 0 owns its files |
+
+<FileTree>
+- deploy/overlays/openshift/
+  - kustomization.yaml the base, the Routes, your host and the network patch
+  - routes.yaml `gateway` for /mcp, `control` for the rest
+</FileTree>
+
+## Install
+
+<Steps>
+
+1. **Do steps 1 and 2 of the Kubernetes guide:** bring your own Postgres,
+   and point `deploy/overlays/openshift/kustomization.yaml` at your image.
+   See [Install](/mcp-gateway/guides/deploy-kubernetes/#install).
+
+2. **Set your host.** Replace `mcp.apps.example.com` in the overlay's
+   `kustomization.yaml` and in **both** Routes in `routes.yaml`. Both Routes
+   need the same host, because `MCPGW_PUBLIC_URL` names one.
+
+   ```yaml title="deploy/overlays/openshift/kustomization.yaml"
+   configMapGenerator:
+     - name: mcp-gateway
+       behavior: merge
+       literals:
+         - MCPGW_PUBLIC_URL=https://mcp.apps.example.com
+   ```
+
+   The router uses its default certificate. If the host isn't under the
+   cluster's apps domain, add your own certificate under `spec.tls` of each
+   Route.
+
+3. **Create the project and the two Secrets:**
+
+   ```sh title="Terminal"
+   oc new-project mcp-gateway
+   oc -n mcp-gateway create secret generic mcp-gateway-db \
+     --from-literal=url='postgresql://mcpgw:PASSWORD@db.example.com:5432/mcpgw'
+   podman run --rm ghcr.io/alenjosesr/mcp-gateway:0.1.0 keygen > encryption.key
+   oc -n mcp-gateway create secret generic mcp-gateway-key --from-file=encryption.key
+   ```
+
+   Keep a copy of `encryption.key` somewhere safe, then delete the local
+   file. See [Backup and restore](/mcp-gateway/guides/backup-and-restore/#what-to-back-up).
+
+4. **Label the namespaces that may connect.** The overlay already lets the
+   router in. Label Prometheus's namespace if it scrapes `/metrics`, and any
+   namespace whose apps call the Services directly:
+
+   ```sh title="Terminal"
+   oc label namespace my-monitoring mcp-gateway/client=true
+   ```
+
+5. **Set `FORWARDED_ALLOW_IPS`** in the overlay's `configMapGenerator`, to
+   the addresses the router connects from. That is its pods' range, or its
+   nodes' addresses if it runs on the host network. Never `*`.
+
+6. **Apply:**
+
+   ```sh title="Terminal"
+   oc apply -n mcp-gateway -k deploy/overlays/openshift
+   ```
+
+7. **Get the one-time admin link** and open it:
+
+   ```sh title="Terminal"
+   oc -n mcp-gateway exec deploy/control -- mcpgw admin-link
+   ```
+
+</Steps>
+
+## The Routes
+
+```yaml title="deploy/overlays/openshift/routes.yaml"
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: gateway
+  annotations:
+    # The router ends a request after 30 s by default, and a call may take
+    # 35 s (ADR section 19). 60 s leaves room.
+    haproxy.router.openshift.io/timeout: 60s
+spec:
+  host: mcp.apps.example.com
+  path: /mcp
+  to:
+    kind: Service
+    name: gateway
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: control
+spec:
+  host: mcp.apps.example.com
+  path: /
+  to:
+    kind: Service
+    name: control
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+```
+
+## The network patch
+
+The base lets gateway and control pods be reached only from their own
+namespace and from namespaces labelled `mcp-gateway/client=true`. The
+overlay adds the router's namespaces, which OpenShift labels for you. A
+router on the host network (`endpointPublishingStrategy: HostNetwork`)
+comes from the host-network group.
+
+```yaml title="deploy/overlays/openshift/kustomization.yaml (patches)"
+patches:
+  - target:
+      kind: NetworkPolicy
+      name: mcp-gateway
+    patch: |-
+      - op: add
+        path: /spec/ingress/0/from/-
+        value:
+          namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      - op: add
+        path: /spec/ingress/0/from/-
+        value:
+          namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
+```
+
+OVN-Kubernetes, OpenShift's default network plugin, enforces NetworkPolicy.
+
+## The random user
+
+OpenShift runs each pod as a random user ID in group 0. The pods set no
+`runAsUser`, and the image gives group 0 its files, so this works without
+changes.
+
+Files you mount for sign-ins, such as client certificates and token files,
+must be readable by group 0. Give them `defaultMode: 0440`:
+
+```yaml title="A mounted Secret for a sign-in"
+volumes:
+  - name: tickets-tls
+    secret: {secretName: tickets-client-cert, defaultMode: 0440}
+```
+
+See [Token files and client certificates](/mcp-gateway/guides/deploy-kubernetes/#token-files-and-client-certificates)
+for where to mount them.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Deploy on Kubernetes" href="/mcp-gateway/guides/deploy-kubernetes/" description="Everything the two overlays share: probes, drain, scaling and metrics." />
+	<LinkCard title="The deploy folder" href="/mcp-gateway/reference/deploy-folder/" description="deploy/README.md, as it is in the repository." />
+	<LinkCard title="Monitoring" href="/mcp-gateway/guides/monitoring/" description="Prometheus, the dashboard, alerts and traces." />
+	<LinkCard title="Hardening checklist" href="/mcp-gateway/guides/hardening/" description="What to check before you open it to your company." />
+</CardGrid>

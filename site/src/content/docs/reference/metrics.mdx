@@ -1,0 +1,219 @@
+---
+title: Metrics
+description: Every Prometheus metric the gateway exports, with its type, unit, labels and meaning, checked against a live /metrics scrape. Also covers label rules, histogram buckets and example PromQL.
+---
+
+import { Aside, Badge, Card, CardGrid, LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+The gateway sees every tool call, so it is the best place to answer "what are our AI apps doing?". It makes its numbers with the OpenTelemetry SDK and serves them in two ways:
+
+- **Prometheus** scrapes `/metrics` on each copy, with a bearer token.
+- **OTLP push**: when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`) is set, the same numbers go to your collector over HTTP and protobuf. See [Monitoring](/mcp-gateway/guides/monitoring/).
+
+The names below are the Prometheus names, copied from a real scrape. Over OTLP the same instruments keep their dotted names, such as `mcpgw.calls`.
+
+## Turning on /metrics
+
+`/metrics` is off until you set a token of at least 16 characters, with [`MCPGW_METRICS_TOKEN`](/mcp-gateway/reference/settings/#mcpgw_metrics_token) or [`MCPGW_METRICS_TOKEN_FILE`](/mcp-gateway/reference/settings/#mcpgw_metrics_token_file). Without one, `/metrics` answers `404`. With a wrong token, it answers `401`.
+
+```bash title="Scrape one copy"
+curl -s -H "Authorization: Bearer $MCPGW_METRICS_TOKEN" http://localhost:8080/metrics
+```
+
+```text title="Output (shortened)"
+# HELP mcpgw_calls_total Tool calls by app, server, tool and result
+# TYPE mcpgw_calls_total counter
+mcpgw_calls_total{app="support-assistant",result="ok",server="tickets",tool="get_ticket"} 460.0
+mcpgw_calls_total{app="support-assistant",result="not_allowed",server="tickets",tool="delete_ticket"} 189.0
+# HELP mcpgw_servers Each switched-on server, labelled by its status
+# TYPE mcpgw_servers gauge
+mcpgw_servers{server="tickets",status="up"} 1.0
+mcpgw_servers{server="docs",status="up"} 1.0
+```
+
+Both roles serve `/metrics`. The page holds no secret and no person, but it does name apps, servers and tools and shows traffic. On a gateway copy it is reachable wherever `/mcp` is, which is why it needs a token. Prometheus can use the pod's IP address as the `Host`.
+
+## All metrics
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| [`mcpgw_calls_total`](#mcpgw_calls_total) | counter | `app`, `server`, `tool`, `result` | Tool calls by app, server, tool and result |
+| [`mcpgw_call_duration_seconds`](#mcpgw_call_duration_seconds) | histogram | `app`, `server`, `tool`, `result` | How long tool calls took, from the app's request to the answer |
+| [`mcpgw_gateway_overhead_seconds`](#mcpgw_gateway_overhead_seconds) | histogram | none | Time spent in the gateway itself: the call's time minus the wait for the server |
+| [`mcpgw_calls_in_progress`](#mcpgw_calls_in_progress) | gauge | none | Tool calls running now |
+| [`mcpgw_token_renewals_total`](#mcpgw_token_renewals_total) | counter | `sign_in`, `result` | Token fetches by sign-in and result |
+| [`mcpgw_token_expires_in_seconds`](#mcpgw_token_expires_in_seconds) | gauge | `sign_in` | Seconds until this copy's token for each sign-in expires |
+| [`mcpgw_servers`](#mcpgw_servers) | gauge | `server`, `status` | Each switched-on server, labelled by its status |
+| [`mcpgw_server_copies`](#mcpgw_server_copies) | gauge | `server`, `status` | Server copies by server and status |
+| [`mcpgw_tools_pending_review`](#mcpgw_tools_pending_review) | gauge | `server` | Tool definitions waiting for an admin's review, by server |
+| [`mcpgw_snapshot_age_seconds`](#mcpgw_snapshot_age_seconds) | gauge | none | Seconds since this copy last loaded its snapshot |
+| [`mcpgw_alerts_total`](#mcpgw_alerts_total) | counter | `kind` | Alerts by kind |
+| [`mcpgw_call_log_dropped_total`](#mcpgw_call_log_dropped_total) | counter | none | Call log rows dropped from the Activity page (standard output has them all) |
+
+Only these are exported. A view in the SDK drops every metric that isn't the gateway's own, so a library that starts recording metrics adds nothing. Python and process metrics aren't exported either.
+
+## Label rules
+
+**Every label value is a name an admin created**, or a fixed word from the gateway's code. A caller can't add series or put text of its choice into them.
+
+- `app`, `server` and `sign_in` are names from the registry.
+- `tool` is the server's **own** tool name (`get_ticket`), not the name apps see (`tickets_get_ticket`). It stays empty when the caller asked for a tool the gateway doesn't have, so random names can't create new series.
+- `result` is one of the fixed words below.
+- No label ever holds a person, an argument, a result or an error text.
+
+### `result` values
+
+| Value | Counts as an error? | Meaning |
+|---|---|---|
+| `ok` | | The call worked |
+| `tool_error` | yes | The tool ran and reported an error |
+| `server_down` | yes | No working server copy |
+| `sign_in_failed` | yes | The gateway couldn't sign in to the server |
+| `timeout` | yes | The server didn't answer within its `timeout_s` |
+| `upstream_error` | yes | The server failed in another way |
+| `blocked` | yes | The server's address or sign-in needs an admin |
+| `stale` | yes | The copy has had no database for too long |
+| `too_large` | yes | The result was over `MCPGW_MAX_RESULT_BYTES` |
+| `bad_encoding` | yes | The server compressed its answer |
+| `not_allowed` | | No rule gives the tool to this app |
+| `unknown_tool` | | No such tool |
+| `needs_review` | | The tool's definition waits for review |
+| `limited` | | Over the app's rate or the server's calls in progress |
+| `refused_ask` | | The server asked the app for something the gateway doesn't pass on |
+| `cancelled` | | The app hung up mid-call |
+
+"Counts as an error" matches the Activity page and the [`McpErrorRateHigh`](/mcp-gateway/reference/alerts/#mcperrorratehigh) alert. Refusals mean the gateway did its job. The app gets these as text; see [refusals](/mcp-gateway/reference/mcp-endpoint/#refusals).
+
+## Calls
+
+### `mcpgw_calls_total`
+
+Counter, unit `{call}`. One per tool call, on the copy that handled it, including refusals. Runs from the console's Try it page count too, on the control copy that ran them, under the app they ran as.
+
+```txt title="Calls per second by app"
+sum by (app) (rate(mcpgw_calls_total[5m]))
+```
+
+```txt title="Error ratio per server"
+sum by (server) (rate(mcpgw_calls_total{result=~"tool_error|server_down|sign_in_failed|timeout|upstream_error|blocked|stale|too_large|bad_encoding"}[5m]))
+/ sum by (server) (rate(mcpgw_calls_total[5m]))
+```
+
+```txt title="Apps that try tools they may not use"
+sum by (app, server, tool) (increase(mcpgw_calls_total{result="not_allowed"}[1h])) > 0
+```
+
+### `mcpgw_call_duration_seconds`
+
+Histogram, unit seconds, same labels as `mcpgw_calls_total`. It measures from the app's request to the answer, so it includes the server's time.
+
+Buckets: `0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60` seconds.
+
+```txt title="p95 latency per server and tool"
+histogram_quantile(0.95,
+  sum by (server, tool, le) (rate(mcpgw_call_duration_seconds_bucket{result="ok"}[5m])))
+```
+
+### `mcpgw_gateway_overhead_seconds`
+
+Histogram, unit seconds, no labels. The call's time minus the time spent waiting for the server: what the gateway itself adds. The design target is at most 15 ms at the 95th percentile inside one cluster.
+
+Buckets: `0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1` seconds.
+
+```txt title="p95 gateway overhead"
+histogram_quantile(0.95, sum by (le) (rate(mcpgw_gateway_overhead_seconds_bucket[5m])))
+```
+
+### `mcpgw_calls_in_progress`
+
+Gauge, unit `{call}`. Tool calls running now on this copy. It shows `0` from the start, not only after the first call.
+
+```txt title="Calls in progress across copies"
+sum(mcpgw_calls_in_progress)
+```
+
+## Sign-ins
+
+### `mcpgw_token_renewals_total`
+
+Counter, unit `{renewal}`. Token fetches by sign-in, with `result` either `ok` or `failed`. Only sign-ins that fetch tokens (`service_token`) count here. The [`McpSignInFailing`](/mcp-gateway/reference/alerts/#mcpsigninfailing) alert uses it.
+
+```txt title="Failed token fetches in the last hour"
+sum by (sign_in) (increase(mcpgw_token_renewals_total{result="failed"}[1h]))
+```
+
+### `mcpgw_token_expires_in_seconds`
+
+Gauge, unit seconds. How long this copy's current token for each sign-in still lasts. A sign-in shows up once this copy holds a token for it.
+
+```txt title="Tokens that expire within 2 minutes"
+min by (sign_in) (mcpgw_token_expires_in_seconds) < 120
+```
+
+## Servers and tools
+
+### `mcpgw_servers`
+
+Gauge, always `1`, one series per switched-on server. The `status` label is one word:
+
+| `status` | Meaning |
+|---|---|
+| `up` | At least one server copy passed its check |
+| `sign_in_failed` | No copy is up, and the gateway can't sign in |
+| `down` | No copy is up: three checks in a row failed |
+| `blocked` | An admin must confirm a changed address or secret |
+| `new` | Not checked yet |
+
+Every copy reports every server, so take the `max` across copies. The [`McpServerDown`](/mcp-gateway/reference/alerts/#mcpserverdown) alert does.
+
+```txt title="Servers that aren't up"
+max by (server, status) (mcpgw_servers{status!="up"})
+```
+
+### `mcpgw_server_copies`
+
+Gauge. The number of server copies (addresses) per server and status: `up`, `down`, `sign_in_failed` or `new`. In releases 1 and 2 each server has one address.
+
+### `mcpgw_tools_pending_review`
+
+Gauge. Tool definitions waiting for review, by server. A server with none has no series. The [`McpToolsWaitForReview`](/mcp-gateway/reference/alerts/#mcptoolswaitforreview) alert uses it.
+
+```txt title="Waiting definitions across all servers"
+sum(max by (server) (mcpgw_tools_pending_review))
+```
+
+## The gateway itself
+
+### `mcpgw_snapshot_age_seconds`
+
+Gauge, unit seconds. Seconds since this copy last loaded its snapshot from Postgres. It normally stays under the reload interval (10 seconds). The [`McpSnapshotOld`](/mcp-gateway/reference/alerts/#mcpsnapshotold) alert fires above 60.
+
+### `mcpgw_alerts_total`
+
+Counter, unit `{alert}`. Alerts the gateway raised, by `kind`. Each alert is also a log line with `level=alert` and the same `kind`. The series appears after the first alert.
+
+| `kind` | Raised when |
+|---|---|
+| `stale_snapshot` | A copy's snapshot is older than `MCPGW_MAX_STALE`: it can't reach Postgres |
+| `sign_in_refused` | A token service keeps refusing a sign-in's secret |
+| `servers_failing_together` | More than half of all servers failed within a minute, so the gateway suspects its own network |
+
+```txt title="Alerts in the last day"
+sum by (kind) (increase(mcpgw_alerts_total[1d]))
+```
+
+### `mcpgw_call_log_dropped_total`
+
+Counter, unit `{row}`. Call log rows that never reached Postgres, so they are missing from the Activity page. While Postgres is away, up to 10,000 rows wait in memory; after that the oldest are dropped. A row Postgres refuses is dropped too. Standard output still has every call. A rising value means Postgres is slow or away.
+
+## Traces
+
+Traces are separate from metrics. They go out only over OTLP, only when an endpoint is set. Before a span leaves, the gateway keeps only a fixed list of fields and drops everything else, including the caller's identity, error texts and any field a later library version adds. Read [Monitoring](/mcp-gateway/guides/monitoring/) and [Security model](/mcp-gateway/concepts/security-model/).
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Alert rules" description="Five Prometheus rules built on these metrics." href="/mcp-gateway/reference/alerts/" />
+	<LinkCard title="Monitoring guide" description="Prometheus, Grafana and OpenTelemetry, step by step." href="/mcp-gateway/guides/monitoring/" />
+	<LinkCard title="Activity" description="The call log behind the console's traffic panels." href="/mcp-gateway/concepts/activity/" />
+</CardGrid>

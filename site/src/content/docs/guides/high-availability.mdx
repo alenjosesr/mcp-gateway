@@ -1,0 +1,209 @@
+---
+title: High availability
+description: Run several copies of mcp-gateway. How the gateway and control roles split the work, how copies share one Postgres without a leader, how a copy drains, which limits count per copy, and what apps see when each part fails.
+---
+
+import { Steps, Aside, Card, CardGrid, LinkCard, Badge } from '@astrojs/starlight/components';
+import Diagram from '../../../components/Diagram.astro';
+
+Any copy of mcp-gateway can stop at any time, and apps shouldn't notice. This
+page explains how that works, what you need to set up, and where the limits
+are.
+
+<Diagram
+	name="architecture"
+	caption="Gateway copies serve /mcp from an in-memory snapshot. Control copies run the console, health checks and notifications. Both share one Postgres, and there is no leader."
+/>
+
+## Two roles
+
+One image runs as `gateway`, `control` or `all`. Set it with `MCPGW_ROLE` or
+`mcpgw serve --role`.
+
+| | `gateway` | `control` |
+|---|---|---|
+| Serves | `/mcp` and `/mcp/{server}` for apps | The console, the admin API, `mcpgw apply` |
+| Background work | Reloads its snapshot, renews server tokens | Health checks, tool lists, notifications, secret refresh |
+| Copies | 2 or more, scaled with traffic | 2 is enough |
+| If every copy stops | Calls stop | Calls go on. Nobody can change settings, and health stays as last known |
+
+`all` runs both in one process. The compose setup uses it. On Kubernetes, the
+base runs `gateway` and `control` as two Deployments, so a busy console never
+slows down calls, and you can scale each one on its own.
+
+## How copies share one database
+
+Copies don't talk to each other. They share Postgres, and every piece of
+shared work has a rule for who does it.
+
+<CardGrid>
+	<Card title="Changes reach every copy" icon="rocket">
+		A change and a Postgres `NOTIFY` commit together. Every gateway copy is
+		listening, loads a new snapshot in one transaction, and swaps it in.
+		It also reloads every 10 seconds (`MCPGW_RELOAD_INTERVAL`), in case a
+		notice is lost.
+	</Card>
+	<Card title="One token renewal, not many" icon="seti:lock">
+		When a server token runs out, copies take a lock on that token's row
+		in Postgres. The first one renews it. The others wait and use the new
+		token. Services that cancel the old refresh token on every renewal
+		depend on this.
+	</Card>
+	<Card title="Health checks without a leader" icon="list-format">
+		Control copies pick due checks with `FOR UPDATE SKIP LOCKED` and write
+		the next due time at once. Each check runs on one copy. There is no
+		leader to elect.
+	</Card>
+	<Card title="Notifications sent once" icon="comment-alt">
+		Only control copies send notifications. Each claims due rows from the
+		outbox with `SKIP LOCKED` and a 60 second lease. If a copy dies
+		mid-send, another sends the row after the lease.
+	</Card>
+</CardGrid>
+
+### LISTEN needs a direct connection
+
+Each copy keeps one connection open with `LISTEN`, to hear about changes
+within a second. A pooler in **transaction** mode (PgBouncer, RDS Proxy and
+similar) gives each transaction a different connection, so `LISTEN` never
+hears anything. Then changes reach copies only on the 10-second reload. Use
+a direct connection, or a pooler in **session** mode.
+
+Connections also accept only a primary that can write
+(`target_session_attrs=read-write`). After a database failover, a copy
+doesn't keep reading old data from the former primary.
+
+### The snapshot
+
+Each gateway copy holds everything a call needs in memory: servers, approved
+tools, apps, rules, key hashes, and the encrypted sign-ins and tokens. A
+call reads the snapshot, not the database. So a short database outage
+doesn't stop calls.
+
+A snapshot may be at most `MCPGW_MAX_STALE` old (5 minutes, at least 30
+seconds) without a successful reload. After that, the copy refuses calls
+with `The gateway is not available right now`. It never lets a call through
+unchecked. It stays up and ready, so apps get that clear message and not a
+platform error.
+
+Watch `mcpgw_snapshot_age_seconds`. The `McpSnapshotOld` alert fires when it
+passes 60 seconds. See [Monitoring](/mcp-gateway/guides/monitoring/#alerts).
+
+## Draining
+
+A copy that is asked to stop (SIGTERM) does this:
+
+<Steps>
+
+1. **Reports "not ready" at once.** `/readyz` answers `503`, so load
+   balancers stop sending it new calls.
+
+2. **Keeps taking calls for `MCPGW_DRAIN`** (10 s by default, at most 5
+   minutes) while traffic moves away. Each connection closes after its next
+   answer.
+
+3. **Closes the streams** that wait for list changes. These would otherwise
+   hold the copy open.
+
+4. **Gives running calls 35 seconds** to finish, then writes its last call
+   log rows and stops.
+
+</Steps>
+
+So the platform must allow `MCPGW_DRAIN` + 35 seconds + a margin before it
+kills the copy:
+
+| Where | Setting | Value |
+|---|---|---|
+| Kubernetes, OpenShift | `terminationGracePeriodSeconds` | `60` (10 + 35 + margin) |
+| Compose | `stop_grace_period` | `50s`. Compose sets `MCPGW_DRAIN=0s`, because no load balancer moves traffic away |
+
+If you raise `MCPGW_DRAIN`, raise the grace period by the same amount. A
+server's time limit above 35 seconds can be cut off by a rollout: running
+calls get 35 seconds, whatever the server's time limit.
+
+## Limits count per copy
+
+Limits are kept in each gateway copy's memory, so a call never waits for the
+database. That means they add up across copies.
+
+| Limit | Default | With 3 gateway copies |
+|---|---|---|
+| Calls per minute, per app | 600 | Up to 1,800 in total |
+| Calls in progress, per server copy | 50 | Up to 150 in total |
+| Try it runs per admin per minute (`MCPGW_TRY_IT_RUNS_PER_MINUTE`) | 10, per control copy | Up to 30 with 3 control copies |
+
+Set the per-app and per-server limits with the number of copies in mind. The
+autoscaler can change the count, between 2 and 10 by default.
+
+Each copy also learns from real calls, for itself: it skips a server copy
+for 30 seconds after one failed connection or three timeouts in a row. It
+never skips the last remaining copy.
+
+## Try two copies on your computer
+
+The compose file's `ha` profile adds `gateway-2`, a second copy with
+`MCPGW_ROLE=gateway`, on port 8082:
+
+```sh title="Terminal"
+podman compose --profile ha up -d
+```
+
+| Copy | Role | Address |
+|---|---|---|
+| `gateway` | `all` | `http://localhost:8080` (console and `/mcp`) |
+| `gateway-2` | `gateway` | `http://localhost:8082/mcp` |
+
+Change a rule in the console and both copies serve it within a second.
+The Settings page lists both copies under Gateway copies, with their role, version and
+when each loaded its settings. Stop one and calls to
+the other go on:
+
+```sh title="Terminal"
+podman compose stop gateway-2
+```
+
+## What fails when
+
+| What fails | What apps see | What the gateway does |
+|---|---|---|
+| One of several server copies | Nothing, except calls already running on it | Uses another copy |
+| All copies of a server | Calls fail with a clear message. Within about 90 s the tools leave the list | Keeps checking. Tools return by themselves |
+| One gateway copy | Calls running on it fail. New calls go to the others | The load balancer uses the others |
+| `control` | Nothing | Calls go on. Health stays as last known. Changes, checks and heartbeats wait |
+| Postgres, under 5 min | Nothing, with one exception: servers whose token can't be renewed without the lock fail once it expires | Uses the snapshot. Service tokens renew in memory |
+| Postgres, over 5 min | Calls refused with a clear message | Stays up, so apps get that message and not a platform error. The `McpSnapshotOld` alert fires |
+| A token service | Nothing until the current token expires. Then calls of all servers on that sign-in fail | Tries again with growing waits. Shows it in the console |
+| Company login | Nothing for tokens already issued | Its public keys are cached |
+| One very slow server | Only that server's tools are slow | Time limit (30 s), and a cap on calls in progress |
+| Our own network | Calls fail, but lists stay as they were | If more than half of all servers (and at least 3) fail within a minute, none is marked down |
+
+The full reasoning is in the
+[design decisions, section 20](/mcp-gateway/project/design-decisions/#20-when-things-fail).
+
+<Aside type="tip" title="Turning something off fast">
+Switching off an app or a server reaches every gateway copy within a second,
+and within 10 seconds at worst. If Postgres is down it can't, so the
+fallback is to block the server in the network or stop the gateway.
+</Aside>
+
+## Checklist
+
+- At least 2 gateway copies, on different nodes. The Kubernetes base does
+  this, with a disruption budget.
+- At least 2 control copies, so the console stays up while a node drains.
+- A direct Postgres connection, or a pooler in session mode.
+- Postgres itself highly available, with backups. The gateway survives a
+  short outage, not a long one.
+- A grace period of `MCPGW_DRAIN` + 35 s + a margin.
+- The same encryption key file on every copy.
+- Prometheus alerts for `McpSnapshotOld` and `McpServerDown`.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Deploy on Kubernetes" href="/mcp-gateway/guides/deploy-kubernetes/" description="Two Deployments, autoscaling, disruption budgets and a 60 s drain." />
+	<LinkCard title="Architecture" href="/mcp-gateway/concepts/architecture/" description="How the parts fit together." />
+	<LinkCard title="Monitoring" href="/mcp-gateway/guides/monitoring/" description="Snapshot age, server health and token renewals." />
+	<LinkCard title="Backup and restore" href="/mcp-gateway/guides/backup-and-restore/" description="What to back up, and how to change the key without downtime." />
+</CardGrid>

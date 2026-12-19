@@ -1,0 +1,415 @@
+---
+title: Deploy on Kubernetes
+description: Install mcp-gateway on Kubernetes with the plain Kustomize files in deploy/. Two deployments, autoscaled gateway copies, network rules, a 60 second drain, and pods that meet the restricted Pod Security Standard.
+---
+
+import { Tabs, TabItem, Steps, Aside, Card, CardGrid, LinkCard, FileTree, Badge } from '@astrojs/starlight/components';
+import Diagram from '../../../components/Diagram.astro';
+
+The `deploy/` folder holds plain Kustomize, so `kubectl` needs nothing else:
+no Helm, no operator. You bring Postgres, create two Secrets, set your host
+and image, and apply one overlay.
+
+<Diagram
+	name="kubernetes"
+	caption="The Kubernetes overlay. The Ingress sends /mcp to the gateway Deployment and everything else to control. Both talk to your own Postgres. Network rules let only gateway and control pods reach your MCP servers."
+/>
+
+## What you get
+
+| Object | What it is |
+|---|---|
+| Deployment `gateway` | Serves `/mcp` to apps (`MCPGW_ROLE=gateway`). 2 to 10 copies, scaled on CPU by a HorizontalPodAutoscaler, spread over nodes and zones |
+| Deployment `control` | The console, the admin API, health checks and notifications (`MCPGW_ROLE=control`). 2 copies |
+| Services `gateway`, `control` | Port `http` (8080) on each |
+| PodDisruptionBudgets | At most one copy of each away at a time during node drains |
+| Init container `migrate` | Runs `mcpgw migrate` before each pod starts, behind a database lock |
+| ConfigMap `mcp-gateway` | The settings that aren't secret. Its name gets a hash, so a change rolls the pods |
+| NetworkPolicies | Who may reach the gateway, and who may reach your MCP servers |
+| Ingress `mcp-gateway` | One host: `/mcp` to `gateway`, everything else to `control` (Kubernetes overlay) |
+
+<FileTree>
+- deploy/
+  - base/ shared by every overlay; never applied on its own
+    - gateway.yaml Deployment, Service, PodDisruptionBudget, HorizontalPodAutoscaler
+    - control.yaml Deployment, Service, PodDisruptionBudget
+    - networkpolicy.yaml
+    - kustomization.yaml the settings ConfigMap and the image
+  - overlays/
+    - kubernetes/ the base plus an Ingress
+      - kustomization.yaml
+      - ingress.yaml
+    - openshift/ the base plus two Routes
+    - dev/ kind and CI only: a sample Postgres, the samples and a key Job
+  - monitoring/
+    - kubernetes/ metrics Secret template, ServiceMonitor, scrape job
+  - README.md
+</FileTree>
+
+The full text of `deploy/README.md` is on
+[The deploy folder](/mcp-gateway/reference/deploy-folder/).
+
+<Aside type="note" title="Upgrading from 1.1?">
+Read [Upgrade from 1.1 to 2](/mcp-gateway/guides/upgrade-to-2/#kubernetes-and-openshift)
+first. Step 5 below, the namespace label, is new in 2. Without it, the
+Ingress and Prometheus can't connect.
+</Aside>
+
+## Before you start
+
+- **Postgres 16 or newer**, with backups. The `dev` overlay's database has
+  none, so never use it for real data.
+- **A direct connection to Postgres.** Each copy keeps one `LISTEN`
+  connection open to hear about changes within a second. A pooler in
+  transaction mode (PgBouncer, RDS Proxy and similar) breaks that. A pooler
+  in session mode is fine.
+- **An Ingress controller** that lets a request run at least 35 seconds.
+  Most defaults allow 60 seconds.
+- **A network plugin that enforces NetworkPolicy** (Calico, Cilium, and
+  others). Without one, the network rules do nothing.
+- A container registry that your cluster can pull from.
+
+## Install
+
+<Steps>
+
+1. **Bring your own Postgres.** Create a database and a user for the
+   gateway. Note its address, for example
+   `postgresql://mcpgw:PASSWORD@db.example.com:5432/mcpgw`.
+
+2. **Point the overlay at your image.** Use a released image, or build one
+   from the repository's `Containerfile` (target `runtime`) and push it.
+   Then set it in `deploy/overlays/kubernetes/kustomization.yaml`:
+
+   ```yaml title="deploy/overlays/kubernetes/kustomization.yaml"
+   images:
+     - name: ghcr.io/alenjosesr/mcp-gateway
+       newName: registry.example.com/mcp-gateway
+       newTag: 0.1.0
+   ```
+
+   With the standalone `kustomize`:
+   `kustomize edit set image ghcr.io/alenjosesr/mcp-gateway=registry.example.com/mcp-gateway:0.1.0`.
+   Pin an exact tag, and [check the signature](/mcp-gateway/guides/hardening/#verify-the-image)
+   of a released image first.
+
+3. **Set your host.** Replace `mcp.example.com` in the overlay's
+   `kustomization.yaml` and in `ingress.yaml`:
+
+   ```yaml title="deploy/overlays/kubernetes/kustomization.yaml"
+   configMapGenerator:
+     - name: mcp-gateway
+       behavior: merge
+       literals:
+         - MCPGW_PUBLIC_URL=https://mcp.example.com
+   ```
+
+   It must be HTTPS. The program refuses a plain-HTTP public address for
+   anything but `localhost`. Create the TLS Secret `mcp-gateway-tls` for the
+   Ingress, or let cert-manager make it.
+
+4. **Create the two Secrets.** They aren't in the manifests, so an apply can
+   never overwrite them:
+
+   ```sh title="Terminal"
+   kubectl create namespace mcp-gateway
+   kubectl -n mcp-gateway create secret generic mcp-gateway-db \
+     --from-literal=url='postgresql://mcpgw:PASSWORD@db.example.com:5432/mcpgw'
+   podman run --rm ghcr.io/alenjosesr/mcp-gateway:0.1.0 keygen > encryption.key
+   kubectl -n mcp-gateway create secret generic mcp-gateway-key --from-file=encryption.key
+   ```
+
+   <Aside type="caution" title="Keep a copy of the key">
+   Store `encryption.key` somewhere safe, then delete the local file.
+   Without the key, the stored secrets and tokens can't be read. To change
+   it later, see [Change the encryption key](/mcp-gateway/guides/backup-and-restore/#change-the-encryption-key).
+   </Aside>
+
+   The pods read the database address from the mounted Secret file
+   (`MCPGW_DATABASE_URL_FILE=/var/lib/mcpgw/db/url`), so the password isn't in
+   their environment.
+
+5. **Say who may connect.** Gateway and control pods accept connections only
+   from their own namespace and from namespaces labelled
+   `mcp-gateway/client=true`. Label your Ingress controller's namespace,
+   Prometheus's namespace if it scrapes `/metrics`, and any namespace whose
+   apps call the Services directly:
+
+   ```sh title="Terminal"
+   kubectl label namespace ingress-nginx mcp-gateway/client=true
+   ```
+
+6. **Set `FORWARDED_ALLOW_IPS`.** Add it to the overlay's
+   `configMapGenerator`, with the addresses your Ingress controller connects
+   from: its nodes' addresses if it runs on the host network, or the range
+   its pods get.
+
+   ```yaml title="deploy/overlays/kubernetes/kustomization.yaml"
+   configMapGenerator:
+     - name: mcp-gateway
+       behavior: merge
+       literals:
+         - MCPGW_PUBLIC_URL=https://mcp.example.com
+         - FORWARDED_ALLOW_IPS=10.244.0.0/16
+   ```
+
+   Never use `*`. Any pod that can reach the gateway could then claim to be
+   any address, lock others out, or dodge the slow-down for wrong passwords.
+   Without the setting, every login seems to come from the controller's
+   address, and wrong passwords from anyone slow everyone down.
+
+7. **Apply:**
+
+   ```sh title="Terminal"
+   kubectl apply -n mcp-gateway -k deploy/overlays/kubernetes
+   ```
+
+8. **Get the one-time admin link** and open it:
+
+   ```sh title="Terminal"
+   kubectl -n mcp-gateway exec deploy/control -- mcpgw admin-link
+   ```
+
+</Steps>
+
+## Settings
+
+Settings that aren't secret go in the overlay's `configMapGenerator`. Change
+one and apply again. The ConfigMap gets a new name, so the pods roll. Every
+setting is listed in the [settings reference](/mcp-gateway/reference/settings/).
+
+| Setting | Where it comes from |
+|---|---|
+| `MCPGW_DATABASE_URL_FILE` | Secret `mcp-gateway-db`, key `url`, mounted at `/var/lib/mcpgw/db` (set in the base) |
+| `MCPGW_ENCRYPTION_KEYS_FILE` | Secret `mcp-gateway-key`, key `encryption.key`, mounted at `/var/lib/mcpgw/keys` (set in the base) |
+| `MCPGW_PUBLIC_URL` | The overlay's `configMapGenerator`. Required |
+| `MCPGW_DRAIN` | `10s` in the base. See [stopping](#stopping-takes-up-to-60-seconds) |
+| `MCPGW_ROLE` | Set on each Deployment: `gateway` or `control`. Don't put it in the ConfigMap |
+
+Secrets other than the database address, such as `MCPGW_UI_OIDC_CLIENT_SECRET`,
+go in a Secret of your own. Mount it and use the `_FILE` form of the setting,
+or add it with `env.valueFrom.secretKeyRef` in a patch.
+
+## Things that matter
+
+### Stopping takes up to 60 seconds
+
+On SIGTERM a copy reports "not ready" at once, but keeps taking calls for
+`MCPGW_DRAIN` (10 s). In that time, Services and the Ingress stop sending it
+new calls. Then running calls get 35 seconds to finish, and the last call
+log rows are written. `terminationGracePeriodSeconds: 60` covers that.
+
+If you raise `MCPGW_DRAIN`, raise the grace period by the same amount.
+Kubernetes' default of 30 seconds would cut calls off. No `preStop` sleep is
+needed: the drain is that sleep, and the copy still answers during it.
+
+### Probes
+
+| Probe | Path | What it means |
+|---|---|---|
+| Startup | `/healthz` | The port is open. It opens once the copy has loaded its first snapshot. Up to 2 minutes (60 × 2 s) |
+| Liveness | `/healthz` | The process answers. It never touches Postgres, so a database outage doesn't restart every copy |
+| Readiness | `/readyz` | `false` until the first snapshot loaded, and from the moment a stop is asked for. It stays `true` with an old snapshot, so apps get the gateway's clear message rather than a platform error |
+
+```json title="GET /readyz"
+{"ready":true,"stale":false,"snapshot_age_s":6.0}
+```
+
+### Migrations
+
+Each pod's init container runs `mcpgw migrate` behind a Postgres advisory
+lock, so any number of pods can start at once. Until Postgres answers, the
+init container fails, and Kubernetes retries it with growing waits.
+
+### Copies and scaling
+
+- `gateway` has no `replicas` field. The HorizontalPodAutoscaler owns the
+  count: at least 2, at most 10, at 70% CPU. Without metrics-server, the
+  count stays at 2.
+- Scaling down waits 5 minutes (`stabilizationWindowSeconds: 300`), because
+  each copy that goes away drains for up to 45 seconds.
+- Rollouts start a new pod before stopping an old one (`maxSurge: 1`,
+  `maxUnavailable: 0`), so capacity never drops.
+- `gateway` has a CPU request (250m) and no CPU limit, because throttling
+  adds delay to every call. Memory is limited to 512Mi.
+
+### Long calls
+
+Your Ingress controller must let a request run at least 35 seconds and keep
+streamed answers open. If long calls end with a `504`, raise its timeout for
+`/mcp`.
+
+### Security
+
+Pods run as non-root with a read-only file system, no capabilities, no
+privilege escalation and the default seccomp profile. They meet the
+"restricted" Pod Security Standard. No user ID is fixed: the image's user
+1001 is used on Kubernetes. Service account tokens and service links are off.
+
+To enforce the standard on the namespace:
+
+```sh title="Terminal"
+kubectl label namespace mcp-gateway pod-security.kubernetes.io/enforce=restricted
+```
+
+### Network rules
+
+`base/networkpolicy.yaml` holds two rules.
+
+**Your MCP servers.** Label each server's pods `mcp-gateway/server: "true"`.
+Then only gateway and control pods can reach them, so nobody can skip the
+gateway's rules, approvals and call log.
+
+```yaml title="Your MCP server's pod template"
+metadata:
+  labels:
+    mcp-gateway/server: "true"
+```
+
+That rule covers servers in the gateway's namespace. For a server in another
+namespace, copy the rule there and add a `namespaceSelector` with
+`kubernetes.io/metadata.name: mcp-gateway` to its `from` entry.
+
+**Gateway and control pods.**
+
+- **In:** only on port 8080, from their own namespace and from namespaces
+  labelled `mcp-gateway/client=true`.
+- **Out:** DNS (ports 53 and 5353), any pod in the cluster, and anywhere
+  outside the cluster except the link-local range and cloud metadata
+  addresses (`169.254.0.0/16`, `100.100.100.200`, `fe80::/10`,
+  `fd00:ec2::254`, `fd20:ce::254`). The gateway refuses those addresses
+  itself too. The rule is the second lock.
+
+Notification webhooks, such as Slack, are sent by control pods through the
+same egress rules. If you narrow the egress rules, keep a way out to your
+webhook hosts, or the channel fails and shows on Overview. With a company
+proxy (`MCPGW_PROXY`), public hosts are reached through the proxy, so the
+proxy is what must be reachable.
+
+<Aside type="caution" title="Keep the namespace for the gateway">
+The rules trust pod labels. Anyone who can create pods in the gateway's
+namespace can copy those labels. Don't run other workloads there.
+</Aside>
+
+## Metrics
+
+`/metrics` is off (`404`) until a bearer token is set. The pieces are in
+`deploy/monitoring/kubernetes/`.
+
+<Steps>
+
+1. **Create the Secret** from a random value:
+
+   ```sh title="Terminal"
+   kubectl -n mcp-gateway create secret generic mcp-gateway-metrics \
+     --from-literal=token="$(openssl rand -base64 32)"
+   ```
+
+   The token must be at least 16 characters, or the program refuses to start.
+
+2. **Give it to every gateway and control container**, with a patch in your
+   overlay:
+
+   ```yaml title="In the gateway and control containers"
+   env:
+     - name: MCPGW_METRICS_TOKEN
+       valueFrom:
+         secretKeyRef: {name: mcp-gateway-metrics, key: token}
+   ```
+
+   Or mount the Secret and set `MCPGW_METRICS_TOKEN_FILE`. Set one of the
+   two, not both.
+
+3. **Point Prometheus at it.** See
+   [Monitoring](/mcp-gateway/guides/monitoring/#prometheus-on-kubernetes)
+   for the ServiceMonitor and the plain scrape job.
+
+</Steps>
+
+## Token files and client certificates
+
+The "Token file from the platform" sign-in and client certificate files
+(mTLS) are read from one folder: `MCPGW_SECRETS_DIR`, by default
+`/run/secrets/mcpgw`. A path in a sign-in is relative to it, such as
+`tickets/token`, and must stay inside it, also after following links. The
+`..data` links of a mounted Secret work. The files are read again when they
+change, so a rotated Secret or projected token needs no restart.
+
+Mount them in **both** `gateway` (it calls the servers) and `control` (it
+tests servers and lists their tools):
+
+```yaml title="A patch for the gateway and control Deployments"
+# In the gateway and control containers
+volumeMounts:
+  - {name: tickets-tls, mountPath: /run/secrets/mcpgw/tickets, readOnly: true}
+  - {name: tickets-token, mountPath: /run/secrets/mcpgw/tickets-sa, readOnly: true}
+# In the pod
+volumes:
+  - name: tickets-tls          # a kubernetes.io/tls Secret: tls.crt and tls.key
+    secret: {secretName: tickets-client-cert, defaultMode: 0440}
+  - name: tickets-token        # a service account token meant for the tickets server
+    projected:
+      sources:
+        - serviceAccountToken: {path: token, audience: tickets, expirationSeconds: 3600}
+```
+
+The sign-ins then use `tickets/tls.crt` with `tickets/tls.key`, and
+`tickets-sa/token`. Settings › This installation shows the folder the
+gateway uses. See [Sign-ins](/mcp-gateway/concepts/sign-ins/) for each type.
+
+## Try it on kind
+
+The `dev` overlay runs everything in a local [kind](https://kind.sigs.k8s.io/)
+cluster, with a sample Postgres, the sample servers, and a Job that creates
+the encryption key. It runs in namespace `mcpgw` with the "restricted" Pod
+Security Standard enforced. CI runs the end-to-end tests against it.
+
+```sh title="Terminal"
+kind create cluster --name mcpgw
+make image                    # localhost/mcp-gateway:dev and localhost/mcp-gateway-samples:dev
+kind load docker-image --name mcpgw localhost/mcp-gateway:dev localhost/mcp-gateway-samples:dev
+kubectl apply -k deploy/overlays/dev
+kubectl -n mcpgw rollout status deploy/gateway deploy/control --timeout=5m
+```
+
+With Podman, `kind load docker-image` says the images are "not present
+locally". Save them to a file and load that instead:
+
+```sh title="Terminal"
+podman save -o images.tar localhost/mcp-gateway:dev localhost/mcp-gateway-samples:dev
+kind load image-archive --name mcpgw images.tar
+```
+
+Open it through port-forwards. The dev settings expect these ports:
+
+```sh title="Terminal"
+kubectl -n mcpgw port-forward svc/control 18081:8080 &   # console and admin API
+kubectl -n mcpgw port-forward svc/gateway 18080:8080 &   # /mcp for apps
+kubectl -n mcpgw exec deploy/control -- mcpgw admin-link
+```
+
+A port-forward to a Service sticks to one pod and breaks when that pod
+stops. To watch a rollout without failed calls, call the gateway from inside
+the cluster at `http://gateway:8080/mcp`. Remove everything with
+`kind delete cluster --name mcpgw`.
+
+### What CI checks
+
+The `kubernetes` job in `.github/workflows/ci.yml`:
+
+1. Renders every overlay (`kubernetes`, `openshift`, `dev`) with
+   `kubectl kustomize` and validates it with `kubeconform -strict` against
+   the Kubernetes 1.34 schemas, and the OpenShift 4.15 schemas for Routes.
+2. Creates a kind cluster, loads freshly built images and applies the `dev`
+   overlay.
+3. Waits for 2 ready gateway copies, then runs `tests/e2e` through
+   port-forwards to each gateway pod, control and the token service.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Deploy on OpenShift" href="/mcp-gateway/guides/deploy-openshift/" description="Routes, the router timeout, DNS on 5353 and the random user." />
+	<LinkCard title="Monitoring" href="/mcp-gateway/guides/monitoring/" description="Prometheus, the Grafana dashboard, alerts and OpenTelemetry traces." />
+	<LinkCard title="High availability" href="/mcp-gateway/guides/high-availability/" description="Copies, roles, draining, and what fails when." />
+	<LinkCard title="Hardening checklist" href="/mcp-gateway/guides/hardening/" description="What to check before you open it to your company." />
+</CardGrid>

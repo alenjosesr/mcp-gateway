@@ -1,0 +1,180 @@
+---
+title: mcp-gateway
+description: An open source MCP registry and gateway. One address for all your MCP servers, only tool text a person approved, and every app signed in.
+template: splash
+hero:
+  title: One address for all your MCP servers.
+  tagline: An open source MCP registry and gateway. Apps connect once, with one key. The gateway signs in to every server for them, shows each app only the tools it may use, and serves only tool text a person approved.
+  image:
+    file: ../../assets/logo.svg
+    alt: The mcp-gateway logo, many servers through one gate to one app
+  actions:
+    - text: Run the 5-minute demo
+      link: /mcp-gateway/get-started/demo/
+      icon: right-arrow
+      variant: primary
+    - text: How tool approval works
+      link: /mcp-gateway/concepts/tool-approval/
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/alenjosesr/mcp-gateway
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard, Steps, Aside } from '@astrojs/starlight/components';
+import Diagram from '../../components/Diagram.astro';
+import Screenshot from '../../components/Screenshot.astro';
+
+<p class="mg-kicker">The problem</p>
+
+## Every MCP server you connect writes into your model's context
+
+A model decides what to do from each tool's description. A server that changes a
+description changes what your model reads and does, and nobody notices. With ten
+servers and five apps, nobody can say who may call what, every app holds every
+server's secrets, and each one was set up by hand.
+
+<Diagram
+	name="why"
+	caption="Without a gateway, every app is wired to every server and holds its keys. With mcp-gateway, each app has one key to one address; the gateway holds the server keys, applies the rules, serves only approved tool text and logs every call."
+/>
+
+<p class="mg-kicker">What you get</p>
+
+## Built for the team that has to answer for it
+
+<CardGrid>
+	<Card title="Tool approval with word diffs" icon="approve-check-circle">
+		Apps only ever get the stored, approved definition, never the live one. A
+		changed description waits on *Approvals* with a word-by-word diff and any
+		hidden characters shown. Until someone approves it, the tool is hidden.
+		[How approval works](/mcp-gateway/concepts/tool-approval/)
+	</Card>
+	<Card title="Keys and rules" icon="padlock">
+		One key per app (`mgw_…`), stored as a hash, always with an expiry. One kind
+		of rule: this app may use these tools on that server. Nothing else is allowed,
+		and a hidden tool can't be called by name.
+		[Apps and keys](/mcp-gateway/concepts/apps-and-keys/) ·
+		[Rules](/mcp-gateway/concepts/rules-and-groups/)
+	</Card>
+	<Card title="Company login, free" icon="laptop">
+		Keycloak, Entra ID, Okta, Auth0 or any OIDC login, for the console (admins
+		and viewers by group) and for apps on `/mcp` (rules for groups). No licence
+		key, no paid tier.
+		[Set it up](/mcp-gateway/guides/company-login/)
+	</Card>
+	<Card title="Context budget" icon="list-format">
+		How many tools each app is served, about how many tokens they take, which
+		ones it never calls, and one click to take them out.
+		[Context budget](/mcp-gateway/concepts/context-budget/)
+	</Card>
+	<Card title="Activity and metrics" icon="analytics">
+		Every call and every change in the console, never arguments or results.
+		Prometheus metrics, OpenTelemetry traces, a Grafana dashboard and five alert
+		rules. [Activity](/mcp-gateway/concepts/activity/) ·
+		[Monitoring](/mcp-gateway/guides/monitoring/)
+	</Card>
+	<Card title="Configuration in Git" icon="code-branch">
+		Servers, sign-ins, apps and rules from YAML with `mcpgw apply`: a plan on
+		every pull request, one transaction on `main`, and a lockfile of approved
+		definitions. [Manage config from Git](/mcp-gateway/guides/gitops/)
+	</Card>
+	<Card title="Kubernetes and OpenShift" icon="server">
+		Plain Kustomize: an autoscaled gateway, two control copies, migrations in an
+		init container, restricted pods and NetworkPolicies. Or one machine with
+		compose. [Deploy](/mcp-gateway/guides/deploy-kubernetes/)
+	</Card>
+	<Card title="Sign-ins for real servers" icon="setting">
+		Fixed keys, basic, client ID and secret with shared renewal, token files,
+		client certificates (mTLS), `private_key_jwt` and a company proxy. Apps never
+		see any of it. [Sign-ins](/mcp-gateway/concepts/sign-ins/)
+	</Card>
+</CardGrid>
+
+<Screenshot
+	name="approvals"
+	alt="The Approvals page: tickets_delete_ticket is new and may delete data; tickets_get_ticket changed, with the added sentence highlighted word by word, and the app it is hidden from"
+	caption="Approvals in the console. The changed description of get_ticket is highlighted word by word, and the tool stays hidden from support-assistant until someone approves it."
+/>
+
+<p class="mg-kicker">Where it fits</p>
+
+## What it combines, and what the market lacks
+
+Most of the single ideas exist somewhere. Having them together, in something one
+person can run and read, is the point. The table describes kinds of tools in
+general; any one product may differ.
+
+| Kind of tool | Review of changed tool text | Company login and groups | What it takes to run |
+|---|---|---|---|
+| Registries and catalogs | None: they list servers, they don't sit in the path | Not applicable | A catalog service |
+| Laptop and IDE gateways | Tools switched on or off; changes aren't held | Users, policies and audit often in a paid tier | One machine, one person |
+| Hosted MCP portals | Tool lists re-sync without a documented re-approval step | Yes, inside a paid platform | Someone else's cloud |
+| API gateways with an MCP add-on | Tool access lists, no review of definitions | MCP login often enterprise-only | The API gateway platform |
+| Kubernetes-native MCP proxies | Policy languages, no approval workflow | Varies | Kubernetes, often a service mesh |
+| Federation platforms | Changed-tool holds requested, not built | Varies | Many services, a cache, a big schema |
+| **mcp-gateway** | **Held until a person approves the word diff; hidden characters shown; fails closed** | **Free: console roles by group, group rules on `/mcp`** | **One image and Postgres: a laptop, Kubernetes or OpenShift** |
+
+<p class="mg-kicker">On purpose</p>
+
+## What it deliberately doesn't do
+
+A small gateway you can understand beats a big one you can't. These are left out
+by design, each because something you already have does it better:
+
+- **No LLM proxy or model routing.** It sees tool calls, not model tokens, so it
+  never claims to show model cost.
+- **No REST-to-MCP conversion.** Run a server that does it, then register that
+  server.
+- **No hosting of servers, and no local `stdio` servers.** Running other people's
+  commands next to every secret is a risk; put such a server in its own container
+  with an HTTP front.
+- **No guardrail plugins** for prompt injection or personal data, and no review
+  of tool *answers*. Apps should treat tool answers as data.
+- **No server-side tool search, SCIM or Kubernetes operator.** Clients search
+  their own tool lists, groups come from your login, and plain Kustomize works
+  with `kubectl` and `oc`.
+- **Not multi-tenant, and not an identity provider.** Run one installation per
+  company and environment, and use the login you have.
+
+<p class="mg-kicker">Quick start</p>
+
+## Running in five minutes
+
+You need Podman (or Docker) with compose, `make` and [uv](https://docs.astral.sh/uv/).
+
+<Steps>
+
+1. Clone the repository and start the demo. It builds the images, starts the
+   gateway, Postgres and two sample servers, and fills them with servers, apps,
+   approvals and real calls.
+
+   ```sh title="Terminal"
+   git clone https://github.com/alenjosesr/mcp-gateway.git
+   cd mcp-gateway
+   make demo                  # port 8080; if it's taken: make demo DEMO_PORT=8090
+   ```
+
+2. Open `http://localhost:8080` and log in as `admin` with the password
+   `mcp-gateway-demo`.
+
+3. Connect Claude Code. The demo prints this command with the
+   `support-assistant` app's key filled in:
+
+   ```sh title="Terminal"
+   claude mcp add --transport http gateway http://localhost:8080/mcp \
+     --header "Authorization: Bearer mgw_..."
+   ```
+
+4. Ask Claude Code to look up ticket 1. Then open *Activity* and watch the call
+   arrive.
+
+</Steps>
+
+<CardGrid>
+	<LinkCard title="Walk through the demo" href="/mcp-gateway/get-started/demo/" description="What the demo set up, and five things to try in it." />
+	<LinkCard title="Connect your client" href="/mcp-gateway/get-started/connect-a-client/" description="Claude Code, Cursor, VS Code, Codex CLI and the Python and TypeScript SDKs." />
+	<LinkCard title="Understand the architecture" href="/mcp-gateway/concepts/architecture/" description="Two roles of one image, Postgres, and what happens when each part stops." />
+	<LinkCard title="Run it for your team" href="/mcp-gateway/guides/deploy-kubernetes/" description="Kubernetes, OpenShift or one machine with compose, behind HTTPS." />
+</CardGrid>

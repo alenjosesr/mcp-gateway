@@ -1,0 +1,240 @@
+---
+title: Apps and keys
+description: How apps prove who they are to the gateway. App keys (mgw_), company tokens from your login with the presets for Keycloak, Entra ID, Okta and Auth0, unknown apps, and how admin keys (mgwa_) for pipelines differ.
+---
+
+import { Aside, CardGrid, LinkCard, Tabs, TabItem, Steps } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+An **app** is an AI application that connects to the gateway: Claude Code, an
+IDE, a script, or your own agent. Each app proves who it is with an **app key**
+or with a **company token** from your login. The gateway then knows which
+rules apply, and logs every call under the app's name. This page explains
+both ways, and how **admin keys** for pipelines differ from app keys.
+
+<Screenshot
+	name="apps"
+	alt="The Apps page: each app with its owner, state, what it may use on each server, its context size in tools and tokens, its rate limit and its last call, with a menu at the end of each row."
+	caption="Apps: who connects, what they may use, and how much of the model's context their tools take."
+/>
+
+## Apps
+
+An app has a name, an owner, a rate limit and [rules](/mcp-gateway/concepts/rules-and-groups/).
+
+| Setting | Default | What |
+|---|---|---|
+| `name` | required | Lowercase letters, digits and single `-`, up to 40 characters |
+| `title`, `owner` | the name, empty | What people see in the console |
+| `calls_per_minute` | `600` | The app's rate limit, per gateway copy. From 1 to 100,000 |
+| `rules` | none | What the app may use. Without rules it sees no tools |
+
+An app is `on` or `off`, or `pruned` when it comes from a file and `apply
+--prune` removed it. Switching an app off reaches every gateway copy within
+seconds, and every call from it is refused.
+
+```yaml title="An app in a file"
+source: support-platform
+apps:
+  - name: support-assistant
+    title: Support assistant
+    owner: support-platform
+    calls_per_minute: 120
+    rules:
+      - server: tickets
+        tools: [search_tickets, get_ticket]
+      - server: docs
+        tools: all-approved
+```
+
+Keys never live in files. They are secrets, so you make them in the console.
+
+## App keys
+
+An app key looks like `mgw_` followed by 43 random characters. It is the
+simplest way in: any app that can send a fixed header can use one.
+
+- **Shown once.** The console shows the key when you make it, with
+  ready-to-copy settings for common clients. It is never shown again.
+- **Stored as a hash.** The gateway stores a SHA-256 hash of the key and its
+  first 10 characters, so you can recognise it in lists.
+- **Always expires.** You choose 1 to 366 days, 90 by default. An expired key is
+  refused like any wrong key.
+- **Warned about early.** 14 days before a key expires, the Overview page shows
+  it, and a notification goes out once a day until you act.
+- **Two at a time.** An app can have two keys, so you can replace one without a
+  gap.
+
+```sh title="Call the gateway with an app key"
+curl http://localhost:8080/mcp \
+  -H "Authorization: Bearer $MCPGW_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+The answer lists only the tools this app's rules allow. See
+[connect a client](/mcp-gateway/get-started/connect-a-client/) for the
+settings of each client.
+
+<Screenshot
+	name="app-detail"
+	alt="An app's page: the tools it may use on each server, chosen one by one or all approved, the option to limit a rule to groups, its limits, and a How to connect section."
+	caption="The top of an app's page: rules per server, limits, and how to connect it."
+/>
+
+### Replace a key without a gap
+
+<Steps>
+
+1. On the app's page, choose **New key**. You now have two keys.
+2. Put the new key in your app's configuration and restart it.
+3. Check *last used* on the app's page. When the old key hasn't been used for a
+   while, delete it.
+
+</Steps>
+
+A third key is refused: *An app can have two keys. Delete the old one first.*
+The same steps work through the API:
+[add a key](/mcp-gateway/reference/api/operations/add_key_api_apps__name__keys_post/)
+and [delete a key](/mcp-gateway/reference/api/operations/delete_key_api_apps__name__keys__key_id__delete/).
+
+## Company tokens
+
+With [company login](/mcp-gateway/guides/company-login/) set up, apps can also
+send a token from your company's identity system instead of an app key. This
+suits services and agents that already get tokens from your login, for example
+with the client credentials grant. It is also the only way a call can carry a
+**person**, which [group rules](/mcp-gateway/concepts/rules-and-groups/#groups)
+need.
+
+```sh title="Accept company tokens on /mcp"
+MCPGW_OIDC_ISSUER=https://login.example.com/realms/main
+MCPGW_OIDC_PRESET=keycloak
+```
+
+A token is accepted only if all of these are true:
+
+- it is signed by your login with a public-key algorithm (RS, PS, ES or EdDSA,
+  never `HS*` or `none`);
+- it has an expiry time, and it is within 30 seconds of clock difference on
+  `exp`, `nbf` and `iat`;
+- it was issued **for this gateway**: its audience is
+  [`MCPGW_OIDC_AUDIENCE`](/mcp-gateway/reference/settings/#mcpgw_oidc_audience),
+  which defaults to `<public URL>/mcp`;
+- its client ID belongs to an app.
+
+### Which app, and which person
+
+**An app is the pair (issuer, client ID).** You add client IDs to an app on its
+page. The gateway reads the client ID from the claims your preset names. A
+token without one is refused. The gateway never reads `sub` in its place.
+
+**A person is the pair (issuer, `sub`)**, but only when the preset's test says
+the token is for a person. Otherwise the call is the app alone. Each test needs
+a positive sign of a person, taken from the vendor's documented token format:
+
+| `MCPGW_OIDC_PRESET` | Client ID claim | A person when |
+|---|---|---|
+| `keycloak` | `azp` | The token has a login session (`sid`), no `client_id` claim, and the user isn't `service-account-…` |
+| `entra` | `azp` (v2.0), `appid` (v1.0) | `idtyp` is `user`. Without that optional claim, `scp` is present |
+| `okta` | `cid` | `uid` is present |
+| `auth0` | `azp`, `client_id` | `sub` is a user ID such as `auth0\|507f1f77`, and `gty` isn't `client-credentials` |
+| `generic` | `client_id` | Only when [`MCPGW_OIDC_PERSON_CLAIM`](/mcp-gateway/reference/settings/#mcpgw_oidc_person_claim) is set and present |
+
+There is no default preset. `MCPGW_OIDC_PRESET` is required with
+`MCPGW_OIDC_ISSUER`. When in doubt the answer is "no person", which only
+removes access: group rules then don't match.
+
+A person's **groups** come from
+[`MCPGW_OIDC_GROUPS_CLAIM`](/mcp-gateway/reference/settings/#mcpgw_oidc_groups_claim)
+(`groups` by default), and only for a person. Rules match groups by the ID your
+login sends, not by display name, because people can often rename groups.
+
+### Unknown apps
+
+A valid token whose client ID belongs to no app is refused with the same plain
+`401` as any bad token. It appears on the Apps page under **Unknown apps**, so
+an admin can add it to an app with one click.
+
+Only fully checked tokens are listed, so a stranger can't fill the list. The
+database keeps the newest 100, and each gateway copy logs a refused client at
+most once every 10 minutes.
+
+### People in the call log
+
+[`MCPGW_LOG_PEOPLE`](/mcp-gateway/reference/settings/#mcpgw_log_people) decides
+how the call log names a person:
+
+| Value | The call log shows |
+|---|---|
+| `hash` (default) | A keyed hash of `sub`. The Activity page can still group one person's calls, but nobody can turn a label back into a name |
+| `id` | `sub` itself |
+| `none` | Nothing |
+
+## The form of the credential picks its path
+
+The gateway never guesses. **A credential that starts with `mgw_` is only ever
+looked up as an app key. Anything else is only ever checked as a company
+token**, and only when `MCPGW_OIDC_ISSUER` is set.
+
+So a company token can't pass for an app key, and an app key is never sent to
+your login for checking.
+
+## Admin keys are not app keys
+
+Pipelines need to change the gateway's configuration, for example to run
+`mcpgw apply` from CI. They use an **admin key**, which starts with `mgwa_`. It
+looks different on purpose, so neither kind can pass for the other.
+
+| | App key `mgw_…` | Admin key `mgwa_…` |
+|---|---|---|
+| For | AI apps calling tools | Pipelines changing configuration |
+| Works on | `/mcp` only | `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami` only |
+| Made in | The app's page | Settings › Admin keys |
+| Permissions | Whatever the app's rules allow | `plan`, `apply`, `propose` |
+| Scope | One app | Exactly one source, plus servers an admin adds |
+| Expiry | 1 to 366 days | 1 to 366 days |
+| Stored as | A SHA-256 hash | A SHA-256 hash |
+
+- A `plan` key may only make dry runs. A pull request's pipeline runs code
+  nobody reviewed, so give it a `plan` key. Keep the `apply` key in a protected
+  environment that only the main branch's job can read.
+- Creating and revoking an admin key is recorded in the change log.
+- An admin key never works on `/mcp`, and an app key never works on the admin
+  API. Both requests get `401`.
+
+```sh title="Check who an admin key is"
+curl https://mcp.example.com/api/whoami \
+  -H "Authorization: Bearer $MCPGW_ADMIN_KEY"
+```
+
+```json title="Answer"
+{
+  "name": "support-platform CI",
+  "source": "support-platform",
+  "permissions": ["plan"],
+  "servers": [],
+  "expires_at": "2027-03-19T06:00:48.919811Z"
+}
+```
+
+See [GitOps](/mcp-gateway/guides/gitops/) for the pipeline setup, and
+[whoami](/mcp-gateway/reference/api/operations/whoami_api_whoami_get/) in the
+API reference.
+
+<Aside type="note" title="Why the admin API refuses app credentials">
+An AI app may hold a powerful token. If that token worked on the admin API, a
+tricked model could give itself new rules. So the admin API accepts only a
+console session and admin keys, never anything made for `/mcp`. The console's
+session cookie never works on `/mcp` either.
+</Aside>
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Rules and groups" description="Decide which tools each app may use, and for which people." href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Create an app" description="Make an app, its key and its first rule, step by step." href="/mcp-gateway/get-started/create-an-app/" />
+	<LinkCard title="Company login" description="Set up Keycloak, Entra ID, Okta, Auth0 or another OIDC login." href="/mcp-gateway/guides/company-login/" />
+	<LinkCard title="Connect a client" description="Settings for Claude Code, Cursor, VS Code and the SDKs." href="/mcp-gateway/get-started/connect-a-client/" />
+</CardGrid>

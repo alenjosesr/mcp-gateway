@@ -1,0 +1,283 @@
+---
+title: Add your first server
+description: Put an MCP server behind the gateway in five steps, address, sign-in, test, tools and apps, from the console or the admin API.
+---
+
+import { Steps, Aside, Tabs, TabItem, LinkCard, CardGrid, Badge } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+This page walks you through adding an MCP server in the console. You give its
+address and how the gateway signs in to it. The gateway tests it and lists its
+tools. You approve the tools you want apps to see, switch the server on and give
+it to an app.
+
+The gateway saves the server as a **draft** after the second step. A draft is
+invisible to apps, so you can stop at any point and come back later. The server
+list shows **Continue setup** for it.
+
+## Before you start
+
+You need:
+
+- **The address of the server's MCP endpoint**, usually ending in `/mcp`. The
+  gateway speaks Streamable HTTP to servers.
+- **How the server wants callers to sign in**: an API key, a client ID and
+  secret, a username and password, a token file, or nothing.
+- **An admin login** to the console. Viewers can look but not change anything.
+
+In the local setup (`make up` or `make demo`), two sample servers are already
+running. The form offers them, credentials included, so you can try the whole
+path in a minute.
+
+## Add it in the console
+
+Open **Servers** and press **Add a server**.
+
+<Screenshot
+	name="add-server"
+	alt="The Add a server form: the address field, the sample server buttons, name, title and owner"
+	caption="Step 1, Address. In the local setup, the form offers the sample servers."
+/>
+
+<Steps>
+
+1. **Address.**
+
+   - **Address of the MCP server**: the full URL, such as
+     `https://tickets.internal.example.com/mcp`. An address can't hold a user
+     name or password; use a sign-in for that.
+   - **Name**: lowercase letters, digits and single `-`, up to 40 characters.
+     The form suggests one from the address. Apps see the server's tools as
+     `<name>_<tool>`, for example `tickets_get_ticket`, so pick a short name.
+   - **Title** and **Owner** are optional. The owner is the team to ask when the
+     server breaks; error messages name them.
+   - **Allow plain HTTP for this host** appears for an `http://` address. The
+     connection isn't encrypted. That is fine on a laptop or inside one cluster.
+     Use HTTPS everywhere else.
+
+   Under **More settings**:
+
+   | Setting | Default | What it does |
+   |---|---|---|
+   | Where the server runs | Inside our network | *On the public internet* makes the gateway check, right before each connection, that the host resolves only to public addresses. It also sends the request through the company proxy, if you set one. |
+   | Time limit per call | 30 seconds | 1 to 600 seconds. A call that takes longer fails. |
+   | Approve new and changed tools automatically | off | Only for a laptop or a test server. See [Automatic approval](/mcp-gateway/get-started/approve-a-tool/#automatic-approval-for-test-servers). |
+
+   Press **Next: sign-in**.
+
+2. **Sign-in.** Choose one of three:
+
+   - **New sign-in**: pick a type and enter its settings and secrets.
+   - **Use an existing sign-in**: reuse one that another server already has.
+     The form warns you: each server that shares a sign-in could use its token
+     against the others.
+   - **No sign-in**: only for a server on a private network. Anyone who can
+     reach the address can call it.
+
+   The types:
+
+   | Type | Use it when the server wants | Secret |
+   |---|---|---|
+   | Client ID and secret | A token from a token service (OAuth client credentials, or your own). The gateway gets the token and renews it before it expires. | the client secret, or a private key for `private_key_jwt` |
+   | API key or fixed token | The same header on every request, such as `X-Api-Key` or `Authorization: Bearer ...` | the key |
+   | Username and password | HTTP Basic | the password |
+   | Token file from the platform | A token your platform writes to a file and replaces, such as a Kubernetes service account token | none, the file is read again |
+   | No sign-in | Nothing | none |
+
+   Every type can also present a client certificate (mTLS) and trust a private
+   certificate authority. Secrets are stored encrypted. Nobody can read them
+   back, you included. The sign-in gets the name `<server>-sign-in` unless you
+   choose another. All the options are in [Sign-ins](/mcp-gateway/concepts/sign-ins/).
+
+   Press **Save draft and test**.
+
+3. **Test.** The gateway connects to the server, signs in and lists its tools.
+   Each step shows what worked:
+
+   ```text title="Test result"
+   ✓ Found docs
+   ✓ Server speaks MCP 2026-07-28, version 1.0.0
+   ✓ Listed 2 tools
+   Found 2 tools: search_docs, get_page
+   ```
+
+   When a step fails, it says why. See [When the test fails](#when-the-test-fails).
+   Fix the sign-in on the **Sign-ins** page and press **Test again**, or go
+   **Back to change settings**. You can also **Skip for now**.
+
+4. **Tools.** Read each tool's description and inputs. They go straight into
+   your apps' models. Tools that may change or delete data are marked
+   <Badge text="may change data" variant="caution" /> and
+   <Badge text="may delete data" variant="danger" />.
+
+   Press **Approve** for the tools apps may see, and **Keep hidden** for the
+   rest. **Approve all** approves every tool that needs no closer look. A tool
+   with hidden characters or a clashing name must be reviewed on **Approvals**.
+   You can also **Decide later, continue**. The next page,
+   [Approve your first tool](/mcp-gateway/get-started/approve-a-tool/), covers
+   reviewing in detail.
+
+5. **Apps.** Press **Switch on**. Until then the server is a draft and nothing
+   can call it. Then press **Create an app** to make an app that may use its
+   tools, or open the server's page.
+
+</Steps>
+
+## The server's page
+
+Open **Servers** and pick the server. Its page shows:
+
+- whether it works, when it was last checked, and its last error;
+- each tool and its approval: approved, waiting, or rejected;
+- the sign-in, its token and how long until the token expires;
+- the apps that use it, and its calls.
+
+<Screenshot
+	name="server-detail"
+	alt="A server's page: status, protocol version, tools with their approval, and the sign-in with the token's expiry"
+	caption="A server's page: does it work, which tools are approved, and the sign-in's token."
+/>
+
+In the background, the gateway checks every server that is on every 30 seconds
+([`MCPGW_HEALTH_INTERVAL`](/mcp-gateway/reference/settings/#mcpgw_health_interval)),
+and lists its tools again every 5 minutes
+([`MCPGW_TOOLS_INTERVAL`](/mcp-gateway/reference/settings/#mcpgw_tools_interval)).
+A new or changed tool goes to **Approvals**. **Test** on the server's page does
+both at once.
+
+## A server on your own laptop
+
+Inside a container, `localhost` means the container itself, not your computer.
+If the gateway runs in a container and your MCP server runs on your laptop, use
+`host.containers.internal` instead. The compose file sets that name up for
+Podman and Docker. The form offers to swap it in for you.
+
+For example, a server on your laptop on port 9500:
+
+```text title="Address"
+http://host.containers.internal:9500/mcp
+```
+
+If the container still can't reach it, make the server listen on all
+addresses (`0.0.0.0`) rather than only on `127.0.0.1`. Your laptop's own address is allowed only in the
+local setup ([`MCPGW_LOCAL_SETUP`](/mcp-gateway/reference/settings/#mcpgw_local_setup)).
+
+## Allowed hosts
+
+The gateway connects only to hosts on its allowed list. This stops anyone from
+using it to reach an internal address. When you add a server, the gateway adds
+its host to the list. For a client ID and secret sign-in, it adds the token
+service's host too. See and change the list under **Settings › Allowed hosts**.
+
+- HTTPS is required unless the host allows plain HTTP.
+- Cloud metadata and link-local addresses are always blocked.
+- Removing a host stops its servers at once.
+
+<Aside type="note" title="Not the same as MCPGW_ALLOWED_HOSTS">
+The setting [`MCPGW_ALLOWED_HOSTS`](/mcp-gateway/reference/settings/#mcpgw_allowed_hosts)
+is about the other direction. It lists extra `Host` header values the gateway
+accepts on `/mcp` and the console. The allowed hosts on this page are where the
+gateway may connect to. The full rules are in the
+[security model](/mcp-gateway/concepts/security-model/).
+</Aside>
+
+## When the test fails
+
+These are real messages from the test:
+
+| Step | Message | What to do |
+|---|---|---|
+| Connect | `Can't connect to localhost: Client failed to connect: All connection attempts failed` | Inside a container, `localhost` is the container itself. Try `host.containers.internal`. |
+| Connect | `Can't connect to docs: invalid API key` | The server refused the secret. Edit the sign-in on **Sign-ins** and enter it again. |
+| Address | `enter a full address such as https://tickets.example.com/mcp` | Include `https://` and the path. |
+| Address | `an address can't hold a user name or password; use a sign-in for that` | Remove `user:password@` from the address. |
+| Save | `A server called tickets already exists.` | Pick another name. |
+| Save | `A sign-in called tickets-sign-in already exists.` | Name the new sign-in, or choose **Use an existing sign-in**. |
+
+The test also shows warnings that don't stop it. For example:
+
+- *No sign-in: anyone who can reach this address can call it.*
+- *This sign-in opens several servers. Each of them could use the token against
+  the others.*
+
+## Do the same with the API
+
+Everything in the console goes through the admin API, so you can script it.
+Changes need a session cookie and the `X-MCPGW-CSRF: 1` header. To keep servers
+in Git instead, use [GitOps](/mcp-gateway/guides/gitops/).
+
+<Steps>
+
+1. Log in and keep the session cookie.
+
+   ```sh title="Terminal"
+   curl -s -c cookies.txt -H 'content-type: application/json' -H 'X-MCPGW-CSRF: 1' \
+     -d '{"username": "admin", "password": "..."}' \
+     http://localhost:8080/api/auth/login
+   ```
+
+2. Add the server as a draft, with a new sign-in.
+
+   ```sh title="Terminal"
+   curl -s -b cookies.txt -H 'content-type: application/json' -H 'X-MCPGW-CSRF: 1' \
+     http://localhost:8080/api/servers -d '{
+       "name": "docs",
+       "url": "http://docs:9002/mcp",
+       "owner": "docs-team",
+       "allow_http": true,
+       "sign_in": {
+         "mode": "new",
+         "type": "fixed",
+         "settings": {"header": "X-Api-Key", "prefix": ""},
+         "secrets": {"value": "docs-key-local-only"}
+       }
+     }'
+   ```
+
+   ```json title="Response"
+   {"name": "docs", "warnings": []}
+   ```
+
+3. Test it.
+
+   ```sh title="Terminal"
+   curl -s -b cookies.txt -H 'X-MCPGW-CSRF: 1' -X POST \
+     http://localhost:8080/api/servers/docs/test
+   ```
+
+   ```json title="Response"
+   {
+     "ok": true,
+     "steps": [
+       {"ok": true, "text": "Found docs", "hint": null},
+       {"ok": true, "text": "Server speaks MCP 2026-07-28, version 1.0.0", "hint": null},
+       {"ok": true, "text": "Listed 2 tools", "hint": null}
+     ],
+     "tools": ["search_docs", "get_page"],
+     "warnings": []
+   }
+   ```
+
+4. Approve its tools (see [Approve your first tool](/mcp-gateway/get-started/approve-a-tool/#do-the-same-with-the-api)),
+   then switch it on.
+
+   ```sh title="Terminal"
+   curl -s -b cookies.txt -H 'content-type: application/json' -H 'X-MCPGW-CSRF: 1' \
+     -X PATCH -d '{"state": "on"}' http://localhost:8080/api/servers/docs
+   ```
+
+</Steps>
+
+Every field is in the API reference:
+[add a server](/mcp-gateway/reference/api/operations/add_server_api_servers_post/),
+[test it](/mcp-gateway/reference/api/operations/test_server_api_servers__name__test_post/) and
+[change it](/mcp-gateway/reference/api/operations/change_server_api_servers__name__patch/).
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Approve your first tool" description="Read, compare, approve, and give it to an app." href="/mcp-gateway/get-started/approve-a-tool/" />
+	<LinkCard title="Create an app and key" description="Which tools an app may use, and its key." href="/mcp-gateway/get-started/create-an-app/" />
+	<LinkCard title="Servers and copies" description="States, checks, and several addresses for one server." href="/mcp-gateway/concepts/servers/" />
+	<LinkCard title="Sign-ins" description="Every sign-in type, the token file, mTLS and the proxy." href="/mcp-gateway/concepts/sign-ins/" />
+</CardGrid>

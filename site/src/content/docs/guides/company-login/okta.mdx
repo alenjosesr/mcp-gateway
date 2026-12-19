@@ -1,0 +1,163 @@
+---
+title: Okta
+description: Set up Okta for mcp-gateway. Use a custom authorization server for tokens on /mcp, with cid as the client ID and uid as the sign of a person, and a web app with a groups claim for the console.
+---
+
+import { Aside, Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+Okta's `okta` preset reads tokens from a **custom authorization server**: the client ID is
+in `cid`, and `uid` is there only when a user is bound to the token. This page uses the
+built-in custom server `default` at `https://acme.okta.com/oauth2/default`, and the gateway
+at `https://mcp.example.com`.
+
+| Value | In this example |
+|---|---|
+| Issuer | `https://acme.okta.com/oauth2/default` |
+| Audience for `/mcp` | the authorization server's **Audience**, here `https://mcp.example.com/mcp` |
+| Preset | `okta` |
+| Client ID claim | `cid` |
+| A person when | the token has `uid` |
+| Groups | group names, from a groups claim you add |
+
+<Aside type="note" title="Custom authorization server, not the org server">
+	Custom authorization servers need Okta's API Access Management. Okta guarantees the
+	structure of their access tokens; the structure of tokens from the org authorization
+	server (`https://acme.okta.com`, without `/oauth2/…`) may change, so the preset isn't
+	meant for them. The console must use the same issuer as company tokens.
+</Aside>
+
+## Part 1: tokens for apps on /mcp
+
+<Steps>
+
+1. **Choose or create the authorization server.** Open **Security** › **API** ›
+   **Authorization Servers**. Use `default`, or click **Add Authorization Server** with
+   **Audience** `https://mcp.example.com/mcp`. The **Audience** becomes the `aud` of
+   every access token: set `MCPGW_OIDC_AUDIENCE` to exactly this value. The `default`
+   server's audience is `api://default` until you change it on its **Settings** tab.
+   Copy the **Issuer** shown for the server.
+
+2. **Add a scope.** A client-credentials request can't ask for OpenID scopes, so it needs
+   at least one custom scope. On the server's **Scopes** tab, click **Add Scope** and name
+   it `mcp.call`.
+
+3. **Create the service's app.** Open **Applications** › **Applications** ›
+   **Create App Integration** and choose **API Services**. Copy the **Client ID** (such as
+   `0oa1b2c3d4e5f6g7h8i9`) and the **Client secret**. Tokens carry the client ID in `cid`.
+
+4. **Allow the grant.** On the authorization server's **Access Policies** tab, click
+   **Add Policy** and assign it to the service's app. Then **Add Rule**: grant type
+   **Client Credentials**, scope `mcp.call`. Policies and rules are allowlists: a client
+   that matches none is refused.
+
+5. **Optional: groups for people.** On the server's **Claims** tab, click **Add Claim**:
+
+   | Field | Value |
+   |---|---|
+   | Name | `groups` |
+   | Include in token type | Access Token |
+   | Value type | Groups |
+   | Filter | Matches regex `.*`, or narrower, such as Starts with `mcp-` |
+
+   Only tokens with a person (`uid`) are read for groups.
+
+6. **Configure the gateway** and restart every copy:
+
+   ```sh title="Environment: company tokens from Okta"
+   MCPGW_OIDC_ISSUER=https://acme.okta.com/oauth2/default
+   MCPGW_OIDC_PRESET=okta
+   MCPGW_OIDC_AUDIENCE=https://mcp.example.com/mcp
+   ```
+
+7. **Add the client ID to an app** on the gateway's **Apps** page under
+   **Company tokens**.
+
+8. **Get a token and call the gateway.**
+
+   ```sh title="Client credentials token from Okta"
+   curl -sS https://acme.okta.com/oauth2/default/v1/token \
+     -u "$SERVICE_CLIENT_ID:$SERVICE_CLIENT_SECRET" \
+     -d grant_type=client_credentials \
+     -d scope=mcp.call
+   ```
+
+   Send the `access_token` to `https://mcp.example.com/mcp` as
+   `Authorization: Bearer <token>`.
+
+</Steps>
+
+## Part 2: the console
+
+<Steps>
+
+1. **Create the console's app.** Open **Applications** › **Applications** ›
+   **Create App Integration**, choose **OIDC - OpenID Connect** and **Web Application**.
+
+2. **Fill in the app.**
+
+   | Field | Value |
+   |---|---|
+   | Grant type | Authorization Code |
+   | Sign-in redirect URIs | `https://mcp.example.com/api/auth/oidc/callback` |
+   | Sign-out redirect URIs | `https://mcp.example.com/login` |
+   | Client authentication | Client secret |
+   | Assignments | The groups of people who may use the console |
+
+   If your org offers **Require PKCE as additional verification**, you can turn it on:
+   the gateway always sends an `S256` challenge.
+
+3. **Copy the client secret** into a file the gateway can read, such as
+   `/run/secrets/mcpgw/console-client-secret`.
+
+4. **Allow the console on the authorization server.** On the server's
+   **Access Policies** tab, add the console's app to a policy with a rule for the
+   **Authorization Code** grant.
+
+5. **Put groups in the ID token.** On the server's **Claims** tab, add a claim named
+   `groups`, **Include in token type** ID Token, **Always**, **Value type** Groups, with a
+   filter. (The **Group claims filter** on the app's **Sign On** tab applies to the org
+   authorization server only.) If you limit the claim to a `groups` scope instead of
+   any scope, create that scope on the **Scopes** tab and add `groups` to
+   `MCPGW_UI_OIDC_SCOPES`.
+
+6. **Configure the gateway** and restart every control copy:
+
+   ```sh title="Environment: console login with Okta"
+   MCPGW_OIDC_ISSUER=https://acme.okta.com/oauth2/default
+   MCPGW_OIDC_PRESET=okta
+   MCPGW_UI_OIDC_CLIENT_ID=0oa9z8y7x6w5v4u3t2s1
+   MCPGW_UI_OIDC_CLIENT_SECRET_FILE=/run/secrets/mcpgw/console-client-secret
+   MCPGW_UI_OIDC_NAME=Okta
+   MCPGW_UI_OIDC_SCOPES=openid profile email groups
+   MCPGW_ADMIN_GROUPS=mcp-console-admins
+   MCPGW_VIEWER_GROUPS=mcp-console-viewers
+   ```
+
+   Leave out the `MCPGW_UI_OIDC_SCOPES` line if your groups claim is included in any
+   scope.
+
+</Steps>
+
+<Aside type="caution" title="People in the call log">
+	Okta's `sub` is often the person's login name or email address. The call log names
+	people by a keyed hash by default (`MCPGW_LOG_PEOPLE=hash`), so a list of addresses
+	can't be hashed to find someone. Keep that default unless you need names.
+</Aside>
+
+## Check it
+
+| Symptom | Likely cause |
+|---|---|
+| Every company token gets `401` | `MCPGW_OIDC_AUDIENCE` differs from the server's **Audience**, or the issuer is the org server instead of `/oauth2/<id>`. |
+| The token request fails with a scope error | The scope doesn't exist on this server, or no access policy rule allows it for the client. |
+| A group rule never matches | Client-credentials tokens have no `uid`, so no person; or the groups claim is in the ID token only, not the access token. |
+| "You don't have access to this console yet" | The ID token has no `groups` claim, or the claim's filter leaves out the console groups. |
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Company login overview" href="/mcp-gateway/guides/company-login/" />
+	<LinkCard title="Auth0" href="/mcp-gateway/guides/company-login/auth0/" />
+	<LinkCard title="Rules and groups" href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Activity and the call log" href="/mcp-gateway/concepts/activity/" />
+</CardGrid>

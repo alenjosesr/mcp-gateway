@@ -1,0 +1,235 @@
+---
+title: Company login
+description: Use your company's OIDC login in two places. Apps can call /mcp with company tokens instead of app keys, and people can sign in to the console with roles that follow their groups.
+---
+
+import { Aside, Card, CardGrid, LinkCard, Steps, Tabs, TabItem, Badge } from '@astrojs/starlight/components';
+import Diagram from '../../../../components/Diagram.astro';
+
+mcp-gateway can use the login your company already runs, such as Keycloak, Microsoft
+Entra ID, Okta or Auth0, in two separate places. You can turn on either one alone, or both.
+
+- **Apps on `/mcp`.** A service sends a token from your company login instead of an app
+  key (`mgw_…`), for example a token it already gets with the client credentials grant.
+  App keys keep working.
+- **The console.** People click **Sign in with** your login name instead of typing the
+  local admin's password. Their groups decide whether they are an **admin**, a
+  **viewer**, or get no access at all.
+
+Both uses read the same issuer (`MCPGW_OIDC_ISSUER`) and the same preset
+(`MCPGW_OIDC_PRESET`). Tokens made for one use never work on the other.
+
+<Diagram
+	name="login-flows"
+	caption="Top: an app sends a company token to /mcp. The gateway checks it, maps the client ID to an app, and reads a person only when the preset is sure there is one. Bottom: a person signs in to the console with the authorization code flow and PKCE, and their groups decide the role."
+/>
+
+## Before you start
+
+- Every gateway copy runs release 2. Switch company login on only after the rollout
+  is finished ([Upgrade from 1.1 to 2](/mcp-gateway/guides/upgrade-to-2/#company-tokens-and-company-login)).
+- Your login is reachable from the gateway over `https://`. Plain `http://` is only
+  accepted for `localhost`, `127.0.0.1` and `::1`.
+- Your login signs tokens with a public key: `RS256` to `RS512`, `PS256` to `PS512`,
+  `ES256` to `ES512` or `EdDSA`. The gateway never accepts `HS*` (a shared secret) or
+  `none`.
+- You know the local admin's password. It stays the way in when the company login is
+  down ([below](#the-local-admin-stays)).
+
+## Pick your login
+
+<CardGrid>
+	<LinkCard title="Keycloak" description="Audience mapper, Group Membership mapper with full paths, a service account client." href="/mcp-gateway/guides/company-login/keycloak/" />
+	<LinkCard title="Microsoft Entra ID" description="Expose an API, v2.0 tokens, app roles, groups as object IDs." href="/mcp-gateway/guides/company-login/entra-id/" />
+	<LinkCard title="Okta" description="A custom authorization server, cid and uid, a groups claim." href="/mcp-gateway/guides/company-login/okta/" />
+	<LinkCard title="Auth0" description="An API identifier as audience, a machine-to-machine app, groups through an Action." href="/mcp-gateway/guides/company-login/auth0/" />
+	<LinkCard title="Any OIDC login" description="The generic preset for RFC 9068 tokens, with your own sign of a person." href="/mcp-gateway/guides/company-login/generic/" />
+</CardGrid>
+
+## Company tokens on /mcp
+
+A token counts only when all of these hold. Otherwise the app gets a plain `401`, the
+same answer for every reason.
+
+| Check | What the gateway wants |
+|---|---|
+| Signature | Signed by your login, with a key from its discovery document, with one of the public-key algorithms above. |
+| Issuer (`iss`) | Exactly `MCPGW_OIDC_ISSUER`. |
+| Audience (`aud`) | `MCPGW_OIDC_AUDIENCE`. By default this is `MCPGW_AUDIENCE`, which is `<MCPGW_PUBLIC_URL>/mcp`. |
+| Expiry (`exp`) | Present and in the future. Up to 30 seconds of clock difference is allowed on `exp`, `nbf` and `iat`. |
+| Client ID | Present, in one of the claims the preset names. The gateway never reads `sub` in its place. |
+
+Then the gateway reads who is calling:
+
+- **The app** is the pair (issuer, client ID). Add the client ID on the app's page under
+  **Company tokens**. A valid token whose client ID no app has gets `401` and shows up
+  on the **Apps** page under **Unknown apps**, where one click adds it to an app.
+- **The person** is the token's `sub`, but only when the preset's person test says a
+  person is behind the token. A client-credentials token never has a person.
+- **Groups** are read only for a person, from `MCPGW_OIDC_GROUPS_CLAIM` (default
+  `groups`), exactly as the login sends them: IDs, names or Keycloak paths.
+
+<Aside type="caution" title="Group rules need a person">
+	A rule that names groups matches only a company token with a person in one of those
+	groups. It never matches an app key, and never a token without a person, even when
+	the service account behind it is a member of the group.
+</Aside>
+
+### Presets: where the client ID is, and who counts as a person
+
+There is no default preset. A wrong guess could read an app's token as a person's, so
+`MCPGW_OIDC_PRESET` is required whenever `MCPGW_OIDC_ISSUER` is set. Each person test
+needs a positive sign of a person that the vendor documents. Without one, the answer is
+"no person", which only ever removes access.
+
+| `MCPGW_OIDC_PRESET` | Client ID claim | A person when |
+|---|---|---|
+| `keycloak` | `azp` | The token has a login session (`sid`), has no `client_id` or `clientId` claim, and the user isn't called `service-account-…`. |
+| `entra` | `azp` (v2.0 tokens), `appid` (v1.0 tokens) | `idtyp` is `user`. Without the `idtyp` claim, the token has `scp`, which Entra ID only puts in user tokens. |
+| `okta` | `cid` | The token has `uid`, which Okta leaves out when no user is bound to the token. |
+| `auth0` | `azp`, then `client_id` | `sub` is a user ID such as `auth0\|507f1f77`, and `gty` isn't `client-credentials`. |
+| `generic` | `client_id` | Only when `MCPGW_OIDC_PERSON_CLAIM` is set and the token has that claim. Without it, no token is a person, and the gateway warns at start. |
+
+"`sub` isn't the client ID" is not a sign of a person. A Keycloak service account's
+`sub` is its user's UUID, and an Entra ID app-only token's `sub` is the service
+principal's object ID. To read the client ID from other claims, set
+`MCPGW_OIDC_CLIENT_ID_CLAIMS`, such as `azp,client_id`. The first claim found wins.
+
+### How the gateway keeps the login's keys
+
+<Steps>
+
+1. On the first token, the gateway reads
+   `<MCPGW_OIDC_ISSUER>/.well-known/openid-configuration` and the key set it names. The
+   document must name exactly the configured issuer, or nothing is accepted.
+2. It reads both again every hour.
+3. A token signed with a key it doesn't know (your login rotated its keys) makes it read
+   them again, at most once every 30 seconds. Tokens with made-up key IDs can't turn the
+   gateway into a load generator for your login.
+4. If your login is away, the keys it already has keep working.
+
+</Steps>
+
+### What release 2 left out
+
+| Not yet | Why it can wait |
+|---|---|
+| Fetching discovery and keys through `MCPGW_PROXY` | The gateway reaches the login directly. Most company logins are reachable that way. |
+| A custom certificate authority for the login | The gateway trusts the usual public certificate authorities. |
+| Multi-tenant Entra ID (`/common`, `/organizations`) | One issuer per gateway covers one company. |
+| Client IDs from files in Git | Add them in the console. It takes one click per client. |
+
+See the [design decisions](/mcp-gateway/project/design-decisions/#what-release-2-built-and-what-it-left-for-later) for the full list.
+
+## Company login for the console
+
+The console uses the OIDC authorization code flow with PKCE (`S256`). It has its own
+client at your login (`MCPGW_UI_OIDC_CLIENT_ID`), at the same issuer and preset as
+company tokens.
+
+<Steps>
+
+1. A person clicks **Sign in with** your login name on `/login`. The gateway sends the
+   browser to your login with a fresh `state`, `nonce` and PKCE challenge. These travel in
+   a short-lived cookie that only the two login endpoints see: encrypted, signed, valid
+   for 10 minutes, `HttpOnly`, `SameSite=Lax`.
+2. Your login sends the browser back to `<MCPGW_UI_URL>/api/auth/oidc/callback`.
+3. The gateway refuses a `state` that isn't the cookie's, an `iss` parameter that names
+   another login (RFC 9207), and a code your login won't exchange, such as a replayed one.
+4. It exchanges the code for tokens and checks the ID token: signature, issuer, the
+   console's client ID as audience, expiry, the cookie's `nonce`, and `azp` (when
+   present) equal to the client ID.
+5. It reads the person's groups from the ID token's groups claim. When the ID token has
+   no groups claim, it asks the login's userinfo endpoint instead, and uses the answer
+   only if it names the same `sub`.
+6. The groups decide the role, and the person gets an ordinary console session.
+
+</Steps>
+
+### Roles
+
+| The person is in | Role | What they may do |
+|---|---|---|
+| `MCPGW_ADMIN_GROUPS` | **admin** | Change everything. Admin wins when a person is in both lists. |
+| `MCPGW_VIEWER_GROUPS` | **viewer** | See every page except secrets. Buttons that change something are locked with "Viewers can't change this", and the API refuses their changes with `403`. |
+| Neither | none | A "You don't have access to this console yet" page, and no session. |
+
+`MCPGW_ADMIN_GROUPS` has no default and must be set. Without it nobody could change
+anything, or, worse, a guess would make everyone an admin.
+
+### Sessions
+
+- The role is decided at sign-in and kept for the session: 8 hours, or until the person
+  logs out. Removing someone from a group at your login takes effect at their next
+  sign-in.
+- Each session records a digest of `MCPGW_ADMIN_GROUPS` and `MCPGW_VIEWER_GROUPS`.
+  Changing either setting, or switching console login off, ends every company session
+  made under the old settings at the next restart.
+- Logging out ends the console session. If the discovery document names an
+  `end_session_endpoint`, the browser goes there too, with `client_id` and
+  `post_logout_redirect_uri=<MCPGW_UI_URL>/login`. The gateway keeps no ID token, so
+  your login may ask the person to confirm.
+- A company user is named by a readable label and their `sub`, such as
+  `carol (f1c3a9…)`. The label is `preferred_username`, or the email when the login
+  marks it verified. Some logins let people change those, so the fixed `sub` is always
+  part of the name, and one person can't act under another's. With no label, the name
+  is the `sub` alone; a `sub` of `admin` becomes `admin (company login)`, so nobody is
+  mistaken for the local admin. The session and the change log keep this name.
+
+### The local admin stays
+
+The login page keeps a small **Local admin** link: the way in when the company login is
+down. Print a one-time link with `mcpgw admin-link`. Keep the local admin's password
+somewhere safe for that day.
+
+<Aside type="tip" title="Check that the console reaches your login">
+	**Settings** shows the company login section: the issuer, the preset, the client ID,
+	the groups, and whether the login answers right now.
+</Aside>
+
+### Never across the line
+
+- App keys and company tokens never work on the console or the admin API. An AI app may
+  hold a person's token; if that token worked on the admin API, a tricked model could
+  give itself new rules.
+- The console's session cookie never works on `/mcp`.
+- Admin keys (`mgwa_…`) work only on the four GitOps endpoints.
+
+## The settings
+
+| Setting | For | Notes |
+|---|---|---|
+| [`MCPGW_OIDC_ISSUER`](/mcp-gateway/reference/settings/#mcpgw_oidc_issuer) | both | Your login's issuer, exactly as its discovery document names it. |
+| [`MCPGW_OIDC_PRESET`](/mcp-gateway/reference/settings/#mcpgw_oidc_preset) | both | `keycloak`, `entra`, `okta`, `auth0` or `generic`. Required with the issuer. |
+| [`MCPGW_OIDC_AUDIENCE`](/mcp-gateway/reference/settings/#mcpgw_oidc_audience) | apps | Default `<MCPGW_PUBLIC_URL>/mcp`. For Entra ID, the gateway API's client ID. |
+| [`MCPGW_OIDC_PERSON_CLAIM`](/mcp-gateway/reference/settings/#mcpgw_oidc_person_claim) | apps | `generic` only: `claim` or `claim=value`. |
+| [`MCPGW_OIDC_CLIENT_ID_CLAIMS`](/mcp-gateway/reference/settings/#mcpgw_oidc_client_id_claims) | apps | Overrides the preset's client ID claims. |
+| [`MCPGW_OIDC_GROUPS_CLAIM`](/mcp-gateway/reference/settings/#mcpgw_oidc_groups_claim) | both | Default `groups`. A namespaced name works too. |
+| [`MCPGW_UI_OIDC_CLIENT_ID`](/mcp-gateway/reference/settings/#mcpgw_ui_oidc_client_id) | console | Turns console login on. |
+| [`MCPGW_UI_OIDC_CLIENT_SECRET_FILE`](/mcp-gateway/reference/settings/#mcpgw_ui_oidc_client_secret_file) | console | The client secret from a mounted file, when the client is confidential. Or `MCPGW_UI_OIDC_CLIENT_SECRET`, not both. |
+| [`MCPGW_UI_OIDC_NAME`](/mcp-gateway/reference/settings/#mcpgw_ui_oidc_name) | console | The name on the button: "Sign in with `<name>`". |
+| [`MCPGW_UI_OIDC_SCOPES`](/mcp-gateway/reference/settings/#mcpgw_ui_oidc_scopes) | console | Default `openid profile email`. Must include `openid`. |
+| [`MCPGW_ADMIN_GROUPS`](/mcp-gateway/reference/settings/#mcpgw_admin_groups) | console | Required with console login. Comma separated. |
+| [`MCPGW_VIEWER_GROUPS`](/mcp-gateway/reference/settings/#mcpgw_viewer_groups) | console | Optional. Comma separated. |
+| [`MCPGW_UI_URL`](/mcp-gateway/reference/settings/#mcpgw_ui_url) | console | The redirect URI is this plus `/api/auth/oidc/callback`. Default: the public URL. |
+| [`MCPGW_LOG_PEOPLE`](/mcp-gateway/reference/settings/#mcpgw_log_people) | apps | How the call log names people: `hash` (default), `id` or `none`. |
+
+The settings are checked at start. Run `mcpgw check-config` to see the same messages
+without starting:
+
+```text title="What a copy says when a setting is missing"
+MCPGW_OIDC_PRESET must be set with MCPGW_OIDC_ISSUER: keycloak, entra, okta, auth0 or generic
+MCPGW_ADMIN_GROUPS must be set when company login for the console is on (MCPGW_UI_OIDC_CLIENT_ID): the groups whose people are admins, comma separated, as the login sends them (Keycloak with full group paths: /admins)
+MCPGW_OIDC_ISSUER: the company login must use https:// (plain http only on localhost)
+MCPGW_OIDC_PERSON_CLAIM is only for MCPGW_OIDC_PRESET=generic; the other presets have their own person test
+MCPGW_ADMIN_GROUPS is set but MCPGW_UI_OIDC_CLIENT_ID isn't: set the console's client ID to turn company login for the console on
+```
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Set up Keycloak" href="/mcp-gateway/guides/company-login/keycloak/" />
+	<LinkCard title="Rules and groups" description="How group rules decide which person gets which tool." href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Apps, keys and company tokens" href="/mcp-gateway/concepts/apps-and-keys/" />
+	<LinkCard title="Security model" href="/mcp-gateway/concepts/security-model/" />
+</CardGrid>

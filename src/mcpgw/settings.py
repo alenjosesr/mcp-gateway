@@ -51,74 +51,157 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="MCPGW_", extra="ignore")
 
-    database_url: str = Field(description="Postgres address, postgresql://user:pass@host/db")
+    database_url: str = Field(
+        description="Postgres address, such as postgresql://user:pass@host/db. Needs a direct "
+        "connection (no transaction pooler), because each copy keeps a LISTEN connection open. "
+        "Required, unless MCPGW_DATABASE_URL_FILE is set",
+        examples=["postgresql://mcpgw:PASSWORD@db.example.com:5432/mcpgw"],
+    )
     database_url_file: Path | None = Field(
         default=None,
-        description="File holding the Postgres address instead (a mounted Secret)",
+        description="A file holding the Postgres address instead, such as a mounted Secret, so "
+        "the password isn't in the environment. Set this or MCPGW_DATABASE_URL, not both",
+        examples=["/var/lib/mcpgw/db/url"],
     )
-    encryption_keys_file: Path = Field(description="File with one Fernet key per line")
-    public_url: str = "http://localhost:8080"
-    ui_url: str | None = None
-    audience: str | None = None
-    role: Literal["gateway", "control", "all"] = "all"
-    max_stale: timedelta = timedelta(minutes=5)
-    log_days: int = Field(default=7, ge=1, le=366)
+    encryption_keys_file: Path = Field(
+        description="File with one Fernet key per line, newest first: the first key encrypts, "
+        "every key decrypts. `mcpgw keygen` makes one. Required",
+        examples=["/var/lib/mcpgw/keys/encryption.key"],
+    )
+    public_url: str = Field(
+        default="http://localhost:8080",
+        description="The address apps use. Must be HTTPS unless the host is localhost",
+        examples=["https://mcp.example.com"],
+    )
+    ui_url: str | None = Field(
+        default=None,
+        description="Where people open the console, if not the public URL. The admin API only "
+        "accepts requests from this origin, and links in notifications point here",
+        examples=["https://mcp-console.example.com"],
+    )
+    audience: str | None = Field(
+        default=None,
+        description="The gateway's own identifier, and the default for MCPGW_OIDC_AUDIENCE",
+        examples=["https://mcp.example.com/mcp"],
+    )
+    role: Literal["gateway", "control", "all"] = Field(
+        default="all",
+        description="What this copy runs: gateway (serves /mcp to apps), control (the console, "
+        "admin API, health checks and notifications) or all (both, for one machine)",
+        examples=["gateway"],
+    )
+    max_stale: timedelta = Field(
+        default=timedelta(minutes=5),
+        description="How long a copy keeps serving from its snapshot without reaching Postgres, "
+        "at least 30s. After that it refuses calls with a clear message",
+        examples=["10m"],
+    )
+    log_days: int = Field(
+        default=7,
+        ge=1,
+        le=366,
+        description="How many days the call log keeps calls for the Activity page",
+        examples=[14],
+    )
     log_people: Literal["id", "hash", "none"] = Field(
         default="hash",
-        description="How the call log names people: id, hash (keyed, the default) or none",
+        description="How the call log names the person behind a company token, and the admin "
+        "behind a Try it run: hash (a keyed hash: the same person gets the same label on every "
+        "copy, but it can't be turned back into a name), id (their sub; for a Try it run, the "
+        "admin's login name) or none",
+        examples=["none"],
     )
-    host: str = "0.0.0.0"  # noqa: S104 - inside a container; compose publishes on 127.0.0.1
-    port: int = 8080
+    host: str = Field(
+        default="0.0.0.0",  # noqa: S104 - inside a container; compose publishes on 127.0.0.1
+        description="Address the program listens on, inside the container",
+        examples=["0.0.0.0"],  # noqa: S104 - an example
+    )
+    port: int = Field(default=8080, description="Port the program listens on, inside the container")
     local_setup: bool = Field(
         default=False,
-        description="Laptop mode: allows this computer's own address (host.containers.internal)",
+        description="Laptop mode: allows this computer's own address (host.containers.internal), "
+        "and on_change: accept in files. Never for production",
+        examples=[True],
     )
     allowed_hosts: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
-        description="Extra Host header values accepted on /mcp and the UI, comma separated",
+        description="Extra Host header values accepted on /mcp and the console, comma separated",
+        examples=["gateway:8080,mcp.internal.example.com"],
     )
-    copy_id: str | None = Field(default=None, description="Name of this copy, default hostname")
+    copy_id: str | None = Field(
+        default=None,
+        description="Name of this copy on Overview and Settings; default the host name",
+        examples=["gateway-1"],
+    )
     max_result_bytes: int = Field(
         default=1024 * 1024,
         ge=1024,
-        description="Largest tool result the gateway passes on, in bytes (ADR section 6)",
+        description="Largest tool result the gateway passes on, in bytes (ADR section 6). "
+        "Larger results, and compressed ones, are refused with a clear message",
+        examples=[262144],
     )
     try_it_runs_per_minute: int = Field(
         default=10,
         ge=0,
         le=600,
         description="Tools each admin may run from Try it per minute, per control copy. "
-        "0 switches running tools from Try it off",
+        "0 switches running tools from Try it off; explaining still works",
+        examples=[0],
     )
-    reload_interval: timedelta = timedelta(seconds=10)
-    health_interval: timedelta = timedelta(seconds=30)
-    tools_interval: timedelta = timedelta(minutes=5)
+    reload_interval: timedelta = Field(
+        default=timedelta(seconds=10),
+        description="How often a copy reloads its snapshot without a change notice, in case a "
+        "notice was lost",
+    )
+    health_interval: timedelta = Field(
+        default=timedelta(seconds=30), description="How often control checks each server"
+    )
+    tools_interval: timedelta = Field(
+        default=timedelta(minutes=5),
+        description="How often control lists each server's tools again",
+    )
     drain: timedelta = Field(
         default=timedelta(seconds=10),
-        description="On SIGTERM: how long to report not ready while still taking calls",
+        description="On SIGTERM: how long to report not ready while still taking calls, at most "
+        "5m. Then running calls get 35 s, so the platform must allow drain + 35 s and a margin",
+        examples=["20s"],
     )
     notify_retry: timedelta = Field(
         default=timedelta(seconds=30),
         description="Wait before retrying a failed notification; doubles each time, up to 1h",
+        examples=["1m"],
     )
     notify_attempts: int = Field(
-        default=6, ge=1, le=20, description="Attempts per notification before it is marked failed"
+        default=6,
+        ge=1,
+        le=20,
+        description="Attempts per notification before it is marked failed. A 4xx answer "
+        "(except 408 and 429) fails at once",
+        examples=[10],
     )
     notify_repeat: timedelta = Field(
         default=timedelta(minutes=30),
         description="The same alert goes to a channel at most once per this long",
+        examples=["2h"],
     )
-    ui_dir: Path | None = Field(default=None, description="Built UI files, default bundled")
+    ui_dir: Path | None = Field(
+        default=None, description="Folder with a built console to serve instead of the bundled one"
+    )
     metrics_token: SecretStr | None = Field(
         default=None,
-        description="Bearer token Prometheus must send for /metrics; unset, /metrics is off",
+        description="Bearer token Prometheus must send for /metrics, at least 16 characters. "
+        "Unset, /metrics is off (404)",
     )
     metrics_token_file: Path | None = Field(
-        default=None, description="File holding MCPGW_METRICS_TOKEN (a mounted secret)"
+        default=None,
+        description="File holding MCPGW_METRICS_TOKEN (a mounted secret). Set one of the two",
+        examples=["/var/lib/mcpgw/metrics/token"],
     )
     trace_link: str | None = Field(
         default=None,
-        description="Address of a trace in your tracing tool, with {trace_id} in it (ADR 16)",
+        description="Address of a trace in your tracing tool, with {trace_id} in it (ADR 16). "
+        "Activity then links each call's trace ID there",
+        examples=["https://grafana.example.com/explore?traceId={trace_id}"],
     )
     samples: list[dict] = Field(
         default_factory=list,
@@ -128,64 +211,93 @@ class Settings(BaseSettings):
         default=None,
         description="Company HTTP(S) proxy for hosts marked public; internal hosts never use it. "
         "The proxy itself must block cloud metadata and internal ranges: it resolves the names",
+        examples=["http://proxy.example.com:3128"],
     )
     oidc_issuer: str | None = Field(
         default=None,
-        description="Company login (OIDC issuer). Set, /mcp also accepts its tokens (ADR 10)",
+        description="Company login (OIDC issuer). Set, /mcp also accepts its tokens (ADR 10). "
+        "Must be HTTPS unless the host is localhost",
+        examples=["https://sso.example.com/realms/acme"],
     )
     oidc_audience: str | None = Field(
-        default=None, description="What company tokens must be issued for, default MCPGW_AUDIENCE"
+        default=None,
+        description="What company tokens must be issued for (aud), default MCPGW_AUDIENCE. "
+        "For Entra ID, the gateway API's client ID",
+        examples=["https://mcp.example.com/mcp"],
     )
     oidc_preset: Literal["keycloak", "entra", "okta", "auth0", "generic"] | None = Field(
         default=None,
         description="Required with MCPGW_OIDC_ISSUER: where the login puts the client ID, "
-        "and how it marks a person (mcpgw.oidc)",
+        "and how it marks a person (mcpgw.oidc). There is no default, because a wrong guess "
+        "could read an app's token as a person's",
+        examples=["keycloak"],
     )
     oidc_person_claim: str | None = Field(
         default=None,
-        description="generic only: the claim that marks a person, as claim or claim=value",
+        description="generic only: the claim that marks a person, as claim or claim=value. "
+        "Without it no generic token is a person, so rules with groups match nobody",
+        examples=["idtyp=user"],
     )
     oidc_client_id_claims: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
-        description="Claims holding the client ID, comma separated; default from the preset",
+        description="Claims holding the client ID, comma separated, first found wins; default "
+        "from the preset. A token without one is refused: the gateway never falls back to sub",
+        examples=["azp,client_id"],
     )
-    oidc_groups_claim: str = Field(default="groups", description="Claim holding a person's groups")
+    oidc_groups_claim: str = Field(
+        default="groups",
+        description="Claim holding a person's groups. A namespaced name works too",
+        examples=["https://example.com/groups"],
+    )
     ui_oidc_client_id: str | None = Field(
         default=None,
         description="Company login for the console: the client ID of the console's OIDC client. "
-        "Needs MCPGW_OIDC_ISSUER and MCPGW_ADMIN_GROUPS (ADR section 10)",
+        "Needs MCPGW_OIDC_ISSUER, MCPGW_OIDC_PRESET and MCPGW_ADMIN_GROUPS (ADR section 10)",
+        examples=["mcp-gateway-console"],
     )
     ui_oidc_client_secret: SecretStr | None = Field(
         default=None, description="The console client's secret, when the client is confidential"
     )
     ui_oidc_client_secret_file: Path | None = Field(
-        default=None, description="File holding MCPGW_UI_OIDC_CLIENT_SECRET (a mounted secret)"
+        default=None,
+        description="File holding MCPGW_UI_OIDC_CLIENT_SECRET (a mounted secret). Set one of "
+        "the two",
+        examples=["/run/secrets/mcpgw/console-client-secret"],
     )
     ui_oidc_name: str = Field(
         default="company login",
         max_length=60,
         description='The name on the login button: "Sign in with <name>"',
+        examples=["Acme"],
     )
     ui_oidc_scopes: str = Field(
         default="openid profile email",
-        description="Scopes the console asks for; add groups if your login needs it (Okta)",
+        description="Scopes the console asks for, space separated, including openid; add groups "
+        "if your login needs it (Okta)",
+        examples=["openid profile email groups"],
     )
     admin_groups: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
         description="Groups whose people are console admins, comma separated, as the login "
         "sends them. Required with MCPGW_UI_OIDC_CLIENT_ID",
+        examples=["/console-admins"],
     )
     viewer_groups: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
-        description="Groups whose people may see the console but change nothing",
+        description="Groups whose people may see the console but change nothing. Everyone in "
+        "neither group gets no access",
+        examples=["/console-viewers"],
     )
     secrets_dir: Path = Field(
         default=Path("/run/secrets/mcpgw"),
-        description="The only folder token files and certificate files may come from",
+        description="The only folder token files, certificate files and ${file:…} references "
+        "may come from. Paths must stay inside it, also after following links",
+        examples=["/run/secrets/mcpgw"],
     )
     secret_refresh: timedelta = Field(
         default=timedelta(minutes=1),
         description="How often control reads the ${env:…} and ${file:…} secrets of files again",
+        examples=["5m"],
     )
 
     @model_validator(mode="before")

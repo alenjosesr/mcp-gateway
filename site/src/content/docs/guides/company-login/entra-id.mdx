@@ -1,0 +1,172 @@
+---
+title: Microsoft Entra ID
+description: Set up Microsoft Entra ID for mcp-gateway. Expose the gateway as an API with v2.0 tokens for services on /mcp, and register the console as a web app with groups as object IDs.
+---
+
+import { Aside, Steps, Tabs, TabItem, LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+Entra ID needs two app registrations: one that **is** the gateway (an API that services ask
+tokens for) and one for the **console** (a web app people sign in to). A third
+registration per service is the service itself. This page uses the tenant ID
+`11111111-2222-3333-4444-555555555555` and the gateway at `https://mcp.example.com`.
+
+| Value | In this example |
+|---|---|
+| Issuer | `https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0` |
+| Audience for `/mcp` | the gateway API's **Application (client) ID**, such as `aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb` |
+| Preset | `entra` |
+| Client ID claim | `azp` in v2.0 tokens, `appid` in v1.0 tokens |
+| Groups | object IDs (GUIDs) |
+
+<Aside type="caution" title="Use the tenant ID, and v2.0">
+	The issuer must be exactly the one in the tenant's discovery document, which names the
+	tenant by its ID: `https://login.microsoftonline.com/<tenant-id>/v2.0`. A domain such as
+	`contoso.onmicrosoft.com` in its place doesn't match. Multi-tenant logins (`/common`,
+	`/organizations`) aren't supported: one issuer per gateway.
+</Aside>
+
+## Part 1: tokens for apps on /mcp
+
+<Steps>
+
+1. **Register the gateway as an API.** In the Microsoft Entra admin center, open
+   **Entra ID** › **App registrations** › **New registration**. Name it `mcp-gateway API`,
+   choose **Accounts in this organizational directory only**, and register. Copy its
+   **Application (client) ID**: this is your `MCPGW_OIDC_AUDIENCE`. In v2.0 tokens, `aud`
+   is always the client ID of the API.
+
+2. **Ask for v2.0 tokens.** Open the registration's **Manifest** and set
+   `requestedAccessTokenVersion` to `2` under `api`. Without it, the API gets v1.0 tokens,
+   whose issuer (`https://sts.windows.net/<tenant-id>/`) isn't the v2.0 issuer, and the
+   gateway refuses them.
+
+   ```json title="Manifest of mcp-gateway API (excerpt)"
+   "api": {
+     "requestedAccessTokenVersion": 2
+   }
+   ```
+
+3. **Expose an API.** Under **Expose an API**, set the **Application ID URI** to the
+   suggested `api://<client-id>`. Services ask for `api://<client-id>/.default`.
+
+4. **Create an app role for services.** Under **App roles** › **Create app role**, set
+   **Allowed member types** to **Applications** and **Value** to `MCP.Call`. App-only
+   tokens carry the roles granted to the service in `roles`. The gateway doesn't read
+   them: which services may call is decided by the client IDs you add to apps. The role
+   records the grant in Entra ID, where your identity team reviews it.
+
+5. **Register the service.** Make another registration, such as `support-assistant`. Under
+   **Certificates & secrets**, add a client secret or a certificate. Under
+   **API permissions** › **Add a permission** › **My APIs** › `mcp-gateway API` ›
+   **Application permissions**, add `MCP.Call`, then **Grant admin consent**.
+
+6. **Optional: mark user tokens.** Entra ID puts `idtyp` in app-only tokens. To have
+   it in user tokens too, add the optional claim `idtyp` to the access token of
+   `mcp-gateway API` (**Token configuration** › **Add optional claim**) with the
+   `include_user_token` additional property. The preset works either way: with `idtyp`
+   it checks for `user`; without it, a token with `scp` is a person's, because Entra ID
+   only puts `scp` in user tokens.
+
+   ```json title="Manifest of mcp-gateway API: idtyp in user tokens too"
+   "optionalClaims": {
+     "accessToken": [
+       {"name": "idtyp", "essential": false, "additionalProperties": ["include_user_token"]}
+     ]
+   }
+   ```
+
+7. **Optional: groups for people.** For group rules, open **Token configuration** ›
+   **Add groups claim** on `mcp-gateway API` and choose **Security groups**. Access tokens
+   then carry the groups' object IDs. Write those IDs in rules.
+
+8. **Configure the gateway** and restart every copy:
+
+   ```sh title="Environment: company tokens from Entra ID"
+   MCPGW_OIDC_ISSUER=https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0
+   MCPGW_OIDC_PRESET=entra
+   MCPGW_OIDC_AUDIENCE=aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb
+   ```
+
+9. **Add the service's client ID to an app.** On the gateway's **Apps** page, open your
+   app › **Company tokens** and add the service registration's **Application (client) ID**,
+   which v2.0 tokens carry in `azp`.
+
+10. **Get a token and call the gateway.**
+
+    ```sh title="Client credentials token from Entra ID"
+    curl -sS https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token \
+      -d grant_type=client_credentials \
+      -d client_id="$SERVICE_CLIENT_ID" \
+      --data-urlencode client_secret="$SERVICE_CLIENT_SECRET" \
+      --data-urlencode scope=api://aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb/.default
+    ```
+
+    Send the `access_token` from the answer to `https://mcp.example.com/mcp` as
+    `Authorization: Bearer <token>`.
+
+</Steps>
+
+<Aside type="caution" title="More than 200 groups">
+	When a person is in more than 200 groups, Entra ID leaves the `groups` claim out of the
+	JWT and adds an overage claim that points to Microsoft Graph. The gateway doesn't call
+	Graph, so those people match no group rule. Assign only the groups that matter to the
+	app (**Groups assigned to the application**) to stay under the limit.
+</Aside>
+
+## Part 2: the console
+
+<Steps>
+
+1. **Register the console.** Make a registration called `mcp-gateway console`, single
+   tenant. Under **Redirect URI**, choose the **Web** platform and enter
+   `https://mcp.example.com/api/auth/oidc/callback`.
+
+2. **Add the logout address.** Under **Authentication**, add a second **Web** redirect URI,
+   `https://mcp.example.com/login`. Entra ID sends the browser back after logout only to a
+   registered redirect URI.
+
+3. **Make a client secret** under **Certificates & secrets**, and put it in a file the
+   gateway can read, such as `/run/secrets/mcpgw/console-client-secret`. Entra ID secrets
+   expire: note the date and replace it before then.
+
+4. **Put groups in the ID token.** Under **Token configuration** › **Add groups claim**,
+   choose **Security groups** and, for the ID token, **Group ID**. The groups must be in
+   the ID token: Entra ID's userinfo endpoint doesn't return them.
+
+5. **Find the groups' object IDs** under **Groups** › your group › **Overview**.
+
+6. **Configure the gateway** and restart every control copy:
+
+   ```sh title="Environment: console login with Entra ID"
+   MCPGW_OIDC_ISSUER=https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0
+   MCPGW_OIDC_PRESET=entra
+   MCPGW_UI_OIDC_CLIENT_ID=cccccccc-3333-4444-5555-dddddddddddd
+   MCPGW_UI_OIDC_CLIENT_SECRET_FILE=/run/secrets/mcpgw/console-client-secret
+   MCPGW_UI_OIDC_NAME=Microsoft
+   MCPGW_ADMIN_GROUPS=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0
+   MCPGW_VIEWER_GROUPS=9a8b7c6d-5e4f-3a2b-1c0d-e9f8a7b6c5d4
+   ```
+
+</Steps>
+
+The gateway sends the client secret the way the discovery document allows. Entra ID lists
+`client_secret_post`, so the secret goes in the form body of the token request. PKCE needs
+no setting in Entra ID: the gateway always sends an `S256` challenge.
+
+## Check it
+
+| Symptom | Likely cause |
+|---|---|
+| Every company token gets `401` | v1.0 tokens (set `requestedAccessTokenVersion` to `2`), `MCPGW_OIDC_AUDIENCE` set to the `api://` URI instead of the client ID, or an issuer with a domain instead of the tenant ID. |
+| The client shows under **Unknown apps** | The token is fine; add the client ID to an app. |
+| A group rule never matches | The token is app-only, the groups claim isn't configured on `mcp-gateway API`, or the person is in more than 200 groups. |
+| "You don't have access to this console yet" | The ID token carries no groups, or `MCPGW_ADMIN_GROUPS` holds group names instead of object IDs. |
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Company login overview" href="/mcp-gateway/guides/company-login/" />
+	<LinkCard title="Okta" href="/mcp-gateway/guides/company-login/okta/" />
+	<LinkCard title="Rules and groups" href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Troubleshooting" href="/mcp-gateway/guides/troubleshooting/" />
+</CardGrid>

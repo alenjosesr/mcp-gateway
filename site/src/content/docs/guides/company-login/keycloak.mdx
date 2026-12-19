@@ -1,0 +1,289 @@
+---
+title: Keycloak
+description: Set up Keycloak for mcp-gateway. Give services tokens for /mcp with an Audience mapper and a service account, and let people sign in to the console with groups from a Group Membership mapper.
+---
+
+import { Aside, Steps, Tabs, TabItem, LinkCard, CardGrid, Badge } from '@astrojs/starlight/components';
+
+Keycloak is the login the gateway's own tests run against: a real Keycloak 26.8 with a
+test realm, for both company tokens and console login
+([`tests/keycloak.py`](https://github.com/alenjosesr/mcp-gateway/blob/main/tests/keycloak.py)).
+This page uses the realm `acme` at `https://sso.example.com`, and the gateway at
+`https://mcp.example.com`. Replace both with your own.
+
+| Value | In this example |
+|---|---|
+| Issuer | `https://sso.example.com/realms/acme` |
+| Audience for `/mcp` | `https://mcp.example.com/mcp` (the default, `<MCPGW_PUBLIC_URL>/mcp`) |
+| Preset | `keycloak` |
+| Client ID claim | `azp` |
+| Groups | full paths, such as `/support-leads` |
+
+## Part 1: tokens for apps on /mcp
+
+A service gets a token from Keycloak with the client credentials grant and sends it to
+`/mcp` as `Authorization: Bearer <token>`. The gateway reads the client ID from `azp`.
+
+<Steps>
+
+1. **Create a client for the service.** In the realm, open **Clients** › **Create client**.
+   Set **Client type** to `OpenID Connect` and **Client ID** to `support-assistant`.
+   Under **Capability config**, turn **Client authentication** on and tick
+   **Service account roles**. A service never signs in through a browser, so you can
+   untick **Standard flow**. Save, then copy the secret from the **Credentials** tab.
+
+2. **Put the gateway in the token's audience.** Open the client's **Client scopes** tab,
+   then the dedicated scope `support-assistant-dedicated`. Click **Configure a new mapper**
+   (or **Add mapper** › **By configuration**) and choose **Audience**.
+
+   | Field | Value |
+   |---|---|
+   | Name | `gateway audience` |
+   | Included Custom Audience | `https://mcp.example.com/mcp` |
+   | Add to access token | On |
+   | Add to ID token | Off |
+
+   Without this mapper the token has no `aud` for the gateway, and every call gets `401`.
+
+3. **Optional: groups for people.** Only tokens with a person carry groups, for example
+   an agent that signs a person in with the authorization code flow. In the same dedicated
+   scope, add a **Group Membership** mapper: **Token Claim Name** `groups`,
+   **Full group path** on, **Add to access token** on.
+
+4. **Tell the gateway about your realm.** Set these on every gateway copy and restart:
+
+   ```sh title="Environment: company tokens from Keycloak"
+   MCPGW_OIDC_ISSUER=https://sso.example.com/realms/acme
+   MCPGW_OIDC_PRESET=keycloak
+   # MCPGW_OIDC_AUDIENCE defaults to <MCPGW_PUBLIC_URL>/mcp, the value of the Audience mapper
+   ```
+
+5. **Add the client ID to an app.** In the console, open **Apps** › your app ›
+   **Company tokens**, enter `support-assistant` and add it. If a token already arrived,
+   the client is waiting under **Unknown apps** on the Apps page; pick the app there.
+
+   ```sh title="The same with the admin API (an editor's session)"
+   curl -sS -b cookies.txt -H 'X-MCPGW-CSRF: 1' -H 'Content-Type: application/json' \
+     -d '{"client_id": "support-assistant"}' \
+     https://mcp.example.com/api/apps/support-assistant/clients
+   ```
+
+6. **Call the gateway with a company token.**
+
+   ```python title="service.py"
+   import asyncio
+   import os
+
+   import httpx
+   from fastmcp import Client
+   from fastmcp.client.transports import StreamableHttpTransport
+
+   ISSUER = "https://sso.example.com/realms/acme"
+   GATEWAY = "https://mcp.example.com/mcp"
+
+
+   def company_token() -> str:
+       """A token for this service, with the client credentials grant."""
+       response = httpx.post(
+           f"{ISSUER}/protocol/openid-connect/token",
+           data={
+               "grant_type": "client_credentials",
+               "client_id": "support-assistant",
+               "client_secret": os.environ["SUPPORT_ASSISTANT_SECRET"],
+           },
+       )
+       response.raise_for_status()
+       return response.json()["access_token"]
+
+
+   async def main() -> None:
+       headers = {"Authorization": f"Bearer {company_token()}"}
+       async with Client(StreamableHttpTransport(GATEWAY, headers=headers)) as client:
+           for tool in await client.list_tools():
+               print(tool.name)
+
+
+   asyncio.run(main())
+   ```
+
+   It prints the tools the app's rules allow, such as `tickets_get_ticket`. Tokens expire
+   (5 minutes by default in Keycloak), so a long-running service gets a new one before
+   the old one runs out.
+
+</Steps>
+
+### What a service account token looks like
+
+A client-credentials token from Keycloak 26.1 or later carries `client_id`, added by the
+realm's `service_account` client scope. That alone tells the `keycloak` preset there is
+no person behind it, so group rules never match it, even when the service account is a
+member of the group.
+
+```json title="Claims of a service account token (shortened)"
+{
+  "iss": "https://sso.example.com/realms/acme",
+  "aud": "https://mcp.example.com/mcp",
+  "azp": "support-assistant",
+  "client_id": "support-assistant",
+  "preferred_username": "service-account-support-assistant",
+  "sub": "5a1f3c2e-8d4b-4f8e-9a61-0c2b7d9e4f10",
+  "exp": 1797660525
+}
+```
+
+A person's token has a login session (`sid`) and no `client_id`, so the gateway reads the
+person (`sub`) and their groups:
+
+```json title="Claims of a person's token (shortened)"
+{
+  "iss": "https://sso.example.com/realms/acme",
+  "aud": "https://mcp.example.com/mcp",
+  "azp": "support-assistant",
+  "sid": "0b6f7a3e-2c51-4d0e-8f7a-3e9c1d2b4a65",
+  "sub": "9c3e1b7a-6f2d-4a8e-b1c5-7d0e2f4a6b89",
+  "preferred_username": "ada",
+  "groups": ["/support-leads"],
+  "exp": 1797660525
+}
+```
+
+<Aside type="note" title="Keycloak before 26.1">
+	Older releases add the service account's client ID as `clientId`. The preset treats
+	that claim the same way, and also refuses a person for any user called
+	`service-account-…`.
+</Aside>
+
+### Group rules use the full path
+
+With **Full group path** on, Keycloak sends `/support-leads`, not `support-leads`. Write
+the path in rules, as the gateway's tests do:
+
+```json title="Rules for support-assistant: delete_ticket only for /support-leads"
+[
+  {"server": "tickets", "tools": ["search_tickets", "get_ticket"]},
+  {"server": "tickets", "tools": ["delete_ticket"], "groups": ["/support-leads"]}
+]
+```
+
+<Aside type="tip" title="One audience for many clients">
+	When several services call the gateway, create the Audience mapper once in a shared
+	client scope (**Client scopes** › **Create client scope**), then add that scope as a
+	**Default** scope to each service's client.
+</Aside>
+
+## Part 2: the console
+
+People sign in with the authorization code flow and PKCE. The console's client is a
+separate client in the same realm.
+
+<Steps>
+
+1. **Create the console's client.** Open **Clients** › **Create client**. Set
+   **Client ID** to `mcp-gateway-console`.
+
+2. **Capability config.**
+
+   | Field | Value |
+   |---|---|
+   | Client authentication | On (a confidential client) |
+   | Standard flow | On |
+   | Direct access grants | Off |
+   | Service account roles | Off |
+   | PKCE method | `S256` |
+
+   In older Keycloak releases, PKCE is under **Advanced** › **Proof Key for Code Exchange
+   Code Challenge Method**. The gateway always sends an `S256` challenge, so requiring it
+   costs nothing.
+
+3. **Login settings.**
+
+   | Field | Value |
+   |---|---|
+   | Valid redirect URIs | `https://mcp.example.com/api/auth/oidc/callback` |
+   | Valid post logout redirect URIs | `https://mcp.example.com/login` |
+
+   Both start with `MCPGW_UI_URL`, which defaults to `MCPGW_PUBLIC_URL`.
+
+4. **Copy the secret** from the **Credentials** tab into a file the gateway can read, such
+   as a mounted Secret at `/run/secrets/mcpgw/console-client-secret`.
+
+5. **Put the groups in the ID token.** Open **Client scopes** ›
+   `mcp-gateway-console-dedicated` › **Add mapper** › **By configuration** ›
+   **Group Membership**: **Token Claim Name** `groups`, **Full group path** on,
+   **Add to ID token** on.
+
+6. **Create the groups.** Under **Groups**, create `console-admins` and `console-viewers`,
+   and add people to them.
+
+7. **Configure the gateway** and restart every control copy:
+
+   ```sh title="Environment: console login with Keycloak"
+   MCPGW_OIDC_ISSUER=https://sso.example.com/realms/acme
+   MCPGW_OIDC_PRESET=keycloak
+   MCPGW_UI_OIDC_CLIENT_ID=mcp-gateway-console
+   MCPGW_UI_OIDC_CLIENT_SECRET_FILE=/run/secrets/mcpgw/console-client-secret
+   MCPGW_UI_OIDC_NAME=Acme SSO
+   MCPGW_ADMIN_GROUPS=/console-admins
+   MCPGW_VIEWER_GROUPS=/console-viewers
+   ```
+
+8. **Sign in.** Open the console. The login page shows **Sign in with Acme SSO**, with a
+   small **Local admin** link below it.
+
+</Steps>
+
+### The same client as realm JSON
+
+If you manage Keycloak with realm imports or the admin CLI, this is the console's client
+as the gateway's integration tests create it, with your addresses:
+
+```json title="Console client in a realm import"
+{
+  "clientId": "mcp-gateway-console",
+  "enabled": true,
+  "protocol": "openid-connect",
+  "publicClient": false,
+  "clientAuthenticatorType": "client-secret",
+  "standardFlowEnabled": true,
+  "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false,
+  "redirectUris": ["https://mcp.example.com/api/auth/oidc/callback"],
+  "attributes": {
+    "pkce.code.challenge.method": "S256",
+    "post.logout.redirect.uris": "https://mcp.example.com/login"
+  },
+  "protocolMappers": [
+    {
+      "name": "groups",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-group-membership-mapper",
+      "config": {
+        "claim.name": "groups",
+        "full.path": "true",
+        "id.token.claim": "true",
+        "access.token.claim": "false",
+        "userinfo.token.claim": "true"
+      }
+    }
+  ]
+}
+```
+
+## Check it
+
+| Symptom | Likely cause |
+|---|---|
+| Every company token gets `401`, and nothing shows under **Unknown apps** | The token has no `aud` for the gateway (the Audience mapper is missing), it expired, or the issuer differs, for example `http` instead of `https` or a different realm. |
+| The client shows under **Unknown apps** | The token is fine; no app has the client ID yet. Pick an app there. |
+| A group rule never matches | The token is a service account's (no person), or the rule says `support-leads` while Keycloak sends `/support-leads`. |
+| "You don't have access to this console yet" | The person is in neither group, or the ID token has no `groups` claim (check **Add to ID token** on the console's mapper). |
+| "The sign-in couldn't be checked" | Look at the control copy's log for the reason, such as a wrong redirect URI or client secret. |
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Company login overview" description="Presets, roles, sessions and every setting." href="/mcp-gateway/guides/company-login/" />
+	<LinkCard title="Rules and groups" href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Microsoft Entra ID" href="/mcp-gateway/guides/company-login/entra-id/" />
+	<LinkCard title="Hardening checklist" href="/mcp-gateway/guides/hardening/" />
+</CardGrid>

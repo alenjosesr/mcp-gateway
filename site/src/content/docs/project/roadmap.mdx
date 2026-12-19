@@ -1,0 +1,111 @@
+---
+title: Roadmap
+description: What is built, and what releases 3 and 4 are planned to hold, taken from the design record's build order and the release 2 deferrals. These are plans, not promises.
+---
+
+import { Aside, Badge, Card, CardGrid, LinkCard, Steps } from '@astrojs/starlight/components';
+
+<Aside type="caution" title="Plans, not promises">
+Everything below release 2 comes from the design record's [build order](/mcp-gateway/project/design-decisions/#23-build-order) and the [release 2 deferrals](/mcp-gateway/project/design-decisions/#what-release-2-built-and-what-it-left-for-later). Plans change as the project learns from real use. Nothing here has a date. Open an issue on [GitHub](https://github.com/alenjosesr/mcp-gateway/issues) if something matters to you.
+</Aside>
+
+## Where things stand
+
+| Release | Name | Status |
+|---|---|---|
+| **1** | Core | <Badge text="Built" variant="success" /> |
+| **1.1** | | <Badge text="Built" variant="success" /> |
+| **2** | Team | <Badge text="Built" variant="success" />, with the deferrals below |
+| **3** | Dependable | <Badge text="Planned" variant="caution" /> |
+| **4** | People | <Badge text="Planned" variant="caution" /> |
+| **Later** | If asked for | <Badge text="Ideas" variant="note" /> |
+
+What each built release contains is in the [changelog](/mcp-gateway/project/changelog/).
+
+## Release 3: Dependable <Badge text="Planned" variant="caution" />
+
+**Done when:** you can stop any one part under load, and only calls already in progress there fail.
+
+<CardGrid>
+	<Card title="Self-registration and several server copies" icon="random">
+		Your own servers register their copies with the gateway at start, then send a heartbeat every 30 seconds. The gateway spreads calls over the working copies. A lost heartbeat alone never hides a server: it triggers a check. Today, a server has one address, and a Kubernetes Service balances behind it. See [several copies and heartbeats](/mcp-gateway/project/design-decisions/#several-copies-and-heartbeats-release-3).
+	</Card>
+	<Card title="gateway_signed sign-in" icon="padlock">
+		A new sign-in type for servers you own. The gateway signs a 5-minute token for one server, naming the app, the person and the tool. Each token opens one server only, so servers can't use it against each other. See [sign-in types](/mcp-gateway/project/design-decisions/#types).
+	</Card>
+	<Card title="send_identity" icon="seti:lock">
+		A short-lived header, signed by the gateway, that tells a server which app and person a call is for. With a shared token, a server otherwise only knows "the gateway did it".
+	</Card>
+	<Card title="Direct access" icon="right-arrow">
+		An app may skip the gateway for one server when there is a reason, such as very large responses. It needs two yeses: the server allows it and the app's rule says so. The app gets a 5-minute token listing the allowed tools. This gives up real protection, and the console will say so. See [direct access](/mcp-gateway/project/design-decisions/#14-direct-access-release-3).
+	</Card>
+	<Card title="review_on_version_change" icon="approve-check">
+		A server setting that makes the server's version part of each fingerprint. A new server version then sends every tool back to review, even if no description changed.
+	</Card>
+	<Card title="Self-service access requests" icon="comment">
+		A person asks for a tool, and its owner approves. Today admins give access. Requests need their own design: who may approve what. Deferred from release 2.
+	</Card>
+</CardGrid>
+
+## Release 4: People <Badge text="Planned" variant="caution" />
+
+**Done when:** two people call the same tool, and the server sees two different people.
+
+This release gets its own design record first.
+
+- **Browser login for desktop AI apps.** Apps that register themselves get a random client ID per installation, so a rule can't name them in advance. They map to one built-in app, **Signed-in people**, which gets access only through rules that name a group. See [people in desktop AI apps](/mcp-gateway/project/design-decisions/#people-in-desktop-ai-apps-release-4).
+- **`user_account` sign-in.** Each person connects their own account to a server once, in the browser.
+- **`token_exchange` sign-in.** The gateway swaps the person's token for one made for this server (RFC 8693).
+- **A separate check sign-in.** Health checks run when no person is there. A server that accepts only people's accounts gets a second sign-in for checks. Without a working one, the console says "Tools can't be checked: no check sign-in". It never reports success.
+
+<Aside>
+Try it runs tools only behind sign-ins that act as the gateway itself, never as a person. The code refuses any sign-in type it doesn't know, so these new types will fail closed in Try it.
+</Aside>
+
+## Deferred from release 2
+
+These were planned or asked for, and left for later, each for a stated reason.
+
+| Deferred | Why it can wait | When |
+|---|---|---|
+| Self-service access requests | Admins give access today; requests need their own design | Release 3 |
+| Fetching the company login's keys through `MCPGW_PROXY`, or with a custom certificate authority | Most company logins are reachable directly, with a public certificate | Later, if asked for |
+| Multi-tenant Entra ID | One issuer per gateway covers one company | Later, if asked for |
+| Answering a tool's mid-call questions (elicitation) from Try it | Running a tool works; a form question gets "not supported", as from many apps | Later |
+| A server owner role that edits and approves one server's tools | Admins and viewers cover the first companies. It changes who may approve tools, so it needs its own review. | Later |
+| Taking over entries made in the console into files in Git | Teams can start new entries in Git. Moving an existing one means deleting it in the console and applying the file, which starts its approvals over. | Later |
+| App keys and company-token client IDs from files | Keys are secrets and made in the console; client IDs take one click | Later |
+| Try it's explanation considering groups | Running a tool uses the real call path, groups included | Later |
+
+## Later, if asked for
+
+Ideas the design record lists without a release. Each would be built when people need it.
+
+- Prompts and resources, passed through like tools
+- Tool search for large catalogs
+- The official MCP Registry API format
+- A Helm chart (today: plain Kustomize)
+- AWS request signing as a sign-in
+- HashiCorp Vault as a secret source
+- Sign-in types from outside packages
+
+## What stays out
+
+Some things are deliberate non-goals, not missing features. The design record explains each in [goals and non-goals](/mcp-gateway/project/design-decisions/#2-goals-and-non-goals):
+
+| Not doing | Instead |
+|---|---|
+| Starting local (`stdio`) servers inside the gateway | Run the server in its own container with an HTTP front, and register that |
+| Turning REST APIs into MCP tools | Use a separate MCP server that does this, and register it |
+| Routing LLM traffic, agent-to-agent calls or chat | A different kind of product |
+| Many companies in one installation | One installation per company and per environment |
+| Being an identity provider | The gateway uses the one you have |
+| A second database or a queue | Postgres covers storage, locks and change notices ([D3](/mcp-gateway/project/design-decisions/#3-decisions-at-a-glance)) |
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Design decisions" description="The full design record, ADR 0001." href="/mcp-gateway/project/design-decisions/" />
+	<LinkCard title="Changelog" description="What each built release contains." href="/mcp-gateway/project/changelog/" />
+	<LinkCard title="Contributing" description="How to help build what comes next." href="/mcp-gateway/project/contributing/" />
+</CardGrid>
