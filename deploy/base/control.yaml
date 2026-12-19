@@ -1,0 +1,144 @@
+# The control role: the UI, the admin API, the registry and the health checks
+# (ADR section 4). Apps don't need it for calls (section 20), but two copies
+# keep the UI up while a node drains. They share the health checks with
+# FOR UPDATE SKIP LOCKED, so there is no leader (section 13).
+# The pod settings match gateway.yaml; the comments there explain them.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control
+  labels:
+    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/component: control
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-gateway
+      app.kubernetes.io/component: control
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mcp-gateway
+        app.kubernetes.io/component: control
+    spec:
+      terminationGracePeriodSeconds: 60
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: mcp-gateway
+              app.kubernetes.io/component: control
+      initContainers:
+        - name: migrate
+          image: mcp-gateway
+          args: [migrate]
+          envFrom:
+            - configMapRef:
+                name: mcp-gateway
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext: &container-security
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: keys
+              mountPath: /var/lib/mcpgw/keys
+              readOnly: true
+            - name: db
+              mountPath: /var/lib/mcpgw/db
+              readOnly: true
+      containers:
+        - name: control
+          image: mcp-gateway
+          args: [serve]
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: mcp-gateway
+          env:
+            - name: MCPGW_ROLE
+              value: control
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          securityContext: *container-security
+          volumeMounts:
+            - name: keys
+              mountPath: /var/lib/mcpgw/keys
+              readOnly: true
+            - name: db
+              mountPath: /var/lib/mcpgw/db
+              readOnly: true
+      volumes:
+        - name: keys
+          secret:
+            secretName: mcp-gateway-key
+            defaultMode: 0444
+        # The database address as a file (MCPGW_DATABASE_URL_FILE), so the
+        # password isn't in the environment, where crash reports and child
+        # processes could see it.
+        - name: db
+          secret:
+            secretName: mcp-gateway-db
+            defaultMode: 0444
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: control
+  labels:
+    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/component: control
+spec:
+  selector:
+    app.kubernetes.io/name: mcp-gateway
+    app.kubernetes.io/component: control
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: control
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-gateway
+      app.kubernetes.io/component: control

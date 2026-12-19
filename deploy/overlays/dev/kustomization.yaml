@@ -1,0 +1,64 @@
+# For kind and CI only: the base plus a sample Postgres (no backups), the
+# sample servers and token service, and a Job that creates the encryption key.
+# Like compose.yaml, but on Kubernetes. Never use it for real data.
+#
+#   make image                       # builds localhost/mcp-gateway{,-samples}:dev
+#   kind load docker-image localhost/mcp-gateway:dev localhost/mcp-gateway-samples:dev
+#   kubectl apply -k deploy/overlays/dev
+#
+# Then see deploy/README.md for the port-forwards and the admin link.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: mcpgw
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - postgres.yaml
+  - samples.yaml
+  - key-job.yaml
+
+# The sample database. The password is the local one from compose.yaml.
+secretGenerator:
+  - name: mcp-gateway-db
+    literals:
+      - url=postgresql://mcpgw:mcpgw@postgres:5432/mcpgw
+
+configMapGenerator:
+  - name: mcp-gateway
+    behavior: merge
+    literals:
+      # Reached through `kubectl port-forward`: the gateway on 18080 and the
+      # UI on 18081 (deploy/README.md). Plain HTTP is allowed for localhost only.
+      - MCPGW_PUBLIC_URL=http://localhost:18080
+      - MCPGW_UI_URL=http://localhost:18081
+      # Also accept: a second gateway pod forwarded on 18082 (tests/e2e), and
+      # pods in the cluster calling the Service (the rollout test in the README).
+      - MCPGW_ALLOWED_HOSTS=localhost:18082,127.0.0.1:18082,gateway:8080
+      # The add-server form offers the samples below (ADR section 5).
+      - MCPGW_LOCAL_SETUP=true
+      # The same samples as compose.yaml, at their Service names.
+      - |-
+        MCPGW_SAMPLES=[{"name":"tickets","title":"Ticket server","owner":"support-platform",
+          "url":"http://tickets:9001/mcp","allow_http":true,
+          "sign_in":{"mode":"new","name":"company-token","type":"service_token",
+            "settings":{"token_url":"http://tokens:9000/oauth/token","client_id":"support-platform",
+              "send_credentials":"headers",
+              "credential_names":{"id":"X-Client-Id","secret":"X-Client-Secret"},
+              "response":{"token":"serviceAccessToken","expires_in":"expires_in"}},
+            "secrets":{"client_secret":"sample-secret-local-only"}}},
+         {"name":"docs","title":"Documentation","owner":"docs-team",
+          "url":"http://docs:9002/mcp","allow_http":true,
+          "sign_in":{"mode":"new","name":"docs-key","type":"fixed",
+            "settings":{"header":"X-Api-Key","prefix":""},
+            "secrets":{"value":"docs-key-local-only"}}}]
+
+# The images `make image` builds; `kind load` puts them on the nodes.
+images:
+  - name: ghcr.io/alenjosesr/mcp-gateway
+    newName: localhost/mcp-gateway
+    newTag: dev
+  - name: mcp-gateway-samples
+    newName: localhost/mcp-gateway-samples
+    newTag: dev

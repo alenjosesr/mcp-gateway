@@ -55,7 +55,8 @@ Claude Code to it.
   app, copy the connect command.
 
 Postgres is the only dependency. One image runs as `gateway` (calls), `control`
-(UI, registry, checks) or `all`.
+(UI, registry, checks) or `all`. For Kubernetes and OpenShift, see
+[deploy/README.md](deploy/README.md).
 
 ## See it in one command
 
@@ -102,6 +103,18 @@ token service) and `docs` (a fixed API key).
 | 9000 / 9001 | Sample token service and tickets server |
 
 Port 8080 taken? `MCPGW_HTTP_PORT=8090 make up`.
+
+**A second copy.** The compose file names its stack `mcp-gateway`, so `make up`
+or `make demo` in a second clone on the same computer takes over the first
+one's containers and data. Give the second copy its own name and ports:
+
+```sh
+export COMPOSE_PROJECT_NAME=mcp-gateway-2 SAMPLE_TOKENS_PORT=9100 SAMPLE_TICKETS_PORT=9101
+MCPGW_HTTP_PORT=8180 make up     # make demo takes DEMO_PORT=8180 instead
+```
+
+`make demo` also builds the images; set `MCPGW_IMAGE` and `MCPGW_SAMPLES_IMAGE`
+too if the two clones hold different code.
 
 Connect Claude Code with the key from the *Apps* page:
 
@@ -156,6 +169,7 @@ checks without starting.
 | Variable | Default | What |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN` |
+| `MCPGW_DATABASE_URL_FILE` | | A file holding that address instead, such as a mounted Secret, so the password isn't in the environment. Set one of the two |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required | One Fernet key per line, newest first. `mcpgw keygen` makes one |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use. Must be HTTPS unless it is `localhost` |
 | `MCPGW_ROLE` | `all` | `gateway`, `control` or `all` |
@@ -166,7 +180,7 @@ checks without starting.
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB) | Largest tool result passed on, at least 1024. Larger results, and compressed ones, are refused with a clear message |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls. Then running calls get 35 s, so allow drain + 35 s and a margin to stop (compose sets `stop_grace_period: 50s`) |
 | `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`) |
-| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy to the proxy's own addresses (never `*` when other pods can reach the gateway: they could claim any address), or wrong passwords from anyone slow down everyone behind it |
 
 To change the encryption key: add the new key at the top of the file and
 restart the copies (they decrypt with either key, and encrypt with the first).
@@ -214,7 +228,8 @@ src/mcpgw/
 ui/                             the React admin UI (built into the image)
 samples/                        sample token service, MCP servers and demo traffic (local setup and tests only)
 scripts/seed_demo.py            fills a running local setup for `make demo`
-tests/                          unit, integration (Podman), e2e (compose)
+tests/                          unit, integration (Podman), e2e (compose or kind)
+deploy/                         Kustomize for Kubernetes and OpenShift, and a dev overlay for kind
 docs/adr/                       the design
 docs/build-log.md               what broke and how it was fixed
 docs/images/                    logo, social preview, screenshots (ui/scripts/ renders them)

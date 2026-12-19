@@ -9,6 +9,7 @@ import { ConnectTabs } from "../components/ConnectTabs";
 import { ContextBudgetPanel } from "../components/ContextBudget";
 import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
+import { Traffic } from "../components/Traffic";
 import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
 import { CopyButton, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
@@ -171,6 +172,10 @@ export function AppDetailPage() {
           </Panel>
 
           <ContextBudgetPanel app={a.name} rulesDirty={dirty} onRulesChanged={() => setRules(null)} />
+
+          <Panel className="p-6">
+            <Traffic filter={{ app: a.name }} />
+          </Panel>
 
           <Panel className="p-6">
             <div className="mb-3 flex items-center justify-between">

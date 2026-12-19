@@ -182,6 +182,7 @@ async def list_tools(state: State, session: Session, _: Admin) -> list[dict]:
 
     A tool waiting for review has no approved definition yet; it shows the pending one,
     so its description and "may change data" marks are there before anyone approves it.
+    A ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.
     """
     snapshot = state.holder.current
     if snapshot is None:
