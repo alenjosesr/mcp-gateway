@@ -1150,6 +1150,30 @@ couldn't fail:
 
 **Rule.** A test you have never seen fail is a guess.
 
+## 57. An SBOM too big to sign
+
+**Symptom.** Publishing v2.0.0 failed at "Attach an SPDX SBOM" with a 502 from
+Sigstore's log (`rekor.sigstore.dev`), after the images were pushed and signed.
+It looked like an outage, so the job was run again. It failed at the same step.
+
+**Cause.** Most likely their size. The same SBOMs failed both times: the
+gateway's for arm64 and the samples' for amd64, while the gateway's for amd64
+worked both times, and so did all the signatures, which are small. syft lists
+every file in the image (21,877) as well as its 567 packages, so each SBOM is
+over 18 MB. The upload that worked was 25,161,415 bytes, 4 KB under 24 MiB, and
+the arm64 one is above that. Not explained: the samples' SBOM should be almost
+the same size as the one that worked. We found no page that states a limit.
+Nothing made an SBOM before the first tag, so nothing showed it.
+
+**Fix.** [.github/sbom.sh](../.github/sbom.sh) drops the file entries and keeps
+every package (1.7 MB). The build job makes the SBOM on every pull request and
+fails above 10 MB. A tag runs the workflow file from its own commit and can't be
+moved, so v2.0.0 couldn't be repaired and needed a new version.
+
+**Rule.** Before calling a failure an outage, compare what failed with what
+worked. And run every step of a release that can run without the tag on pull
+requests.
+
 ## Where the test suite stands
 
 `uv run pytest tests/unit tests/integration`: 702 tests on the release 2

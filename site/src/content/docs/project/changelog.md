@@ -10,6 +10,18 @@ What changed in each release. The design behind each one is in
 [ADR 0001](/mcp-gateway/project/design-decisions/), section 23, and what
 went wrong while building it is in the [build log](https://github.com/alenjosesr/mcp-gateway/blob/main/docs/build-log.md).
 
+## Unreleased
+
+### Fixes
+
+- **The images have their SBOM and build provenance.** Publishing 2.0.0 stopped
+  part way: its images are signed, but most have no SBOM and none has build
+  provenance, so two of the three checks in the README fail for them.
+  Sigstore's public log refused most of the SBOMs, which were over 18 MB. They
+  now list every package but not every file (1.7 MB), and each pull request
+  checks their size. The gateway itself is the
+  same as in 2.0.0.
+
 ## 2.0.0 (2026-12-19)
 
 Release 2, "Team": the first release meant for a company. Upgrading from 1.1

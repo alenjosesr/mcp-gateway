@@ -889,7 +889,8 @@ from a branch fails these checks.
 
 **The SBOM** (SPDX JSON, made by [syft](https://github.com/anchore/syft)) is
 attached to each architecture's image, because the two hold different
-binaries. Look up the digest for yours, then verify and read it:
+binaries. It lists every package, without syft's entry for each file. Look up
+the digest for yours, then verify and read it:
 
 ```sh
 digest=$(podman manifest inspect ghcr.io/alenjosesr/mcp-gateway:v2.0.0 |
