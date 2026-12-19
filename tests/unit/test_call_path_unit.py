@@ -13,6 +13,7 @@ from fastmcp.tools.base import ToolResult
 from mcp.shared.exceptions import MCPError
 from mcp.types import TextContent
 
+from mcpgw.egress import EgressDenied
 from mcpgw.gateway import errors
 from mcpgw.gateway import tool as tool_module
 from mcpgw.gateway.capabilities import honest
@@ -260,8 +261,12 @@ async def test_a_compressed_body_that_claims_to_be_empty_is_still_refused():
     assert limit.bad_encoding == "gzip" and limit.read == 0
 
 
-def _gateway_call(monkeypatch, run):
-    """``GatewayTool._call`` with one copy, a token sign-in, and ``run`` as the server."""
+def _gateway_call(monkeypatch, run, *, copies: int = 1, denied: frozenset[str] = frozenset()):
+    """``GatewayTool._call`` with a token sign-in and ``run`` as the server.
+
+    ``copies`` server copies at ``https://server-N.example/mcp`` (one at
+    ``server.example`` by default); the egress check refuses the ``denied`` URLs.
+    """
     renewed = []
 
     async def sign(sign_in, keeper, token=None):
@@ -271,17 +276,19 @@ def _gateway_call(monkeypatch, run):
         renewed.append(token)
         return "new token"
 
-    async def check_url(*args, **kwargs):
-        return None
+    async def check_url(url, *args, **kwargs):
+        if url in denied:
+            raise EgressDenied(f"can't find the address of {url}")
 
     monkeypatch.setattr(tool_module, "sign", sign)
     monkeypatch.setattr(tool_module, "check_url", check_url)
     monkeypatch.setattr(tool_module.ProxyTool, "run", run)
-    copy = SimpleNamespace(id=uuid.uuid4(), url="https://server.example/mcp")
+    urls = ["https://server.example/mcp"] if copies == 1 else _copy_urls(copies)
+    all_copies = [SimpleNamespace(id=uuid.uuid4(), url=url) for url in urls]
     server = SimpleNamespace(
         name="tickets",
         sign_in=SimpleNamespace(id=uuid.uuid4()),
-        copies=[copy],
+        copies=all_copies,
         timeout_s=5,
         max_in_flight=4,
         hide_errors=False,
@@ -293,8 +300,49 @@ def _gateway_call(monkeypatch, run):
         settings=SimpleNamespace(local_setup=True, max_result_bytes=1024),
     )
     me = SimpleNamespace(_check_answer=GatewayTool._check_answer)
-    tool = SimpleNamespace(copies=[copy.id])
+    tool = SimpleNamespace(copies=[c.id for c in all_copies])
     return GatewayTool._call(me, state, server, tool, {}, None, [0.0]), renewed
+
+
+def _copy_urls(count: int) -> list[str]:
+    return [f"https://server-{n}.example/mcp" for n in range(count)]
+
+
+async def test_a_copy_that_fails_the_egress_check_fails_over_to_the_next(monkeypatch):
+    """Audit finding 4 (#36): copy A's name stops resolving; the call is answered by B.
+
+    It used to fail at once with ``blocked``, and A, never taking a slot,
+    stayed the least busy copy and was picked first every time.
+    """
+    called = []
+
+    async def run(self, arguments, context):
+        called.append(tool_module._UPSTREAM.get()[0].url)
+        return "the ticket"
+
+    a, b = _copy_urls(2)
+    call, _ = _gateway_call(monkeypatch, run, copies=2, denied=frozenset({a}))
+    result, _ = await call
+    assert result == "the ticket" and called == [b]
+
+    # Every copy refused: blocked, after one retry, without calling a server.
+    called.clear()
+    call, _ = _gateway_call(monkeypatch, run, copies=3, denied=frozenset(_copy_urls(3)))
+    with pytest.raises(errors.Refused) as refused:
+        await call
+    assert refused.value.code == "blocked" and called == []
+
+
+async def test_a_single_copy_that_fails_the_egress_check_is_blocked(monkeypatch):
+    """With one copy there is nothing to fail over to: ``blocked``, as before."""
+
+    async def run(self, arguments, context):
+        raise AssertionError("a refused address must never be called")
+
+    call, _ = _gateway_call(monkeypatch, run, denied=frozenset({"https://server.example/mcp"}))
+    with pytest.raises(errors.Refused) as refused:
+        await call
+    assert refused.value.code == "blocked"
 
 
 async def test_a_401_with_a_compressed_error_page_still_renews_the_token(monkeypatch):

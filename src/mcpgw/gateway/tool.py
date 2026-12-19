@@ -347,6 +347,15 @@ class GatewayTool(ProxyTool):
                     copy.url, state.holder.current.hosts, local_setup=state.settings.local_setup
                 )
             except EgressDenied as denied:
+                # Like a copy we couldn't connect to: skip it and try the next
+                # one once. Otherwise a copy whose name stops resolving never
+                # takes a slot, always looks least busy, and fails every call.
+                # (check_url already forgot its DNS answer.)
+                if len(order) > 1 and not retried_connect:
+                    retried_connect = True
+                    state.limits.connection_failed(copy.id)
+                    position += 1
+                    continue
                 raise errors.blocked(server.name, str(denied)) from None
             status = StatusLog()
             size_limit = SizeLimit(state.settings.max_result_bytes)
