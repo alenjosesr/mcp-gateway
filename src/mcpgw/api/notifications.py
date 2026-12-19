@@ -12,10 +12,16 @@ kind (public or internal) and plain-HTTP choice the admin made, and it is
 checked against the egress rules right away (link-local and metadata
 addresses are refused, a public host must resolve to public addresses). Every
 send is checked again, because DNS answers change.
+
+A webhook channel can sign its messages (``X-MCPGW-Signature``). The secret is
+made when the channel is saved, unless the admin brings their own or turns
+signing off, and is returned once, in that answer or when it is made again,
+like an app key. After that only "signed" is shown.
 """
 
 from __future__ import annotations
 
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -34,6 +40,7 @@ from mcpgw.registry.changes import record
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 Event = Literal["review_needed", "alert"]
 RECENT = 10
+SECRET_PREFIX = "whsec_"  # noqa: S105 - a label in front of the random part
 
 
 def _address(value: str | None) -> str | None:
@@ -55,6 +62,15 @@ class ChannelIn(BaseModel):
     enabled: bool = True
     host_kind: Literal["internal", "public"] = "public"
     allow_http: bool = False
+    signed: bool = Field(
+        default=True, description="Webhook only: sign each message (X-MCPGW-Signature)"
+    )
+    secret: str | None = Field(
+        default=None,
+        min_length=16,
+        max_length=200,
+        description="Webhook only: sign with this secret instead of one the gateway makes",
+    )
 
     _name = field_validator("name")(classmethod(lambda cls, v: check_name("Channel", v)))
     _url = field_validator("url")(classmethod(lambda cls, v: _address(v)))
@@ -70,6 +86,12 @@ class ChannelPatch(BaseModel):
     allow_http: bool = False
 
     _url = field_validator("url")(classmethod(lambda cls, v: _address(v)))
+
+
+class SecretIn(BaseModel):
+    """A new signing secret: your own, or leave it out to have one made."""
+
+    secret: str | None = Field(default=None, min_length=16, max_length=200)
 
 
 class TestResult(BaseModel):
@@ -125,6 +147,7 @@ def _public(row: NotifyChannel, counts: dict, recent: list[NotifyOutbox]) -> dic
         "name": row.name,
         "kind": row.kind,
         "host": row.host,
+        "signed": row.secret is not None,
         "events": row.events,
         "enabled": row.enabled,
         "created_at": row.created_at,
@@ -196,14 +219,22 @@ async def add_channel(body: ChannelIn, session: Session, state: State, user: Edi
     """Save a channel. Its host becomes an allowed host, after the egress check."""
     if await session.scalar(select(NotifyChannel).where(NotifyChannel.name == body.name)):
         raise HTTPException(409, f"A channel called {body.name} already exists.")
+    if body.kind == "slack" and body.secret:
+        raise HTTPException(400, "Slack channels aren't signed: Slack checks its own addresses.")
     host = await _check_and_allow(
         session, state, body.url, body.host_kind, body.allow_http, body.name
     )
+    made = None
+    if body.kind == "webhook" and not body.secret and body.signed:
+        made = _new_secret()
+    secret = body.secret if body.kind == "webhook" else None
+    secret = secret or made
     session.add(
         NotifyChannel(
             name=body.name,
             kind=body.kind,
             url=state.vault.encrypt(body.url.encode()),
+            secret=state.vault.encrypt(secret.encode()) if secret else None,
             host=host,
             events=list(dict.fromkeys(body.events)),
             enabled=body.enabled,
@@ -215,10 +246,21 @@ async def add_channel(body: ChannelIn, session: Session, state: State, user: Edi
         action="create",
         kind="channel",
         name=body.name,
-        after={"kind": body.kind, "host": host, "events": body.events, "enabled": body.enabled},
+        after={
+            "kind": body.kind,
+            "host": host,
+            "events": body.events,
+            "enabled": body.enabled,
+            "signed": secret is not None,
+        },
     )
     await session.commit()
-    return {"name": body.name, "host": host}
+    # A secret the gateway made is shown this once; one the admin brought isn't echoed.
+    return {"name": body.name, "host": host, "signed": secret is not None, "secret": made}
+
+
+def _new_secret() -> str:
+    return SECRET_PREFIX + secrets.token_urlsafe(32)
 
 
 @router.patch("/{name}")
@@ -261,12 +303,60 @@ async def delete_channel(name: str, session: Session, user: Editor) -> dict:
     return {"ok": True}
 
 
+@router.post("/{name}/secret")
+async def new_secret(
+    name: str, session: Session, state: State, user: Editor, body: SecretIn | None = None
+) -> dict:
+    """Sign a webhook channel's messages with a new secret. The old one stops working at once.
+
+    Returns the secret the gateway made, this once (``None`` if you sent your own).
+    """
+    row = await _get(session, name)
+    if row.kind != "webhook":
+        raise HTTPException(400, "Slack channels aren't signed: Slack checks its own addresses.")
+    own = body.secret if body else None
+    made = None if own else _new_secret()
+    row.secret = state.vault.encrypt((own or made or "").encode())
+    row.updated_at = datetime.now(UTC)
+    await record(
+        session,
+        actor=user.name,
+        action="change",
+        kind="channel",
+        name=name,
+        after={"signed": "new"},
+    )
+    await session.commit()
+    return {"name": name, "signed": True, "secret": made}
+
+
+@router.delete("/{name}/secret")
+async def remove_secret(name: str, session: Session, user: Editor) -> dict:
+    """Stop signing a channel's messages."""
+    row = await _get(session, name)
+    row.secret = None
+    row.updated_at = datetime.now(UTC)
+    await record(
+        session,
+        actor=user.name,
+        action="change",
+        kind="channel",
+        name=name,
+        after={"signed": False},
+    )
+    await session.commit()
+    return {"name": name, "signed": False}
+
+
 @router.post("/{name}/test")
 async def test_channel(name: str, session: Session, state: State, _: Editor) -> TestResult:
-    """Send a test message now and say what happened. Works on a switched-off channel too."""
+    """Send a test message now and say what happened. Works on a switched-off channel too.
+
+    No database connection is held while the receiver answers (``send_now``).
+    """
     row = await _get(session, name)
+    host = row.host
     outcome = await send_now(state.settings, state.vault, session, row, messages.channel_check())
-    await session.commit()
     if outcome.ok:
-        return TestResult(ok=True, text=f"Delivered to {row.host}.")
+        return TestResult(ok=True, text=f"Delivered to {host}.")
     return TestResult(ok=False, text=outcome.error or "The message wasn't delivered.")

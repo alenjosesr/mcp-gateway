@@ -38,6 +38,8 @@ function byServer(b: AppBudget, removed: string[]): Map<string, Set<string>> {
  * A rule with a list loses those tools. An "all-approved" rule becomes a list
  * of every other tool it gives today (`covers`, including tools that are only
  * briefly unlisted), so nothing else is lost. A rule left with no tools is dropped.
+ * Everything else about a rule stays as it was, above all its `groups`: a rule
+ * for some groups must never turn into a rule for everyone.
  */
 export function rulesWithout(b: AppBudget, removed: string[]): Rule[] {
   const gone = byServer(b, removed);
@@ -51,7 +53,7 @@ export function rulesWithout(b: AppBudget, removed: string[]): Rule[] {
     }
     const base = rule.tools === "all-approved" ? (covers.get(rule.server) ?? []) : rule.tools;
     const left = base.filter((t) => !drop.has(t));
-    if (left.length) out.push({ server: rule.server, tools: left });
+    if (left.length) out.push({ ...rule, tools: left });
   }
   return out;
 }
@@ -59,5 +61,6 @@ export function rulesWithout(b: AppBudget, removed: string[]): Rule[] {
 /** Servers whose "all-approved" rule would turn into a fixed list. */
 export function endsAllApproved(b: AppBudget, removed: string[]): string[] {
   const gone = byServer(b, removed);
-  return b.rules.filter((r) => r.tools === "all-approved" && gone.has(r.server)).map((r) => r.server);
+  const servers = b.rules.filter((r) => r.tools === "all-approved" && gone.has(r.server)).map((r) => r.server);
+  return [...new Set(servers)];
 }

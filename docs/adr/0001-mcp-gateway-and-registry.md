@@ -674,7 +674,9 @@ This route gives up real protection. The UI says so when you switch it on:
 **Notifications** (added in 1.2) send the things that need a person to Slack or any webhook, set up under Settings: tools waiting for review (one message per server and batch, naming the tools, whether each is new or changed, and any hidden characters, with a link to Approvals), a server down or unable to sign in and its recovery, a sign-in the token service keeps refusing, many servers failing at once, and app keys that expire within 14 days. Messages name things only: never arguments, results, secrets or the channel's own address, which is stored encrypted and shown as its host.
 
 - Messages are written to an outbox **in the same transaction as the event**, so a restart loses none and a rolled-back change sends nothing. Queuing can't fail the event: it runs in a savepoint.
-- Only `control` sends, so gateway copies never wait for a webhook. `control` copies claim due rows with `FOR UPDATE SKIP LOCKED` and push them out by a 60-second lease before sending, like health checks. Delivery is at least once, and each body carries an `id` a receiver can use to drop repeats.
+- Only `control` sends, so gateway copies never wait for a webhook. `control` copies claim due rows with `FOR UPDATE SKIP LOCKED` and push them out by a 60-second lease before sending, like health checks. Every send ends within 15 seconds, well inside the lease, and up to ten go out at once. Delivery is at least once, and each body carries an `id` a receiver can use to drop repeats.
+- A row that can't be read (its channel's address can't be decrypted, or the message can't be decoded) fails at once instead of being retried; unknown message fields are ignored, so copies of different versions can share the outbox.
+- A webhook channel can sign its messages: `X-MCPGW-Signature: v1=<HMAC-SHA256 of "<timestamp>.<body>">` with a per-channel secret, shown once, plus `X-MCPGW-Timestamp`. Slack channels aren't signed.
 - A failed send is retried with backoff (`MCPGW_NOTIFY_RETRY`, doubling, up to an hour) until `MCPGW_NOTIFY_ATTEMPTS`; a 4xx answer other than 408 or 429 fails at once. Settings shows each channel's last delivery and its recent messages.
 - The same alert goes to a channel at most once per `MCPGW_NOTIFY_REPEAT`. A recovery goes out only after an alert about the same thing, and only once.
 - Webhook addresses are outbound requests, so they follow section 21: saving a channel allows its host like saving a server does, the address is checked then and again before every send, and redirects are never followed.
@@ -785,7 +787,7 @@ Twenty-one small tables. The OAuth proxy in release 4 adds its own encrypted sto
 | `call_log` | One row per call, one partition per day | 1 |
 | `call_stats` | Counts and timing per minute, for charts | 1 |
 | `change_log` | Who changed which setting, before and after, never secrets | 1 |
-| `notify_channel` | Notification channels: name, Slack or webhook, encrypted address and its host, events, on or off, last delivery | 1.2 |
+| `notify_channel` | Notification channels: name, Slack or webhook, encrypted address and its host, encrypted signing secret (webhooks, optional), events, on or off, last delivery | 1.2 |
 | `notify_outbox` | One message per channel, written with its event: state, attempts, next attempt, last error | 1.2 |
 
 **Call log**
@@ -809,6 +811,7 @@ There are two kinds, kept apart on purpose.
 | Variable | Default | Meaning |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | Postgres address |
+| `MCPGW_DATABASE_URL_FILE` | | File with the Postgres address instead (a mounted Secret) |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required. The local setup creates it | One or more keys. The first one encrypts |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use |
 | `MCPGW_UI_URL` | same as the public URL | The address people use |

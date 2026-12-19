@@ -2,7 +2,9 @@
 # the mcp-gateway-metrics Secret (metrics-token-secret.yaml). The operator
 # scrapes pod addresses, which the gateway accepts as Host for /metrics.
 # Expects a Service labelled app.kubernetes.io/name: mcp-gateway with a port
-# named http; change the selector to match your manifests.
+# named http; change the selector to match your manifests. It only looks in
+# the gateway's namespace (mcpgw; change it to yours), so the token is never
+# sent to a look-alike Service elsewhere.
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -10,6 +12,8 @@ metadata:
   labels:
     app.kubernetes.io/name: mcp-gateway
 spec:
+  namespaceSelector:
+    matchNames: [mcpgw]
   selector:
     matchLabels:
       app.kubernetes.io/name: mcp-gateway

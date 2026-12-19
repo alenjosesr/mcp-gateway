@@ -53,7 +53,21 @@ Plain Kustomize, so `kubectl` and `oc` need nothing else (ADR section 19).
    file. Without the key, the stored secrets and tokens can't be read. To
    change it later, see "Settings" in the main README.
 
-5. **Apply:**
+   The pods read the database address from the mounted Secret file
+   (`MCPGW_DATABASE_URL_FILE`), so the password isn't in their environment.
+
+5. **Say who may connect.** The network rules let gateway and control pods
+   be reached only from their own namespace and from namespaces labelled
+   `mcp-gateway/client=true`. Label your ingress controller's namespace,
+   Prometheus's if it scrapes `/metrics`, and any namespace whose apps call
+   the Services directly. (On OpenShift the overlay already lets the router
+   in.)
+
+   ```sh
+   kubectl label namespace ingress-nginx mcp-gateway/client=true
+   ```
+
+6. **Apply:**
 
    ```sh
    kubectl apply -n mcp-gateway -k deploy/overlays/kubernetes
@@ -71,14 +85,17 @@ the ConfigMap gets a new name, so the pods roll. Required:
 
 | Setting | Where |
 |---|---|
-| `MCPGW_DATABASE_URL` | Secret `mcp-gateway-db`, key `url` |
+| `MCPGW_DATABASE_URL_FILE` | Secret `mcp-gateway-db`, key `url`, mounted at `/var/lib/mcpgw/db` (set in the base) |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | Secret `mcp-gateway-key`, key `encryption.key`, mounted at `/var/lib/mcpgw/keys` |
 | `MCPGW_PUBLIC_URL` | The overlay's `configMapGenerator` |
 
-Behind an Ingress or Route, set `FORWARDED_ALLOW_IPS` to the addresses your
-ingress controller or router connects from (or `*` if only they can reach the
-pods). Without it, every login comes from the same address, and wrong
-passwords from anyone slow everyone down.
+Behind an Ingress or Route, set `FORWARDED_ALLOW_IPS` (in the overlay's
+`configMapGenerator`) to the addresses your ingress controller or router
+connects from: its nodes' addresses if it runs on the host network, or the
+range its pods get. Never `*`: any pod that can reach the gateway could then
+claim to be any address, and lock others out or dodge the slow-down for wrong
+passwords. Without the setting, every login comes from the controller's
+address, and wrong passwords from anyone slow everyone down.
 
 ### Metrics (Prometheus)
 
@@ -118,9 +135,10 @@ pointed at it by accident. The pieces are in `monitoring/kubernetes/`:
    and mount the Secret into the Prometheus pod at
    `/etc/prometheus/secrets/mcp-gateway-metrics`.
 
-The NetworkPolicy accepts connections to port 8080 from anywhere, so
-Prometheus needs no extra rule. Settings › This installation shows whether
-metrics are on, never the token.
+The NetworkPolicy accepts connections to port 8080 only from the gateway's
+own namespace and namespaces labelled `mcp-gateway/client=true`, so label
+Prometheus's namespace (step 5 above). Settings › This installation shows
+whether metrics are on, never the token.
 
 ### Token files and client certificates
 
@@ -181,11 +199,12 @@ shows the folder the gateway uses.
 - **Network rules** (`base/networkpolicy.yaml`). Label your MCP servers' pods
   `mcp-gateway/server: "true"` and only gateway and control pods can reach
   them, so nobody skips the gateway's rules. Gateway and control accept
-  connections only on their port, and may connect anywhere except the
-  link-local range with the cloud metadata service. **Notification
+  connections only on their port, from their own namespace and namespaces
+  labelled `mcp-gateway/client=true`, and may connect anywhere except the
+  link-local range and the cloud metadata services. **Notification
   webhooks** (Slack or your own) are sent by the control pods and leave
   through these same egress rules: the `ipBlock` rule (`0.0.0.0/0` and
-  `::/0` except link-local) for a receiver outside the cluster, such as
+  `::/0` except link-local and metadata) for a receiver outside the cluster, such as
   `hooks.slack.com`, the `namespaceSelector: {}` rule for one inside it, and
   the DNS rule to look its name up. If you narrow the egress rules, keep a
   way out to your webhook hosts, or the channel fails and shows on Overview.
@@ -200,8 +219,9 @@ shows the folder the gateway uses.
 The OpenShift overlay is checked against the Route schema in CI
 (`kubeconform`), but **has not been tested on a real OpenShift cluster**
 yet. The parts that differ are small: Routes instead of an Ingress, the router
-timeout annotation, DNS on port 5353 in the network rules, and the random
-user, which the image supports (group 0 owns its files).
+timeout annotation, DNS on port 5353 and the router's namespaces in the
+network rules, and the random user, which the image supports (group 0 owns
+its files).
 
 ## Dev: kind and CI
 

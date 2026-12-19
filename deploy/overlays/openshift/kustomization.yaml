@@ -15,3 +15,25 @@ configMapGenerator:
     behavior: merge
     literals:
       - MCPGW_PUBLIC_URL=https://mcp.apps.example.com
+
+# Let OpenShift's router reach gateway and control (base/networkpolicy.yaml
+# lets in only this namespace and namespaces labelled mcp-gateway/client).
+# OpenShift labels the router's namespace; a router on the host network
+# (endpointPublishingStrategy HostNetwork) comes from the host-network group.
+patches:
+  - target:
+      kind: NetworkPolicy
+      name: mcp-gateway
+    patch: |-
+      - op: add
+        path: /spec/ingress/0/from/-
+        value:
+          namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      - op: add
+        path: /spec/ingress/0/from/-
+        value:
+          namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
