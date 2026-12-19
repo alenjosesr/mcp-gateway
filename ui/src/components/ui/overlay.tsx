@@ -11,12 +11,16 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { Button, cx } from "./primitives";
+import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
+import { Button, cx, Spinner } from "./primitives";
+import { Icon, type IconName } from "./icons";
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
@@ -135,6 +139,7 @@ export function ConfirmDialog({
   confirmLabel,
   busy,
   danger = true,
+  confirmDisabled,
 }: {
   open: boolean;
   onClose: () => void;
@@ -144,6 +149,8 @@ export function ConfirmDialog({
   confirmLabel: string;
   busy?: boolean;
   danger?: boolean;
+  /** The confirm button waits, e.g. until the name is typed. */
+  confirmDisabled?: boolean;
 }) {
   return (
     <Dialog
@@ -155,7 +162,7 @@ export function ConfirmDialog({
           <Button variant="quiet" onClick={onClose} autoFocus>
             Cancel
           </Button>
-          <Button variant={danger ? "danger" : "primary"} onClick={onConfirm} busy={busy}>
+          <Button variant={danger ? "danger" : "primary"} onClick={onConfirm} busy={busy} disabled={confirmDisabled}>
             {confirmLabel}
           </Button>
         </>
@@ -163,6 +170,189 @@ export function ConfirmDialog({
     >
       {children}
     </Dialog>
+  );
+}
+
+/**
+ * One entry of a `Menu`. `to`: a page to open. `disabled`: shown dimmed, still
+ * reachable with the arrow keys, with `hint` saying why under its label (and
+ * as its tooltip), so the reason reads on touch screens too.
+ */
+export type MenuItem = {
+  label: string;
+  icon?: IconName;
+  onSelect?: () => void;
+  to?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  hint?: string;
+  /** A rule above this item, to set apart a dangerous one. */
+  separated?: boolean;
+};
+
+/**
+ * A menu button (WAI-ARIA menu button pattern): "⋯" opens a list of actions.
+ * Arrow keys, Home and End move between items, Enter or Space picks one, Esc
+ * and Tab close it, and focus goes back to the button. The list is drawn in a
+ * portal at a fixed place under the button, so a table's scroll box or a glass
+ * panel never clips it; it follows the button when the page scrolls.
+ */
+export function Menu({ label, items, busy, className }: { label: string; items: MenuItem[]; busy?: boolean; className?: string }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; right: number; above: boolean } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const firstFocus = useRef<"first" | "last">("first");
+  const navigate = useNavigate();
+  const id = useId();
+
+  const close = useCallback((focusButton = true) => {
+    setOpen(false);
+    if (focusButton) button.current?.focus();
+  }, []);
+
+  const place = useCallback(() => {
+    const b = button.current?.getBoundingClientRect();
+    if (!b) return;
+    const height = list.current?.offsetHeight ?? 0;
+    const above = height > 0 && b.bottom + 6 + height > window.innerHeight - 8 && b.top - 6 - height > 8;
+    setPos({ top: above ? b.top - 6 - height : b.bottom + 6, right: Math.max(8, window.innerWidth - b.right), above });
+  }, []);
+
+  // Place it, then again once its height is known (it may open upwards), and focus an item.
+  useLayoutEffect(() => {
+    if (!open) return;
+    place();
+    const items = [...(list.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    (firstFocus.current === "last" ? items[items.length - 1] : items[0])?.focus();
+  }, [open, place]);
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!list.current?.contains(t) && !button.current?.contains(t)) close(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open, close, place]);
+
+  const pick = (item: MenuItem) => {
+    if (item.disabled) return;
+    close();
+    if (item.to) navigate(item.to);
+    else item.onSelect?.();
+  };
+
+  const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const items = [...(list.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    let next = -1;
+    if (e.key === "ArrowDown") next = (at + 1) % items.length;
+    else if (e.key === "ArrowUp") next = (at - 1 + items.length) % items.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    else if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+      return;
+    } else if (e.key === "Tab") {
+      close(false);
+      return;
+    } else return;
+    e.preventDefault();
+    items[next]?.focus();
+  };
+
+  const openWith = (which: "first" | "last") => {
+    firstFocus.current = which;
+    setOpen(true);
+  };
+
+  return (
+    <>
+      <Button
+        ref={button}
+        variant="ghost"
+        size="icon"
+        className={className}
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? `${id}-menu` : undefined}
+        id={`${id}-button`}
+        aria-busy={busy || undefined}
+        onClick={() => (open ? close(false) : openWith("first"))}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            openWith(e.key === "ArrowUp" ? "last" : "first");
+          }
+        }}
+      >
+        {busy ? <Spinner /> : <Icon name="more" />}
+      </Button>
+      {open &&
+        createPortal(
+          <div
+            ref={list}
+            id={`${id}-menu`}
+            role="menu"
+            aria-labelledby={`${id}-button`}
+            onKeyDown={onListKey}
+            data-above={pos?.above || undefined}
+            className="menu-pop glass glass-overlay z-50 grid min-w-[13rem] max-w-[18rem] gap-px p-1.5 text-[13.5px]"
+            // Inline: .glass sets position: relative outside Tailwind's layers, which would beat a `fixed` class.
+            style={{ position: "fixed", top: pos?.top ?? -9999, right: pos?.right ?? 0 }}
+          >
+            {items.map((item, i) => {
+              const hintId = item.hint ? `${id}-hint-${i}` : undefined;
+              return (
+                <div key={item.label} className={cx(item.separated && "mt-1 border-t border-rule pt-1")}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={-1}
+                    // Named by its label alone; the hint is its description.
+                    aria-label={item.label}
+                    aria-disabled={item.disabled || undefined}
+                    aria-describedby={hintId}
+                    title={item.disabled ? item.hint : undefined}
+                    onClick={() => pick(item)}
+                    className={cx(
+                      "icon-host flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none min-h-11 [@media(pointer:fine)]:min-h-0",
+                      "focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus)]",
+                      item.disabled
+                        ? "cursor-not-allowed text-faint"
+                        : item.danger
+                          ? "text-bad hover:bg-bad-soft focus:bg-bad-soft"
+                          : "text-ink hover:bg-[var(--row-hover)] focus:bg-[var(--row-hover)]",
+                    )}
+                  >
+                    {item.icon && <Icon name={item.icon} still={item.disabled} className="mt-px size-4" />}
+                    <span className="grid min-w-0 gap-0.5">
+                      <span>{item.label}</span>
+                      {item.hint && (
+                        <span id={hintId} className="text-[12px] leading-snug text-muted">
+                          {item.hint}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 

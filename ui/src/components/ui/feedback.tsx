@@ -1,7 +1,9 @@
 /** Page header, empty states, errors, step lists, copy buttons and status badges. */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "../../api/client";
 import { Badge, Button, ButtonLink, cx, Dot, type Tone } from "./primitives";
+import { Icon, useReducedMotion } from "./icons";
+import { useCanEdit } from "../../lib/role";
 
 export function PageHeader({
   title,
@@ -122,6 +124,44 @@ export function ErrorBox({
   );
 }
 
+/**
+ * The end of a page that can be deleted: set apart from everything above, with
+ * what deleting does in a sentence, and the button. `why`: it can't be deleted
+ * here; the button is off and the reason shows instead.
+ */
+export function DangerZone({ title, text, action, onAction, why }: { title: string; text: ReactNode; action: string; onAction: () => void; why?: string }) {
+  const id = useId();
+  const canEdit = useCanEdit();
+  return (
+    <section
+      aria-labelledby={id}
+      className="glass mt-10 p-5"
+      // Inline: .glass sets its border and background outside Tailwind's layers.
+      style={{
+        borderColor: "color-mix(in srgb, var(--bad) 40%, transparent)",
+        background: "linear-gradient(135deg, var(--bad-soft), transparent 60%), var(--glass)",
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-4">
+        <span className="grid size-10 flex-none place-items-center rounded-full border border-[color-mix(in_srgb,var(--bad)_35%,transparent)] bg-bad-soft text-bad" aria-hidden="true">
+          <Icon name="trash" still />
+        </span>
+        <div className="min-w-0 flex-1 basis-[28ch]">
+          <h2 id={id} className="text-[17px] tracking-[-0.015em]">
+            {title}
+          </h2>
+          <p className="mt-1 max-w-[68ch] text-[13.5px] text-muted">{text}</p>
+          {why && <p className="mt-2 max-w-[68ch] text-[13px] text-warn">{why}</p>}
+        </div>
+        <Button variant="danger" onClick={onAction} disabled={!!why} edits>
+          {canEdit && <Icon name="trash" className="size-4" />}
+          {action}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function Notice({ tone = "info", children, title }: { tone?: "info" | "warn" | "ok"; children: ReactNode; title?: ReactNode }) {
   const cls = {
     info: "border-[color-mix(in_srgb,var(--info)_35%,transparent)] bg-info-soft",
@@ -189,6 +229,7 @@ export function StepList({ steps, animate = true }: { steps: { ok: boolean; text
  */
 export function CopyButton({ text, label = "Copy", className, iconOnly }: { text: string; label?: string; className?: string; iconOnly?: boolean }) {
   const [done, setDone] = useState(false);
+  const reduced = useReducedMotion();
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = async () => {
@@ -217,20 +258,13 @@ export function CopyButton({ text, label = "Copy", className, iconOnly }: { text
       title={iconOnly ? (done ? "Copied" : label) : undefined}
       data-copied={done || undefined}
     >
-      <svg viewBox="0 0 16 16" className="size-4 flex-none" aria-hidden="true">
-        <g style={{ transition: "opacity .2s, transform .25s", opacity: done ? 0 : 1, transform: done ? "scale(.6)" : "none", transformOrigin: "center" }}>
+      {/* The sheets shrink away and a tick draws in (index.css, "Copy"); instant with reduced motion. */}
+      <svg viewBox="0 0 16 16" className={cx("copy-glyph size-4 flex-none", !reduced && "morph")} aria-hidden="true">
+        <g className="copy-sheets">
           <rect x="5.5" y="5.5" width="8" height="8.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
           <path d="M3 10.5V3.5A1.5 1.5 0 0 1 4.5 2h6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </g>
-        <path
-          d="M3.5 8.5 6.5 11.5 12.5 5"
-          fill="none"
-          stroke="var(--ok)"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={{ strokeDasharray: 14, strokeDashoffset: done ? 0 : 14, transition: "stroke-dashoffset .3s ease-out" }}
-        />
+        <path className="copy-tick" pathLength={1} d="M3.5 8.5 6.5 11.5 12.5 5" fill="none" stroke="var(--ok)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
       {!iconOnly && <span aria-hidden="true">{done ? "Copied" : label}</span>}
       <span className="visually-hidden" role="status">
@@ -300,7 +334,7 @@ const SERVER_STATUS: Record<string, { tone: Tone; label: string; pulse?: boolean
   up: { tone: "ok", label: "Working", pulse: true },
   down: { tone: "bad", label: "Down", pulse: true },
   sign_in_failed: { tone: "bad", label: "Can't sign in", pulse: true },
-  new: { tone: "info", label: "Checking", pulse: true },
+  new: { tone: "info", label: "Checking" },
 };
 
 export function ServerStatus({ status, state }: { status: string; state?: string }) {
@@ -314,7 +348,7 @@ export function ServerStatus({ status, state }: { status: string; state?: string
   const s = SERVER_STATUS[status] ?? { tone: "neutral" as Tone, label: status };
   return (
     <Badge tone={s.tone}>
-      <Dot tone={s.tone} pulse={s.pulse} fast={status === "new"} /> {s.label}
+      <Dot tone={s.tone} pulse={s.pulse} breathe={status === "new"} /> {s.label}
     </Badge>
   );
 }

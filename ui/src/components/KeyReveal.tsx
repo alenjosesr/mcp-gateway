@@ -54,7 +54,7 @@ export function KeyReveal({ app, created }: { app: string; created: NewKey }) {
           </Panel>
         ) : (
           <Panel className="flex items-center gap-3 p-5">
-            <Dot tone="info" pulse fast />
+            <Dot tone="info" breathe />
             <p className="text-ink">Waiting for the first request from {app}…</p>
           </Panel>
         )}
