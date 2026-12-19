@@ -5,8 +5,8 @@ redirects identically. The proxy client used for calls also switches off what
 FastMCP passes on by default (ADR sections 6 and 21): the app's HTTP headers,
 the server using the app's model (sampling), reading the app's folders (roots),
 and URL questions that would put an unapproved link in front of a person. Form
-questions are passed on with the server's name in front and the call's
-credentials masked. Server log messages are dropped, and progress goes on as
+questions are passed on with the server's name in front, unless they contain
+one of the call's credentials. Server log messages are dropped, and progress goes on as
 numbers only, without its text. A call's answer is
 counted while it is read and cut off past ``MCPGW_MAX_RESULT_BYTES``.
 """
@@ -14,6 +14,7 @@ counted while it is read and cut off past ``MCPGW_MAX_RESULT_BYTES``.
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 import ssl
 from collections.abc import Sequence
@@ -35,6 +36,7 @@ from mcpgw.tls import TLS
 #: Values of ``server_copy.protocol``: "legacy" for the initialize handshake,
 #: otherwise the modern protocol version the server spoke at the last check.
 LEGACY = "legacy"
+log = logging.getLogger("mcpgw.upstream")
 
 
 def protocol_mode(protocol: str | None) -> str:
@@ -304,23 +306,27 @@ def _transport(
 
 
 def _named_elicitation(server_name: str, secrets: Sequence[str] = ()):
-    """Pass form questions on with the server's name in front; refuse everything else.
+    """Pass form questions on with the server's name in front; decline everything else.
 
-    The whole question, message and schema, is masked with the call's secrets,
-    as on the newest protocol (``GatewayTool._screen_asks``): a server that
-    echoes its credential in a question must not show it to the app.
+    A question that contains one of the call's secrets anywhere, in its message
+    or its schema (property names included), is declined and never reaches the
+    app, as on the newest protocol (``GatewayTool._screen_asks``). Masking
+    can't cover a property name: the answer is keyed by it.
     """
     redactor = Redactor(secrets)
 
     async def handler(message: str, response_type: type, params: Any, context: Any) -> ElicitResult:
         if not isinstance(params, ElicitRequestFormParams):
             return ElicitResult(action="decline")
+        if redactor.contains([message, params.requested_schema]):
+            log.warning(
+                "%s asked the app a question that contains its credential; declined", server_name
+            )
+            return ElicitResult(action="decline")
         ctx = get_context()
         result = await ctx.session.elicit(
-            message=redactor.text(f"[{server_name}] {message}"),
-            # The schema too: a field's title, description, default or choices
-            # can carry the credential as well as the message can.
-            requested_schema=redactor.deep(params.requested_schema),
+            message=f"[{server_name}] {message}",
+            requested_schema=params.requested_schema,
             related_request_id=ctx.request_id,
         )
         return ElicitResult(action=result.action, content=result.content)

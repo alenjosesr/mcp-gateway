@@ -398,79 +398,96 @@ def _client_with_secret(monkeypatch, secret: str):
         protocol="legacy",
         tls=None,
         timeout_s=5,
-        secrets=[f"Bearer {secret}"],
+        secrets=[secret],
     )
     return client, to_app
 
 
-async def test_server_text_in_progress_and_older_protocol_questions_is_not_shown(monkeypatch):
-    """Audit finding 6 (#38): a server that echoes its credential can't show it to the app.
+SECRET = "tok-0123456789-secret"
+CLEAN_SCHEMA = {"type": "object", "properties": {"queue": {"type": "string", "title": "Queue"}}}
+#: A question's schema with the credential in each place a server could put it.
+LEAKY_SCHEMAS = {
+    "property name": {"type": "object", "properties": {SECRET: {"type": "string"}}},
+    "title": {"type": "object", "properties": {"q": {"type": "string", "title": SECRET}}},
+    "description": {
+        "type": "object",
+        "properties": {"q": {"type": "string", "description": SECRET}},
+    },
+    "default": {"type": "object", "properties": {"q": {"type": "string", "default": SECRET}}},
+    "enum": {"type": "object", "properties": {"q": {"type": "string", "enum": [SECRET, "it"]}}},
+}
 
-    Progress went through FastMCP's default handler with its text, and
-    questions on older protocols were passed on unmasked.
+
+async def test_progress_from_the_server_reaches_the_app_without_its_text(monkeypatch):
+    """Audit finding 6 (#38): progress went through FastMCP's default handler with its text."""
+    client, to_app = _client_with_secret(monkeypatch, SECRET)
+    await client._progress_handler(1, 2, f"half done with Bearer {SECRET}")
+    assert to_app == [("progress", 1, 2, None)]
+
+
+@pytest.mark.parametrize("where", ["message", *LEAKY_SCHEMAS])
+async def test_older_protocol_question_with_the_secret_is_declined(monkeypatch, where):
+    """Audit finding 6 (#38): a question that contains the credential never reaches the app.
+
+    Anywhere in it: masking can't cover a property name, since the answer is keyed by it.
     """
     from mcp.types import ElicitRequestFormParams
 
-    secret = "tok-0123456789-secret"
-    client, to_app = _client_with_secret(monkeypatch, secret)
-
-    await client._progress_handler(1, 2, f"half done with Bearer {secret}")
+    client, to_app = _client_with_secret(monkeypatch, SECRET)
     ask = client._session_kwargs["elicitation_callback"]
     params = ElicitRequestFormParams(
-        message=f"You sent Bearer {secret}. Which queue?",
-        requested_schema=_schema_with(f"Bearer {secret}"),
+        message=f"You sent Bearer {SECRET}" if where == "message" else "Which queue?",
+        requested_schema=LEAKY_SCHEMAS.get(where, CLEAN_SCHEMA),
     )
     answer = await ask(None, params)
+    assert answer.action == "decline" and to_app == []
 
+
+async def test_older_protocol_clean_question_is_passed_on_unchanged(monkeypatch):
+    from mcp.types import ElicitRequestFormParams
+
+    client, to_app = _client_with_secret(monkeypatch, SECRET)
+    ask = client._session_kwargs["elicitation_callback"]
+    params = ElicitRequestFormParams(message="Which queue?", requested_schema=CLEAN_SCHEMA)
+    answer = await ask(None, params)
     assert answer.action == "accept"
-    assert to_app == [
-        ("progress", 1, 2, None),
-        ("question", "[tickets] You sent ***. Which queue?", _schema_with("***")),
-    ]
-    assert secret not in repr(to_app)
+    assert to_app == [("question", "[tickets] Which queue?", CLEAN_SCHEMA)]
 
 
-def _schema_with(text: str) -> dict:
-    """A question's schema that repeats ``text`` in a title, description, default and choice."""
-    return {
-        "type": "object",
-        "properties": {
-            "queue": {"type": "string", "title": f"Queue for {text}", "default": text},
-            "team": {"type": "string", "description": f"as {text}", "enum": [text, "it"]},
-        },
-    }
-
-
-def test_newest_protocol_questions_are_masked_in_the_schema_too():
-    """Audit finding 6 (#38): on the newest protocol a question comes back as a result.
-
-    The message was masked, but the schema went on as the server sent it.
-    """
+def _screen(message: str, schema: dict):
+    """``GatewayTool._screen_asks`` on one form question from a server that knows ``SECRET``."""
     from fastmcp.tools.base import InputRequiredToolResult
 
     from mcpgw.redact import Redactor
 
-    secret = "Bearer tok-0123456789-secret"
     asked = mcp_types.InputRequiredResult(
         input_requests={
             "q": {
                 "method": "elicitation/create",
-                "params": {
-                    "mode": "form",
-                    "message": f"You sent {secret}. Which queue?",
-                    "requestedSchema": _schema_with(secret),
-                },
+                "params": {"mode": "form", "message": message, "requestedSchema": schema},
             }
         },
         request_state="s1",
     )
-    screened = GatewayTool._screen_asks(
-        InputRequiredToolResult(asked), SimpleNamespace(name="tickets"), Redactor([secret])
+    return GatewayTool._screen_asks(
+        InputRequiredToolResult(asked), SimpleNamespace(name="tickets"), Redactor([SECRET])
     )
-    params = screened.input_required.input_requests["q"].params
-    assert params.message == "[tickets] You sent ***. Which queue?"
-    assert params.requested_schema == _schema_with("***")
-    assert secret not in screened.input_required.model_dump_json()
+
+
+@pytest.mark.parametrize("where", ["message", *LEAKY_SCHEMAS])
+def test_newest_protocol_question_with_the_secret_is_refused(where):
+    """Audit finding 6 (#38): the schema went on as the server sent it."""
+    message = f"You sent Bearer {SECRET}" if where == "message" else "Which queue?"
+    with pytest.raises(errors.Refused) as refused:
+        _screen(message, LEAKY_SCHEMAS.get(where, CLEAN_SCHEMA))
+    assert refused.value.code == "refused_ask"
+    assert SECRET not in f"{refused.value.text} {refused.value.detail}"
+
+
+def test_newest_protocol_clean_question_is_passed_on_unchanged():
+    params = _screen("Which queue?", CLEAN_SCHEMA).input_required.input_requests["q"].params
+    assert params.message == "[tickets] Which queue?"
+    assert params.requested_schema == CLEAN_SCHEMA
 
 
 async def test_each_call_passes_its_secrets_to_the_proxy_client(monkeypatch):

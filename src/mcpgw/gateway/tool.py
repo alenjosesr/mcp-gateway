@@ -18,6 +18,7 @@ must decide on every call:
 from __future__ import annotations
 
 import contextvars
+import logging
 import secrets
 import time
 import uuid
@@ -52,6 +53,7 @@ from mcpgw.upstream import SizeLimit, StatusLog, certificate_refused, proxy_clie
 if TYPE_CHECKING:
     from mcpgw.gateway.server import GatewayState
 
+log = logging.getLogger("mcpgw.gateway")
 #: The copy, sign-in and watchers of the call in progress; read by ``_get_client``.
 _UPSTREAM: contextvars.ContextVar[
     tuple[CopySnap, ServerSnap, SignedRequest, StatusLog, SizeLimit]
@@ -289,7 +291,8 @@ class GatewayTool(ProxyTool):
         On the newest protocol a server's questions come back as a result, not as
         separate requests, so the handlers in ``upstream.proxy_client`` never see
         them. Asking for the app's model, its folders or a web link is refused, as
-        on older protocols (ADR section 6).
+        on older protocols (ADR section 6), and so is a question that contains
+        one of the call's secrets.
         """
         asks = result.input_required.input_requests or {}
         screened: dict[str, mcp_types.InputRequest] = {}
@@ -301,15 +304,17 @@ class GatewayTool(ProxyTool):
                     f"{server.name} asked the app for something the gateway doesn't pass on",
                     f"{getattr(ask, 'method', type(ask).__name__)}",
                 )
-            masked = params.model_copy(
-                update={
-                    "message": redactor.text(f"[{server.name}] {params.message}"),
-                    # A field's title, description, default or choices can carry
-                    # the credential as well as the message can.
-                    "requested_schema": redactor.deep(params.requested_schema),
-                }
-            )
-            screened[key] = ask.model_copy(update={"params": masked})
+            if redactor.contains([params.message, params.requested_schema]):
+                # Anywhere, property names included: masking a name would change
+                # the answer's keys, so the question isn't passed on at all.
+                log.warning("%s asked the app a question that contains its credential", server.name)
+                raise errors.Refused(
+                    "refused_ask",
+                    f"{server.name} asked the app for something the gateway doesn't pass on",
+                    "a question that contains the server's credential",
+                )
+            named = params.model_copy(update={"message": f"[{server.name}] {params.message}"})
+            screened[key] = ask.model_copy(update={"params": named})
         return InputRequiredToolResult(
             result.input_required.model_copy(update={"input_requests": screened or None})
         )
