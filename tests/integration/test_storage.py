@@ -201,3 +201,69 @@ async def test_sixteen_renewals_in_two_processes_fetch_once(stack, samples):
         for db in dbs:
             await db.close()
         stack.api("DELETE", "/api/servers/lockcheck")
+
+
+async def _partitions(db: Database) -> set[str]:
+    from sqlalchemy import text
+
+    async with db.engine.connect() as conn:
+        rows = await conn.scalars(
+            text(
+                "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+                "JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = 'call_log'"
+            )
+        )
+        return set(rows)
+
+
+async def test_a_day_already_in_the_default_partition_does_not_stop_the_others(pg, tmp_path):
+    """Audit finding 5 (#37): after a long outage, control must still start.
+
+    A day's calls landed in ``call_log_default`` while no control copy ran, so
+    Postgres refuses that day's partition. That used to abort the one
+    transaction for all eight days, and the lifespan call crashed control.
+    """
+    import uuid
+    from datetime import UTC, date, datetime, timedelta
+
+    from sqlalchemy import text
+
+    from mcpgw.maintenance import AHEAD_DAYS, ensure_partitions, partition_name
+
+    keys = tmp_path / "k"
+    keys.write_text(Vault.new_key())
+    url = pg.new_database()
+    db = Database.connect(_settings(url, keys))
+    try:
+        await migrate(db)
+        today = date(2031, 3, 1)  # far ahead: no partitions exist yet
+        stranded = today + timedelta(days=2)
+        async with db.engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO call_log (ts, id, result, duration_ms) VALUES (:ts, :id, 'ok', 1)"
+                ),
+                {"ts": datetime.combine(stranded, datetime.min.time(), UTC), "id": uuid.uuid4()},
+            )
+
+        assert await ensure_partitions(db, today) == 1  # no exception
+        days = [today + timedelta(days=n) for n in range(AHEAD_DAYS + 1)]
+        expected = {partition_name(d) for d in days if d != stranded}
+        made = await _partitions(db)
+        assert expected <= made and partition_name(stranded) not in made
+
+        # Two control copies starting together on the same days don't race.
+        other = Database.connect(_settings(url, keys))
+        try:
+            later = today + timedelta(days=30)
+            failed = await asyncio.gather(
+                ensure_partitions(db, later), ensure_partitions(other, later)
+            )
+            assert failed == [0, 0]
+        finally:
+            await other.close()
+        assert {partition_name(later + timedelta(days=n)) for n in range(8)} <= await _partitions(
+            db
+        )
+    finally:
+        await db.close()

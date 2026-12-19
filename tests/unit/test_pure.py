@@ -700,3 +700,23 @@ async def test_api_bodies_are_limited():
                 yield b"x" * 65536
 
         assert (await client.post("/api/x", content=chunks())).status_code == 413
+
+
+def test_housekeeping_failures_are_warnings_but_not_every_15_seconds(caplog):
+    """Audit finding 5 (#37): failures were logged at DEBUG, so nobody saw them coming."""
+    import logging
+
+    from mcpgw.maintenance import Housekeeper
+
+    keeper = Housekeeper(None, "c1", "control", None, control=True, log_days=30)
+    with caplog.at_level(logging.DEBUG, logger="mcpgw.maintenance"):
+        for second in range(0, 600, 15):  # the same failure for almost 10 minutes
+            keeper._warn("Housekeeping failed: boom", float(second))
+        keeper._warn("Housekeeping failed: other", 600.0)  # a new failure is shown at once
+        keeper._warn("Housekeeping failed: other", 1200.0)  # and again after 10 minutes
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        "Housekeeping failed: boom",
+        "Housekeeping failed: other",
+        "Housekeeping failed: other",
+    ]
