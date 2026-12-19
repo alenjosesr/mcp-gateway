@@ -113,6 +113,7 @@ class SnapshotHolder:
                 if self.is_stale() and not self._stale_alerted:
                     self._stale_alerted = True
                     alert(
+                        "stale_snapshot",
                         "No database for too long: calls are refused until it is back",
                         max_stale=str(self.settings.max_stale),
                     )

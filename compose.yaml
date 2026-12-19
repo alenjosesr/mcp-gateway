@@ -8,6 +8,15 @@
 # Two gateway copies (for testing what production does):
 #   podman compose --profile ha up
 #
+# Prometheus, Grafana (dashboard ready) and an OpenTelemetry collector
+# (ADR section 16; files in deploy/monitoring/):
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 podman compose --profile monitoring up
+# Grafana: http://localhost:3000 (GRAFANA_PORT), Prometheus: http://localhost:9090
+# (PROMETHEUS_PORT). Without the OTEL_ variable only Prometheus' scraping runs.
+# /metrics answers only a bearer token, made at the first start in a volume
+# that the gateway and Prometheus mount (read it: podman compose exec gateway
+# cat /var/lib/mcpgw/metrics/token).
+#
 # The sample credentials below are for this local setup only.
 
 # A fixed project name, so every command finds the same stack. A second clone
@@ -23,6 +32,12 @@ x-gateway-env: &gateway-env
   # No load balancer moves traffic away here, so a stopping copy doesn't wait
   # (production: 10s). Keep it at 10s or less, or raise stop_grace_period below.
   MCPGW_DRAIN: ${MCPGW_DRAIN:-0s}
+  MCPGW_HEALTH_INTERVAL: ${MCPGW_HEALTH_INTERVAL:-30s}
+  # Telemetry (ADR section 16): nothing is sent unless the address is set.
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-mcp-gateway}
+  MCPGW_TRACE_LINK: ${MCPGW_TRACE_LINK:-}
+  MCPGW_METRICS_TOKEN_FILE: /var/lib/mcpgw/metrics/token
   MCPGW_ALLOWED_HOSTS: gateway:8080,gateway-2:8080,localhost:${MCPGW_HTTP_PORT_2:-8082},127.0.0.1:${MCPGW_HTTP_PORT_2:-8082}
   MCPGW_SAMPLES: >-
     [{"name":"tickets","title":"Ticket server","owner":"support-platform",
@@ -49,11 +64,12 @@ x-gateway: &gateway
   # up to 35 s and writes the last call log rows. Compose kills it after this
   # long (its default of 10 s would cut calls off): drain + 35 s + a margin.
   stop_grace_period: 50s
-  volumes: [keys:/var/lib/mcpgw/keys:ro]
+  volumes: [keys:/var/lib/mcpgw/keys:ro, metrics-token:/var/lib/mcpgw/metrics:ro]
   extra_hosts: ["host.containers.internal:host-gateway"]
   depends_on:
     postgres: {condition: service_healthy}
     keys: {condition: service_completed_successfully}
+    metrics-token: {condition: service_completed_successfully}
     # Local setup only: start after the sample token service and stop before it,
     # so no copy fetches a token while that service is being replaced.
     tokens: {condition: service_healthy}
@@ -102,6 +118,14 @@ services:
     build: {context: ., dockerfile: Containerfile, target: runtime}
     command: ["keygen", "--output", "/var/lib/mcpgw/keys/encryption.key"]
     volumes: [keys:/var/lib/mcpgw/keys]
+    restart: "no"
+
+  # The bearer token for /metrics (ADR section 16): random, made once, never in Git.
+  metrics-token:
+    image: ${MCPGW_IMAGE:-localhost/mcp-gateway:dev}
+    build: {context: ., dockerfile: Containerfile, target: runtime}
+    command: ["keygen", "--token", "--output", "/var/lib/mcpgw/metrics/token"]
+    volumes: [metrics-token:/var/lib/mcpgw/metrics]
     restart: "no"
 
   gateway:
@@ -164,6 +188,66 @@ services:
       gateway: {condition: service_healthy}
     restart: unless-stopped
 
+  # `--profile monitoring`: Prometheus, Grafana and an OpenTelemetry collector,
+  # each pinned by digest (multi-arch index), read-only, on this computer only.
+  prometheus:
+    # prom/prometheus:v3.17.0
+    image: docker.io/prom/prometheus@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    profiles: [monitoring]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro,z
+      - ./deploy/monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro,z
+      - metrics-token:/etc/prometheus/secrets:ro
+      - promdata:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    depends_on: [gateway]
+
+  grafana:
+    # grafana/grafana:13.3.3-slim
+    image: docker.io/grafana/grafana@sha256:786122366878eb813d834cb5edffeaa4d42df5014ca64adfee257e51c4dfd535
+    profiles: [monitoring]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # Anyone on this computer may look; changes need the admin login
+      # (Grafana's default admin/admin, which it asks you to change).
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/mcp-gateway.json
+      # No calls home: we collect no usage data, and neither does our setup.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro,z
+      - ./deploy/monitoring/grafana/dashboards:/etc/grafana/dashboards:ro,z
+      - grafanadata:/var/lib/grafana
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3000}:3000"]
+    depends_on: [prometheus]
+
+  otel-collector:
+    # otel/opentelemetry-collector:0.167.0
+    image: docker.io/otel/opentelemetry-collector@sha256:5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83
+    profiles: [monitoring]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes: ["./deploy/monitoring/otel-collector.yaml:/etc/otelcol/config.yaml:ro,z"]
+    ports: ["127.0.0.1:${OTEL_COLLECTOR_PORT:-4318}:4318"]
+
 volumes:
   pgdata:
   keys:
+  metrics-token:
+  promdata:
+  grafanadata:

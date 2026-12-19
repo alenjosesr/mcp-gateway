@@ -1,0 +1,71 @@
+# Prometheus alert rules for the MCP gateway (ADR section 16).
+#
+# Label values are names an admin created: server, sign-in, app, tool.
+# Check with: promtool check rules alerts.yml
+groups:
+  - name: mcp-gateway
+    rules:
+      - alert: McpServerDown
+        # Every copy reports every server; one saying so is enough.
+        expr: max by (server, status) (mcpgw_servers{status=~"down|sign_in_failed|blocked"}) == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MCP server {{ $labels.server }} is {{ $labels.status }}"
+          description: >-
+            Apps can't use its tools. down: 3 health checks in a row failed.
+            sign_in_failed: the gateway can't sign in to it. blocked: an admin
+            must confirm a changed address or secret. See the server's page.
+
+      - alert: McpSignInFailing
+        expr: >-
+          sum by (sign_in) (increase(mcpgw_token_renewals_total{result="failed"}[15m])) >= 3
+          unless on (sign_in)
+          sum by (sign_in) (increase(mcpgw_token_renewals_total{result="ok"}[15m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sign-in {{ $labels.sign_in }} keeps failing to get a token"
+          description: >-
+            No token fetch worked in 15 minutes. Calls use the old token until it
+            expires, then fail. Check the secret and the token service.
+
+      - alert: McpErrorRateHigh
+        # The same results the Activity page counts as errors; refusals don't count.
+        expr: >-
+          (
+            sum(rate(mcpgw_calls_total{result=~"tool_error|server_down|sign_in_failed|timeout|upstream_error|blocked|stale|too_large|bad_encoding"}[5m]))
+            / sum(rate(mcpgw_calls_total[5m]))
+          ) > 0.10
+          and sum(rate(mcpgw_calls_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of tool calls fail"
+          description: Open Activity in the gateway UI and filter by result.
+
+      - alert: McpSnapshotOld
+        # Reloads come every 10 s. After MCPGW_MAX_STALE (5 min) a copy refuses calls.
+        expr: mcpgw_snapshot_age_seconds > 60
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway copy {{ $labels.instance }} can't load its settings"
+          description: >-
+            Its settings are {{ $value | humanizeDuration }} old, so it can't
+            reach Postgres. After 5 minutes it refuses every call.
+
+      - alert: McpToolsWaitForReview
+        expr: max by (server) (mcpgw_tools_pending_review) > 0
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} tool definitions of {{ $labels.server }} wait for review"
+          description: >-
+            New or changed tools aren't offered until an admin approves them on
+            the Tools page.
