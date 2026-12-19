@@ -58,6 +58,9 @@ x-gateway: &gateway
   build: {context: ., dockerfile: Containerfile, target: runtime}
   image: ${MCPGW_IMAGE:-localhost/mcp-gateway:dev}
   read_only: true
+  # Writable /tmp: Python's ssl loads a client certificate (mTLS) only from
+  # files (src/mcpgw/tls.py). Podman adds one anyway; Docker doesn't.
+  tmpfs: [/tmp]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   # On SIGTERM a copy keeps taking calls for MCPGW_DRAIN, then gives running calls

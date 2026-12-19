@@ -142,3 +142,21 @@ async def test_a_huge_tool_name_does_not_stop_the_call_log(stack, key):
         return long and len(long[0]["tool"]) <= 200 and normal
 
     await eventually(both_logged, timeout=10)
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_progress_reaches_the_app_as_numbers_without_the_server_text(stack, key, mode):
+    """Audit finding 6 (#38): FastMCP's default handler forwarded the progress text unmasked.
+
+    The server repeats the gateway's token in its progress message; the app
+    sees how far the call is, but no text.
+    """
+    seen: list[tuple[float, float | None, str | None]] = []
+
+    async def progress(value: float, total: float | None, message: str | None) -> None:
+        seen.append((value, total, message))
+
+    async with Client(stack.mcp(1), auth=key, mode=mode, progress_handler=progress) as c:
+        result = await c.call_tool("tickets_progress_with_auth", {})
+    assert result.content[0].text == "done"
+    assert seen == [(1, 2, None)]

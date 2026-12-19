@@ -13,6 +13,7 @@ from fastmcp.tools.base import ToolResult
 from mcp.shared.exceptions import MCPError
 from mcp.types import TextContent
 
+from mcpgw.egress import EgressDenied
 from mcpgw.gateway import errors
 from mcpgw.gateway import tool as tool_module
 from mcpgw.gateway.capabilities import honest
@@ -260,8 +261,12 @@ async def test_a_compressed_body_that_claims_to_be_empty_is_still_refused():
     assert limit.bad_encoding == "gzip" and limit.read == 0
 
 
-def _gateway_call(monkeypatch, run):
-    """``GatewayTool._call`` with one copy, a token sign-in, and ``run`` as the server."""
+def _gateway_call(monkeypatch, run, *, copies: int = 1, denied: frozenset[str] = frozenset()):
+    """``GatewayTool._call`` with a token sign-in and ``run`` as the server.
+
+    ``copies`` server copies at ``https://server-N.example/mcp`` (one at
+    ``server.example`` by default); the egress check refuses the ``denied`` URLs.
+    """
     renewed = []
 
     async def sign(sign_in, keeper, token=None):
@@ -271,17 +276,19 @@ def _gateway_call(monkeypatch, run):
         renewed.append(token)
         return "new token"
 
-    async def check_url(*args, **kwargs):
-        return None
+    async def check_url(url, *args, **kwargs):
+        if url in denied:
+            raise EgressDenied(f"can't find the address of {url}")
 
     monkeypatch.setattr(tool_module, "sign", sign)
     monkeypatch.setattr(tool_module, "check_url", check_url)
     monkeypatch.setattr(tool_module.ProxyTool, "run", run)
-    copy = SimpleNamespace(id=uuid.uuid4(), url="https://server.example/mcp")
+    urls = ["https://server.example/mcp"] if copies == 1 else _copy_urls(copies)
+    all_copies = [SimpleNamespace(id=uuid.uuid4(), url=url) for url in urls]
     server = SimpleNamespace(
         name="tickets",
         sign_in=SimpleNamespace(id=uuid.uuid4()),
-        copies=[copy],
+        copies=all_copies,
         timeout_s=5,
         max_in_flight=4,
         hide_errors=False,
@@ -293,8 +300,49 @@ def _gateway_call(monkeypatch, run):
         settings=SimpleNamespace(local_setup=True, max_result_bytes=1024),
     )
     me = SimpleNamespace(_check_answer=GatewayTool._check_answer)
-    tool = SimpleNamespace(copies=[copy.id])
+    tool = SimpleNamespace(copies=[c.id for c in all_copies])
     return GatewayTool._call(me, state, server, tool, {}, None, [0.0]), renewed
+
+
+def _copy_urls(count: int) -> list[str]:
+    return [f"https://server-{n}.example/mcp" for n in range(count)]
+
+
+async def test_a_copy_that_fails_the_egress_check_fails_over_to_the_next(monkeypatch):
+    """Audit finding 4 (#36): copy A's name stops resolving; the call is answered by B.
+
+    It used to fail at once with ``blocked``, and A, never taking a slot,
+    stayed the least busy copy and was picked first every time.
+    """
+    called = []
+
+    async def run(self, arguments, context):
+        called.append(tool_module._UPSTREAM.get()[0].url)
+        return "the ticket"
+
+    a, b = _copy_urls(2)
+    call, _ = _gateway_call(monkeypatch, run, copies=2, denied=frozenset({a}))
+    result, _ = await call
+    assert result == "the ticket" and called == [b]
+
+    # Every copy refused: blocked, after one retry, without calling a server.
+    called.clear()
+    call, _ = _gateway_call(monkeypatch, run, copies=3, denied=frozenset(_copy_urls(3)))
+    with pytest.raises(errors.Refused) as refused:
+        await call
+    assert refused.value.code == "blocked" and called == []
+
+
+async def test_a_single_copy_that_fails_the_egress_check_is_blocked(monkeypatch):
+    """With one copy there is nothing to fail over to: ``blocked``, as before."""
+
+    async def run(self, arguments, context):
+        raise AssertionError("a refused address must never be called")
+
+    call, _ = _gateway_call(monkeypatch, run, denied=frozenset({"https://server.example/mcp"}))
+    with pytest.raises(errors.Refused) as refused:
+        await call
+    assert refused.value.code == "blocked"
 
 
 async def test_a_401_with_a_compressed_error_page_still_renews_the_token(monkeypatch):
@@ -324,3 +372,131 @@ async def test_a_401_with_a_compressed_error_page_still_renews_the_token(monkeyp
     result, _ = await call
     assert result == "the ticket"
     assert renewed == ["old token"] and len(tries) == 2
+
+
+def _client_with_secret(monkeypatch, secret: str):
+    """A call's proxy client, with the app's side of the call recorded instead of sent."""
+    from mcpgw import upstream
+
+    to_app: list[tuple] = []
+
+    async def elicit(message, requested_schema, related_request_id):
+        to_app.append(("question", message, requested_schema))
+        return SimpleNamespace(action="accept", content={"queue": "it"})
+
+    async def report_progress(progress, total=None, message=None):
+        to_app.append(("progress", progress, total, message))
+
+    context = SimpleNamespace(
+        session=SimpleNamespace(elicit=elicit), request_id="r1", report_progress=report_progress
+    )
+    monkeypatch.setattr(upstream, "get_context", lambda: context)
+    client = upstream.proxy_client(
+        "https://server.example/mcp",
+        {"Authorization": f"Bearer {secret}"},
+        server_name="tickets",
+        protocol="legacy",
+        tls=None,
+        timeout_s=5,
+        secrets=[secret],
+    )
+    return client, to_app
+
+
+SECRET = "tok-0123456789-secret"
+CLEAN_SCHEMA = {"type": "object", "properties": {"queue": {"type": "string", "title": "Queue"}}}
+#: A question's schema with the credential in each place a server could put it.
+LEAKY_SCHEMAS = {
+    "property name": {"type": "object", "properties": {SECRET: {"type": "string"}}},
+    "title": {"type": "object", "properties": {"q": {"type": "string", "title": SECRET}}},
+    "description": {
+        "type": "object",
+        "properties": {"q": {"type": "string", "description": SECRET}},
+    },
+    "default": {"type": "object", "properties": {"q": {"type": "string", "default": SECRET}}},
+    "enum": {"type": "object", "properties": {"q": {"type": "string", "enum": [SECRET, "it"]}}},
+}
+
+
+async def test_progress_from_the_server_reaches_the_app_without_its_text(monkeypatch):
+    """Audit finding 6 (#38): progress went through FastMCP's default handler with its text."""
+    client, to_app = _client_with_secret(monkeypatch, SECRET)
+    await client._progress_handler(1, 2, f"half done with Bearer {SECRET}")
+    assert to_app == [("progress", 1, 2, None)]
+
+
+@pytest.mark.parametrize("where", ["message", *LEAKY_SCHEMAS])
+async def test_older_protocol_question_with_the_secret_is_declined(monkeypatch, where):
+    """Audit finding 6 (#38): a question that contains the credential never reaches the app.
+
+    Anywhere in it: masking can't cover a property name, since the answer is keyed by it.
+    """
+    from mcp.types import ElicitRequestFormParams
+
+    client, to_app = _client_with_secret(monkeypatch, SECRET)
+    ask = client._session_kwargs["elicitation_callback"]
+    params = ElicitRequestFormParams(
+        message=f"You sent Bearer {SECRET}" if where == "message" else "Which queue?",
+        requested_schema=LEAKY_SCHEMAS.get(where, CLEAN_SCHEMA),
+    )
+    answer = await ask(None, params)
+    assert answer.action == "decline" and to_app == []
+
+
+async def test_older_protocol_clean_question_is_passed_on_unchanged(monkeypatch):
+    from mcp.types import ElicitRequestFormParams
+
+    client, to_app = _client_with_secret(monkeypatch, SECRET)
+    ask = client._session_kwargs["elicitation_callback"]
+    params = ElicitRequestFormParams(message="Which queue?", requested_schema=CLEAN_SCHEMA)
+    answer = await ask(None, params)
+    assert answer.action == "accept"
+    assert to_app == [("question", "[tickets] Which queue?", CLEAN_SCHEMA)]
+
+
+def _screen(message: str, schema: dict):
+    """``GatewayTool._screen_asks`` on one form question from a server that knows ``SECRET``."""
+    from fastmcp.tools.base import InputRequiredToolResult
+
+    from mcpgw.redact import Redactor
+
+    asked = mcp_types.InputRequiredResult(
+        input_requests={
+            "q": {
+                "method": "elicitation/create",
+                "params": {"mode": "form", "message": message, "requestedSchema": schema},
+            }
+        },
+        request_state="s1",
+    )
+    return GatewayTool._screen_asks(
+        InputRequiredToolResult(asked), SimpleNamespace(name="tickets"), Redactor([SECRET])
+    )
+
+
+@pytest.mark.parametrize("where", ["message", *LEAKY_SCHEMAS])
+def test_newest_protocol_question_with_the_secret_is_refused(where):
+    """Audit finding 6 (#38): the schema went on as the server sent it."""
+    message = f"You sent Bearer {SECRET}" if where == "message" else "Which queue?"
+    with pytest.raises(errors.Refused) as refused:
+        _screen(message, LEAKY_SCHEMAS.get(where, CLEAN_SCHEMA))
+    assert refused.value.code == "refused_ask"
+    assert SECRET not in f"{refused.value.text} {refused.value.detail}"
+
+
+def test_newest_protocol_clean_question_is_passed_on_unchanged():
+    params = _screen("Which queue?", CLEAN_SCHEMA).input_required.input_requests["q"].params
+    assert params.message == "[tickets] Which queue?"
+    assert params.requested_schema == CLEAN_SCHEMA
+
+
+async def test_each_call_passes_its_secrets_to_the_proxy_client(monkeypatch):
+    """Audit finding 6 (#38): the older-protocol questions are masked with the call's secrets."""
+    got = {}
+    monkeypatch.setattr(tool_module, "proxy_client", lambda *args, **kwargs: got.update(kwargs))
+    copy = SimpleNamespace(url="https://server.example/mcp", protocol="legacy")
+    server = SimpleNamespace(name="tickets", timeout_s=5)
+    signed = SignedRequest(headers={}, token=None, secrets=["Bearer tok-0123456789"])
+    tool_module._UPSTREAM.set((copy, server, signed, StatusLog(), SizeLimit(1024)))
+    await GatewayTool._get_client(SimpleNamespace(exposed="tickets_get_ticket"))
+    assert got["secrets"] == ["Bearer tok-0123456789"]

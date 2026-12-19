@@ -88,6 +88,8 @@ spec:
             - name: db
               mountPath: /var/lib/mcpgw/db
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
       containers:
         - name: gateway
           image: mcp-gateway
@@ -134,6 +136,8 @@ spec:
             - name: db
               mountPath: /var/lib/mcpgw/db
               readOnly: true
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: keys
           secret:
@@ -148,6 +152,13 @@ spec:
           secret:
             secretName: mcp-gateway-db
             defaultMode: 0444
+        # The root filesystem is read-only, but Python's ssl loads a client
+        # certificate (mTLS) only from files, so src/mcpgw/tls.py writes it,
+        # its key encrypted, to a temporary folder under /tmp for a moment.
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
 ---
 apiVersion: v1
 kind: Service
