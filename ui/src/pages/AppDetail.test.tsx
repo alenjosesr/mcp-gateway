@@ -183,7 +183,10 @@ describe("a viewer", () => {
     expect(locked(screen.getByRole("switch", { name: "support-assistant switched on" }))).toBe(true);
     expect(locked(screen.getByRole("button", { name: "Add a second key" }))).toBe(true);
     for (const del of screen.getAllByRole("button", { name: "Delete" })) expect(locked(del)).toBe(true);
-    expect(locked(screen.getByRole("button", { name: "Save rules" }))).toBe(true);
+    // Rules and details read as text, not as a form that can't be saved.
+    expect(screen.queryByRole("button", { name: "Save rules" })).toBeNull();
+    expect(screen.getByText("Viewers see the rules; an admin changes them.")).toBeTruthy();
+    expect((screen.getByLabelText("Title") as HTMLInputElement).readOnly).toBe(true);
     expect(screen.getByText("first key")).toBeTruthy();
     expect(screen.queryByLabelText("Add a client ID")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Add a second key" }));

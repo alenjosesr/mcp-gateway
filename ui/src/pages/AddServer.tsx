@@ -484,7 +484,7 @@ function SignInStep({
             <label
               key={mode}
               className={cx(
-                "flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-[13.5px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus)]",
+                "flex w-full cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-[13.5px] sm:w-auto has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[var(--focus)]",
                 form.mode === mode ? "border-accent bg-accent-soft text-ink" : "border-rule text-muted hover:text-ink",
               )}
             >

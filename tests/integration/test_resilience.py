@@ -81,7 +81,7 @@ async def test_4_control_and_database_away(chaos, own_pg):
     await eventually(recovered, timeout=30, interval=1)
     chaos.restart_copy(0)
     assert (await _call(chaos.mcp(0), chaos.key))["number"] == 1
-    calls = chaos.api("GET", "/api/activity/calls", params={"result": "stale"}).json()
+    calls = chaos.api("GET", "/api/activity/calls", params={"result": "stale"}).json()["items"]
     assert calls, "the refused call reached the call log after the database came back"
 
 

@@ -300,7 +300,7 @@ function AllTools({ b }: { b: AppBudget }) {
         <tbody>
           {b.tools.map((t) => (
             <tr key={t.name}>
-              <Td>
+              <Td primary>
                 <code className="font-mono text-[12.5px] text-ink">{t.name}</code>
               </Td>
               <Td className="text-right tabular-nums text-muted">{approxTokens(t.tokens)}</Td>

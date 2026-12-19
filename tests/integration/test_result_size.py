@@ -48,7 +48,9 @@ async def test_a_result_over_the_limit_gets_a_clear_error_and_the_copy_stays_hea
     assert httpx2.get(f"{stack.url(1)}/readyz").status_code == 200
 
     async def logged():
-        rows = stack.api("GET", "/api/activity/calls", params={"result": "too_large"}).json()
+        rows = stack.api("GET", "/api/activity/calls", params={"result": "too_large"}).json()[
+            "items"
+        ]
         return [r for r in rows if r["tool"] == "big_result" and r["app"] == "greedy"]
 
     rows = await eventually(logged)
@@ -74,7 +76,9 @@ async def test_refused_answers_count_as_errors_in_the_activity_numbers(stack):
         return [
             r
             for kind in ("too_large", "bad_encoding")
-            for r in stack.api("GET", "/api/activity/calls", params={"result": kind}).json()
+            for r in stack.api("GET", "/api/activity/calls", params={"result": kind}).json()[
+                "items"
+            ]
         ]
 
     async def both_logged():
@@ -109,7 +113,9 @@ async def test_a_compressed_answer_is_refused_and_the_copy_stays_healthy(stack, 
     assert httpx2.get(f"{stack.url(1)}/readyz").status_code == 200
 
     async def logged():
-        rows = stack.api("GET", "/api/activity/calls", params={"result": "bad_encoding"}).json()
+        rows = stack.api("GET", "/api/activity/calls", params={"result": "bad_encoding"}).json()[
+            "items"
+        ]
         return [r for r in rows if r["tool"] == "compressed_result" and r["app"] == "greedy"]
 
     rows = await eventually(logged)

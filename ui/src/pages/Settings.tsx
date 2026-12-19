@@ -1,4 +1,4 @@
-/** Settings: allowed hosts, notifications, company login state, versions, the health of our own copies. */
+/** Settings: allowed hosts, the gateway's own copies, this installation, admin keys and notifications. */
 import { useEffect, useState, type FormEvent } from "react";
 import { useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -68,7 +68,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" question="Allowed hosts, notifications, company login, versions, and the health of the gateway's own copies." />
+      <PageHeader title="Settings" question="Where the gateway may connect, who hears about problems, the keys pipelines use, and how this installation is set up." />
       {s.left_out.length > 0 && (
         <div className="mb-5">
           <Notice tone="warn" title="Left out of the running settings">
@@ -132,7 +132,7 @@ export function SettingsPage() {
               <tbody className="stagger">
                 {s.hosts.map((h, i) => (
                   <tr key={h.host} style={{ ["--i" as string]: i }}>
-                    <Td>
+                    <Td primary>
                       <code className="font-mono text-[12.5px] text-ink">{h.host}</code>
                     </Td>
                     <Td className="text-muted">{h.kind === "internal" ? "our network" : "public"}</Td>
@@ -143,7 +143,7 @@ export function SettingsPage() {
                         <div className="text-[12px]">Used by {h.channels.map((c) => `notification channel ${c}`).join(", ")}</div>
                       )}
                     </Td>
-                    <Td className="text-right">
+                    <Td actions className="text-right">
                       <Button variant="danger" size="sm" onClick={() => setRemoving(h.host)} edits>
                         Remove
                       </Button>

@@ -65,7 +65,7 @@ async def test_1_refusal_is_logged_with_the_missing_rule(stack, key):
     async def logged():
         rows = stack.api(
             "GET", "/api/activity/calls", params={"result": "not_allowed", "tool": "delete_ticket"}
-        ).json()
+        ).json()["items"]
         return rows and "no rule gives support-assistant delete_ticket" in rows[0]["detail"]
 
     await eventually(logged)
@@ -200,5 +200,7 @@ async def test_7_logs_hold_no_arguments_results_or_credentials(stack, key, sampl
     for secret in (SAMPLE_CLIENT_SECRET, SAMPLE_DOCS_KEY, key):
         assert secret not in output, "a credential leaked into the logs"
     assert not re.search(r"sat_[A-Za-z0-9_\-]{20,}", output), "a fetched token leaked"
-    calls = stack.api("GET", "/api/activity/calls", params={"tool": "search_tickets"}).json()
+    calls = stack.api("GET", "/api/activity/calls", params={"tool": "search_tickets"}).json()[
+        "items"
+    ]
     assert calls and marker not in json.dumps(calls)

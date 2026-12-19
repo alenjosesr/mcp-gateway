@@ -47,7 +47,7 @@ export function UnknownClients({ apps }: { apps: string[] }) {
             const app = target[c.id] ?? apps[0] ?? "";
             return (
               <tr key={c.id}>
-                <Td>
+                <Td primary>
                   <code className="font-mono text-[12.5px] text-ink">{c.client_id}</code>
                 </Td>
                 <Td className="text-muted">{ago(c.last_seen_at)}</Td>

@@ -78,7 +78,7 @@ async def test_section_5_path(e2e_admin):
     await eventually(connected, timeout=10)
 
     async def in_activity():
-        rows = admin.get("/api/activity/calls", params={"app": app_name}).json()
+        rows = admin.get("/api/activity/calls", params={"app": app_name}).json()["items"]
         return {r["gateway_copy"] for r in rows} >= COPIES
 
     await eventually(in_activity, timeout=10)

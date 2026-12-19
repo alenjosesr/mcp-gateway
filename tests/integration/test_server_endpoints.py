@@ -127,7 +127,7 @@ async def test_call_log_uses_the_same_identity_as_mcp(stack, key):
         await c.call_tool("tickets_search_tickets", {"text": "via-mcp"})
 
     async def logged():
-        rows = stack.api("GET", "/api/activity/calls", params={"app": "one-server"}).json()
+        rows = stack.api("GET", "/api/activity/calls", params={"app": "one-server"}).json()["items"]
         ok = [r for r in rows if r["tool"] == "search_tickets" and r["result"] == "ok"]
         refused = [r for r in rows if r["tool"] == "delete_ticket"]
         return len(ok) >= 2 and refused and (ok, refused[0])
@@ -162,7 +162,7 @@ async def test_renamed_tools_keep_the_new_name_without_the_prefix(stack, samples
             await c.call_tool("get_page", {"name": "intro"})  # the old name is gone
 
     async def logged():
-        rows = stack.api("GET", "/api/activity/calls", params={"app": "reader"}).json()
+        rows = stack.api("GET", "/api/activity/calls", params={"app": "reader"}).json()["items"]
         return [(r["server"], r["tool"], r["result"]) for r in rows]
 
     rows = await eventually(logged)
