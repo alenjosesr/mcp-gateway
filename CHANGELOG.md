@@ -4,7 +4,7 @@ What changed in each release. The design behind each one is in
 [ADR 0001](docs/adr/0001-mcp-gateway-and-registry.md), section 23, and what
 went wrong while building it is in the [build log](docs/build-log.md).
 
-## 2.0.0 (unreleased)
+## 2.0.0 (2026-12-19)
 
 Release 2, "Team": the first release meant for a company. Upgrading from 1.1
 needs a few steps in order: [docs/upgrading.md](docs/upgrading.md).

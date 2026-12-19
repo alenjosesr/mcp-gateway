@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Admin API",
-    "version": "0.1.0",
+    "version": "2.0.0",
     "description": "The admin API is what the console uses. Everything the console shows or changes goes\nthrough it, under `/api` on the **control** role. The pages below are generated from\nthe code, so they list every endpoint, parameter and schema exactly.\n\n**Who may call what.** Each endpoint names what it needs, never how it was proven:\n\n| Needs | Who | How |\n|---|---|---|\n| **Viewer** | Anyone logged in to the console: the local admin, a company admin or a company viewer | The `mcpgw_session` cookie |\n| **Editor** | The local admin or a company admin, never a viewer | The cookie |\n| **Admin key** | A pipeline | `Authorization: Bearer mgwa_…`, only on `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami` |\n| **Public** | Anyone | The login endpoints only |\n\nEvery change made with the cookie (POST, PUT, PATCH, DELETE, logging in and out\nincluded) also needs the header `X-MCPGW-CSRF: 1`, and a browser's `Origin`, when\nsent, must be the console's.\n\nApp keys (`mgw_…`) and company tokens made for `/mcp` never work here, and the\nsession cookie never works on `/mcp`.\n\nErrors come back as JSON with a `detail` field: a sentence for a person, or, for\n422, a list of problems with the field each one is about.\n"
   },
   "paths": {
