@@ -6,7 +6,7 @@
 | **Date** | 2026-12-18 |
 | **Author** | Alen Joses |
 | **Background** | [Register each MCP server once, not in every app](https://alenjoses.com/blog/mcp-registry-and-gateway/) |
-| **Working name** | `mcp-gateway`, command `mcpgw`. Both can change before publishing (see [Open questions](#24-open-questions)). |
+| **Name** | `mcp-gateway`, command `mcpgw`. Decided: we keep it (see [Open questions](#24-open-questions)). |
 
 **Short version.** We build one small service that apps connect to instead of connecting to every MCP server. It knows which servers exist, signs in to them, shows each app only the tools it may use, and holds back a tool whose description changed until someone reviews it. It is one Python image plus Postgres, with a web UI. FastMCP does the MCP protocol work. We write the registry, the rules, the approvals, the sign-in settings and the UI.
 
@@ -214,7 +214,7 @@ sequenceDiagram
 |---|---|---|
 | Tool doesn't exist | `Unknown tool` | `unknown_tool` |
 | Tool exists, but the app may not use it | `Unknown tool`, the same text | `not_allowed`, with the missing rule |
-| Allowed, but under review | `tickets_get_ticket is not available right now` | `needs_review` |
+| Allowed, but under review or rejected | `tickets_get_ticket is not available right now` | `needs_review` |
 | Allowed, but no working server copy | `tickets is not available right now` | `server_down`, with the last error |
 | Allowed, but the gateway can't sign in to the server | The same text | `sign_in_failed`, with the last error |
 | Over a limit | `Too many calls, try again in 5 s` | `limited` |
@@ -484,6 +484,7 @@ That one rule covers every case:
 | What happens | Result |
 |---|---|
 | New tool | `pending`. No app sees it |
+| Every definition of a tool is rejected or withdrawn, none pending | No app sees it. The UI says `rejected`, not "waiting for review" |
 | A description changes everywhere | No copy offers an approved definition, so the tool is hidden. Reviewers see old and new side by side. Apps are told the list changed, if they support it |
 | One server copy has a changed description | That copy gets no calls for this tool. The others carry on |
 | Rollout of a definition approved beforehand | Apps switch to it once at least as many copies offer the new one as the old. No outage |
@@ -939,7 +940,7 @@ None of these block release 1. The default applies unless you say otherwise.
 
 | Question | Default |
 |---|---|
-| What is the project called? Docker, Microsoft and Kuadrant already use "mcp-gateway" | Keep it as a working name, choose before publishing |
+| What is the project called? Docker, Microsoft and Kuadrant already use "mcp-gateway" | Decided: keep "mcp-gateway" |
 | Does your token service need anything beyond the settings in section 8? | No |
 | Which company login do we test first? | Keycloak, because it runs locally |
 | Is 5 minutes without the database right for you? | Yes |

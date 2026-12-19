@@ -26,3 +26,21 @@ it("shows the description and marks of a tool that is only waiting for review", 
   expect(screen.getByText("may delete data")).toBeTruthy();
   expect(screen.getByText("From the definition waiting for review")).toBeTruthy();
 });
+
+it("says a tool with only rejected definitions is rejected, not waiting for review", async () => {
+  const row: ToolRow = {
+    name: "tickets_delete_ticket",
+    server: "tickets",
+    tool: "delete_ticket",
+    state: "rejected",
+    apps: [],
+    description: "",
+    may_change_data: null,
+    destructive: null,
+    definition_pending: false,
+  };
+  fakeBackend({ "GET /api/tools": [row] });
+  renderPage(<ToolsPage />, { path: "/tools", url: "/tools" });
+  expect(await screen.findByText("rejected")).toBeTruthy();
+  expect(screen.queryByText(/waiting for review/)).toBeNull();
+});
