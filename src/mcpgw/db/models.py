@@ -30,6 +30,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -338,6 +339,8 @@ class CallLog(Base):
         PrimaryKeyConstraint("ts", "id"),
         Index("ix_call_log_app_ts", "app", "ts"),
         Index("ix_call_log_server_ts", "server", "ts"),
+        # Few rows: lets the context budget subtract Try it runs cheaply (0008).
+        Index("ix_call_log_try_it", "app", "ts", postgresql_where=text("via = 'try_it'")),
     )
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
