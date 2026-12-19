@@ -237,6 +237,7 @@ When a call can't go through, the app gets a tool result with `isError: true` an
 | `stale` | `The gateway is not available right now` | No database for longer than `MCPGW_MAX_STALE` |
 | `upstream_error` | `tickets failed: …`, or `tickets is not available right now` with `hide_errors` | The server failed in another way |
 | `refused_ask` | `tickets asked the app for something the gateway doesn't pass on` | The server asked for something other than a form |
+| `error` | `Error calling tool 'tickets_get_ticket'` | Something failed inside the gateway. The gateway's own log says what |
 | `tool_error` | The server's own error result, or `tickets returned an error` with `hide_errors` | The tool ran and reported an error |
 | `cancelled` | No answer: the app hung up | The app disconnected mid-call |
 | `ok` | The server's result | |
