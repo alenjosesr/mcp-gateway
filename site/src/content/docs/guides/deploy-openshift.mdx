@@ -64,7 +64,7 @@ below. If you try it, please report what you find.
    oc new-project mcp-gateway
    oc -n mcp-gateway create secret generic mcp-gateway-db \
      --from-literal=url='postgresql://mcpgw:PASSWORD@db.example.com:5432/mcpgw'
-   podman run --rm ghcr.io/alenjosesr/mcp-gateway:2.0.0 keygen > encryption.key
+   podman run --rm ghcr.io/alenjosesr/mcp-gateway:2.0.1 keygen > encryption.key
    oc -n mcp-gateway create secret generic mcp-gateway-key --from-file=encryption.key
    ```
 

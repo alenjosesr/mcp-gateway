@@ -34,11 +34,11 @@ Prometheus can't connect.
    images:
      - name: ghcr.io/alenjosesr/mcp-gateway
        newName: registry.example.com/mcp-gateway
-       newTag: 2.0.0
+       newTag: 2.0.1
    ```
 
    (With the standalone `kustomize`: `kustomize edit set image
-   ghcr.io/alenjosesr/mcp-gateway=registry.example.com/mcp-gateway:2.0.0`.)
+   ghcr.io/alenjosesr/mcp-gateway=registry.example.com/mcp-gateway:2.0.1`.)
 
 3. **Set your host.** Replace `mcp.example.com` (Kubernetes) or
    `mcp.apps.example.com` (OpenShift) in the overlay's `kustomization.yaml`
@@ -54,7 +54,7 @@ Prometheus can't connect.
    kubectl create namespace mcp-gateway
    kubectl -n mcp-gateway create secret generic mcp-gateway-db \
      --from-literal=url='postgresql://mcpgw:PASSWORD@db.example.com:5432/mcpgw'
-   podman run --rm ghcr.io/alenjosesr/mcp-gateway:2.0.0 keygen > encryption.key
+   podman run --rm ghcr.io/alenjosesr/mcp-gateway:2.0.1 keygen > encryption.key
    kubectl -n mcp-gateway create secret generic mcp-gateway-key --from-file=encryption.key
    ```
 
