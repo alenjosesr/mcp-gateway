@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import func, select, text
 
 from mcpgw import budget, latency
-from mcpgw.api.deps import Admin, Session, State
+from mcpgw.api.deps import Session, State, Viewer
 from mcpgw.db.models import (
     ApiKey,
     App,
@@ -48,7 +48,7 @@ _ERRORS = (
 async def calls(
     session: Session,
     state: State,
-    _: Admin,
+    _: Viewer,
     app: str | None = None,
     server: str | None = None,
     tool: str | None = None,
@@ -91,7 +91,7 @@ async def calls(
 
 
 @router.get("/activity/changes")
-async def changes(session: Session, _: Admin, limit: int = Query(default=100, le=500)) -> list:
+async def changes(session: Session, _: Viewer, limit: int = Query(default=100, le=500)) -> list:
     """Who changed which setting. Never secrets."""
     rows = (
         await session.scalars(select(ChangeLog).order_by(ChangeLog.id.desc()).limit(limit))
@@ -113,7 +113,7 @@ async def changes(session: Session, _: Admin, limit: int = Query(default=100, le
 @router.get("/activity/stats")
 async def stats(
     session: Session,
-    _: Admin,
+    _: Viewer,
     window: Literal["1h", "24h", "7d"] = "1h",
     app: str | None = None,
     server: str | None = None,
@@ -202,7 +202,7 @@ async def _p95(session, where: list) -> float | None:
 
 
 @router.get("/overview")
-async def overview(session: Session, state: State, _: Admin) -> dict:
+async def overview(session: Session, state: State, _: Viewer) -> dict:
     """What needs a person first, then the numbers."""
     needs: list[dict] = []
     pending = await session.scalar(

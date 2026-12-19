@@ -29,7 +29,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
 
-from mcpgw.api.deps import Admin, Session, State
+from mcpgw.api.deps import Editor, Session, State, Viewer
 from mcpgw.db.models import AllowedHost, NotifyChannel, NotifyOutbox
 from mcpgw.egress import LOCAL_HOST_NAMES, EgressDenied, HostRule, check_url, host_of
 from mcpgw.names import check_name
@@ -177,7 +177,7 @@ def _public(row: NotifyChannel, counts: dict, recent: list[NotifyOutbox]) -> dic
 
 
 @router.get("")
-async def list_channels(session: Session, _: Admin) -> dict:
+async def list_channels(session: Session, _: Viewer) -> dict:
     """Every channel with its latest delivery, counts for the last day, and recent messages."""
     rows = (await session.scalars(select(NotifyChannel).order_by(NotifyChannel.name))).all()
     since = datetime.now(UTC) - timedelta(days=1)
@@ -215,7 +215,7 @@ async def list_channels(session: Session, _: Admin) -> dict:
 
 
 @router.post("", status_code=201)
-async def add_channel(body: ChannelIn, session: Session, state: State, user: Admin) -> dict:
+async def add_channel(body: ChannelIn, session: Session, state: State, user: Editor) -> dict:
     """Save a channel. Its host becomes an allowed host, after the egress check."""
     if await session.scalar(select(NotifyChannel).where(NotifyChannel.name == body.name)):
         raise HTTPException(409, f"A channel called {body.name} already exists.")
@@ -242,7 +242,7 @@ async def add_channel(body: ChannelIn, session: Session, state: State, user: Adm
     )
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="create",
         kind="channel",
         name=body.name,
@@ -265,7 +265,7 @@ def _new_secret() -> str:
 
 @router.patch("/{name}")
 async def change_channel(
-    name: str, body: ChannelPatch, session: Session, state: State, user: Admin
+    name: str, body: ChannelPatch, session: Session, state: State, user: Editor
 ) -> dict:
     """Change which events a channel gets, switch it on or off, or give it a new address."""
     row = await _get(session, name)
@@ -288,24 +288,24 @@ async def change_channel(
                 .values(state="dropped", last_error="the channel was switched off")
             )
     row.updated_at = datetime.now(UTC)
-    await record(session, actor=user, action="change", kind="channel", name=name, after=after)
+    await record(session, actor=user.name, action="change", kind="channel", name=name, after=after)
     await session.commit()
     return {"ok": True}
 
 
 @router.delete("/{name}")
-async def delete_channel(name: str, session: Session, user: Admin) -> dict:
+async def delete_channel(name: str, session: Session, user: Editor) -> dict:
     """Delete a channel and its queued messages. Its host stays allowed."""
     row = await _get(session, name)
     await session.delete(row)
-    await record(session, actor=user, action="delete", kind="channel", name=name)
+    await record(session, actor=user.name, action="delete", kind="channel", name=name)
     await session.commit()
     return {"ok": True}
 
 
 @router.post("/{name}/secret")
 async def new_secret(
-    name: str, session: Session, state: State, user: Admin, body: SecretIn | None = None
+    name: str, session: Session, state: State, user: Editor, body: SecretIn | None = None
 ) -> dict:
     """Sign a webhook channel's messages with a new secret. The old one stops working at once.
 
@@ -319,27 +319,37 @@ async def new_secret(
     row.secret = state.vault.encrypt((own or made or "").encode())
     row.updated_at = datetime.now(UTC)
     await record(
-        session, actor=user, action="change", kind="channel", name=name, after={"signed": "new"}
+        session,
+        actor=user.name,
+        action="change",
+        kind="channel",
+        name=name,
+        after={"signed": "new"},
     )
     await session.commit()
     return {"name": name, "signed": True, "secret": made}
 
 
 @router.delete("/{name}/secret")
-async def remove_secret(name: str, session: Session, user: Admin) -> dict:
+async def remove_secret(name: str, session: Session, user: Editor) -> dict:
     """Stop signing a channel's messages."""
     row = await _get(session, name)
     row.secret = None
     row.updated_at = datetime.now(UTC)
     await record(
-        session, actor=user, action="change", kind="channel", name=name, after={"signed": False}
+        session,
+        actor=user.name,
+        action="change",
+        kind="channel",
+        name=name,
+        after={"signed": False},
     )
     await session.commit()
     return {"name": name, "signed": False}
 
 
 @router.post("/{name}/test")
-async def test_channel(name: str, session: Session, state: State, _: Admin) -> TestResult:
+async def test_channel(name: str, session: Session, state: State, _: Editor) -> TestResult:
     """Send a test message now and say what happened. Works on a switched-off channel too.
 
     No database connection is held while the receiver answers (``send_now``).

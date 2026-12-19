@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from mcpgw import budget, identity
-from mcpgw.api.deps import Admin, Session, State
+from mcpgw.api.deps import Editor, Session, State, Viewer
 from mcpgw.db.models import GROUPS_FORMAT, ApiKey, App, AppClient, CallStats, Rule, Server
 from mcpgw.names import check_name
 from mcpgw.registry.changes import record
@@ -224,7 +224,7 @@ async def _clients_out(session, app: App) -> list[dict]:
 
 
 @router.get("")
-async def list_apps(session: Session, state: State, _: Admin) -> list[dict]:
+async def list_apps(session: Session, state: State, _: Viewer) -> list[dict]:
     """Every app with its rules, when it last connected, and its context budget."""
     apps = (await session.scalars(select(App).order_by(App.name))).all()
     rules = await budget.stored_rules(session)
@@ -264,7 +264,7 @@ async def list_apps(session: Session, state: State, _: Admin) -> list[dict]:
 
 @router.post("", status_code=201)
 async def add_app(
-    body: AppIn, response: Response, session: Session, state: State, user: Admin
+    body: AppIn, response: Response, session: Session, state: State, user: Editor
 ) -> dict:
     """Create an app with its rules. The key is shown once, with ready-to-copy settings."""
     if await session.scalar(select(App).where(App.name == body.name)):
@@ -281,7 +281,7 @@ async def add_app(
     row, key = await identity.create_app_key(session, app.id, name="first key", days=body.key_days)
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="create",
         kind="app",
         name=app.name,
@@ -302,7 +302,7 @@ async def add_app(
 
 
 @router.get("/{name}")
-async def app_detail(name: str, session: Session, state: State, _: Admin) -> dict:
+async def app_detail(name: str, session: Session, state: State, _: Viewer) -> dict:
     """Rules, keys (never the key itself), limits and whether it has connected."""
     app = await _get(session, name)
     keys = (
@@ -343,7 +343,7 @@ async def app_detail(name: str, session: Session, state: State, _: Admin) -> dic
 
 
 @router.get("/{name}/budget")
-async def app_budget(name: str, session: Session, state: State, _: Admin) -> dict:
+async def app_budget(name: str, session: Session, state: State, _: Viewer) -> dict:
     """How much of a model's context this app's tool list takes, and which tools go unused.
 
     The tools are exactly what ``tools/list`` on ``/mcp`` gives the app (for
@@ -430,25 +430,25 @@ async def app_budget(name: str, session: Session, state: State, _: Admin) -> dic
 
 
 @router.patch("/{name}")
-async def change_app(name: str, body: AppPatch, session: Session, user: Admin) -> dict:
+async def change_app(name: str, body: AppPatch, session: Session, user: Editor) -> dict:
     """Change an app, or switch it off."""
     app = await _get(session, name)
     changes = body.model_dump(exclude_unset=True)
     for field, value in changes.items():
         setattr(app, field, value)
-    await record(session, actor=user, action="update", kind="app", name=name, after=changes)
+    await record(session, actor=user.name, action="update", kind="app", name=name, after=changes)
     await session.commit()
     return {"ok": True}
 
 
 @router.put("/{name}/rules")
-async def set_rules(name: str, rules: list[RuleIn], session: Session, user: Admin) -> dict:
+async def set_rules(name: str, rules: list[RuleIn], session: Session, user: Editor) -> dict:
     """Replace all rules of an app."""
     app = await _get(session, name)
     await _replace_rules(session, app, rules)
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="set-rules",
         kind="app",
         name=name,
@@ -460,7 +460,7 @@ async def set_rules(name: str, rules: list[RuleIn], session: Session, user: Admi
 
 @router.post("/{name}/keys", status_code=201)
 async def add_key(
-    name: str, body: KeyIn, response: Response, session: Session, state: State, user: Admin
+    name: str, body: KeyIn, response: Response, session: Session, state: State, user: Editor
 ) -> dict:
     """A second key, so keys can be changed without a gap. At most two per app."""
     app = await _get(session, name)
@@ -473,7 +473,12 @@ async def add_key(
         session, app.id, name=body.name or "new key", days=body.days
     )
     await record(
-        session, actor=user, action="add-key", kind="app", name=name, after={"prefix": row.prefix}
+        session,
+        actor=user.name,
+        action="add-key",
+        kind="app",
+        name=name,
+        after={"prefix": row.prefix},
     )
     servers = [r["server"] for r in await _rules_out(session, app)]
     await session.commit()
@@ -488,7 +493,7 @@ async def add_key(
 
 
 @router.delete("/{name}/keys/{key_id}")
-async def delete_key(name: str, key_id: str, session: Session, user: Admin) -> dict:
+async def delete_key(name: str, key_id: str, session: Session, user: Editor) -> dict:
     """Delete a key. Apps using it get 401 within seconds."""
     app = await _get(session, name)
     row = await session.get(ApiKey, key_id)
@@ -497,7 +502,7 @@ async def delete_key(name: str, key_id: str, session: Session, user: Admin) -> d
     await session.delete(row)
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="delete-key",
         kind="app",
         name=name,
@@ -508,18 +513,18 @@ async def delete_key(name: str, key_id: str, session: Session, user: Admin) -> d
 
 
 @router.delete("/{name}")
-async def delete_app(name: str, session: Session, user: Admin) -> dict:
+async def delete_app(name: str, session: Session, user: Editor) -> dict:
     """Delete an app, its rules and keys."""
     app = await _get(session, name)
     await session.delete(app)
-    await record(session, actor=user, action="delete", kind="app", name=name)
+    await record(session, actor=user.name, action="delete", kind="app", name=name)
     await session.commit()
     return {"ok": True}
 
 
 @router.post("/{name}/clients", status_code=201)
 async def add_client(
-    name: str, body: ClientIn, session: Session, state: State, user: Admin
+    name: str, body: ClientIn, session: Session, state: State, user: Editor
 ) -> dict:
     """Let this app call ``/mcp`` with company tokens issued to this client ID.
 
@@ -543,7 +548,7 @@ async def add_client(
     row.app_id = app.id
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="add-client",
         kind="app",
         name=name,
@@ -557,7 +562,7 @@ async def add_client(
 
 
 @router.delete("/{name}/clients/{client_row}")
-async def delete_client(name: str, client_row: str, session: Session, user: Admin) -> dict:
+async def delete_client(name: str, client_row: str, session: Session, user: Editor) -> dict:
     """Stop accepting this client ID's company tokens for the app. Takes seconds."""
     app = await _get(session, name)
     try:
@@ -569,7 +574,7 @@ async def delete_client(name: str, client_row: str, session: Session, user: Admi
     await session.delete(row)
     await record(
         session,
-        actor=user,
+        actor=user.name,
         action="delete-client",
         kind="app",
         name=name,
@@ -580,7 +585,7 @@ async def delete_client(name: str, client_row: str, session: Session, user: Admi
 
 
 @unknown_router.get("")
-async def unknown_clients(session: Session, state: State, _: Admin) -> list[dict]:
+async def unknown_clients(session: Session, state: State, _: Viewer) -> list[dict]:
     """Client IDs whose valid company tokens were refused because no app has them.
 
     Only the current company login's, newest first. Gateway copies keep at

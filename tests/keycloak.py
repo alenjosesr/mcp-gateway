@@ -16,7 +16,11 @@ container and this process. The realm ``acme``:
 * ``unknown-bot``: valid tokens, but no app has this client ID.
 * ``wrong-audience``: tokens without the gateway's audience.
 * ``short-lived``: tokens that expire after 2 seconds.
-* people: ``ada`` in ``support-leads``, ``bob`` in ``staff``.
+* ``console``: the console's own client for company login (authorization
+  code with PKCE S256 required, groups in the ID token), redirecting to any
+  ``http://localhost:<port>``, because each run's gateway port is random.
+* people: ``ada`` in ``support-leads``, ``bob`` in ``staff``, ``carol`` in
+  ``console-admins`` and ``dave`` in ``console-viewers``.
 
 The realm ``other`` has its own ``support-assistant`` with the same secret and
 audience, so only the issuer (and its keys) tell its tokens apart.
@@ -24,7 +28,9 @@ audience, so only the issuer (and its keys) tell its tokens apart.
 
 from __future__ import annotations
 
+import html
 import json
+import re
 import secrets
 import subprocess
 import tempfile
@@ -93,6 +99,38 @@ def _client(client_id: str, secret: str, *, lifespan: int | None = None, **mappe
     return client
 
 
+def _console_client(secret: str) -> dict:
+    """The console's client: code flow only, PKCE required, groups in the ID token."""
+    return {
+        "clientId": "console",
+        "enabled": True,
+        "publicClient": False,
+        "clientAuthenticatorType": "client-secret",
+        "secret": secret,
+        "standardFlowEnabled": True,
+        "directAccessGrantsEnabled": False,
+        "serviceAccountsEnabled": False,
+        "protocol": "openid-connect",
+        # Keycloak matches a trailing * as a prefix, so any local port is allowed.
+        "redirectUris": ["http://localhost:*"],
+        "attributes": {"pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "+"},
+        "protocolMappers": [
+            {
+                "name": "groups",
+                "protocol": "openid-connect",
+                "protocolMapper": "oidc-group-membership-mapper",
+                "config": {
+                    "claim.name": "groups",
+                    "full.path": "true",
+                    "id.token.claim": "true",
+                    "access.token.claim": "false",
+                    "userinfo.token.claim": "true",
+                },
+            }
+        ],
+    }
+
+
 def _person(username: str, password: str, groups: list[str]) -> dict:
     return {
         "username": username,
@@ -113,16 +151,24 @@ def realms(secret: str, password: str) -> list[dict]:
         "realm": "acme",
         "enabled": True,
         "accessTokenLifespan": 300,
-        "groups": [{"name": "support-leads"}, {"name": "staff"}],
+        "groups": [
+            {"name": "support-leads"},
+            {"name": "staff"},
+            {"name": "console-admins"},
+            {"name": "console-viewers"},
+        ],
         "clients": [
             _client("support-assistant", secret),
             _client("unknown-bot", secret),
             _client("wrong-audience", secret, audience=False),
             _client("short-lived", secret, lifespan=2),
+            _console_client(secret),
         ],
         "users": [
             _person("ada", password, ["/support-leads"]),
             _person("bob", password, ["/staff"]),
+            _person("carol", password, ["/console-admins"]),
+            _person("dave", password, ["/console-viewers"]),
             {
                 "username": "service-account-support-assistant",
                 "enabled": True,
@@ -223,6 +269,26 @@ class Keycloak:
             username=username,
             password=self.password,
         )
+
+    def sign_in(self, client: httpx2.Client, authorization_url: str, username: str) -> str:
+        """Log in on Keycloak's own login page, as a browser would; returns the redirect back."""
+        page = client.get(authorization_url)
+        assert page.status_code == 200, page.text[:500]
+        form = re.search(r'<form[^>]*id="kc-form-login"[^>]*>', page.text)
+        assert form, page.text[:500]
+        action = html.unescape(re.search(r'action="([^"]+)"', form.group(0)).group(1))
+        # Keycloak marks its cookies Secure even on http. Browsers still send them to
+        # 127.0.0.1 (a trustworthy origin); Python's cookie jar doesn't, so send them here.
+        jar = "; ".join(
+            f"{c.name}={c.value}" for c in client.cookies.jar if c.domain == "127.0.0.1"
+        )
+        answer = client.post(
+            action,
+            data={"username": username, "password": self.password, "credentialId": ""},
+            headers={"Cookie": jar},
+        )
+        assert answer.status_code == 302, answer.text[:500]
+        return answer.headers["location"]
 
     def close(self) -> None:
         """Remove the container and its volumes."""

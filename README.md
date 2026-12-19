@@ -197,6 +197,12 @@ checks without starting.
 | `MCPGW_OIDC_PERSON_CLAIM` | | `generic` only: the claim that marks a person, as `claim` or `claim=value` (for example `uid` or `idtyp=user`). Without it, no `generic` token is a person, so rules with groups match nobody |
 | `MCPGW_OIDC_CLIENT_ID_CLAIMS` | from the preset | Claims holding the client ID, comma separated, first found wins. Never `sub` |
 | `MCPGW_OIDC_GROUPS_CLAIM` | `groups` | Claim holding a person's groups. A namespaced name like `https://example.com/groups` works |
+| `MCPGW_UI_OIDC_CLIENT_ID` | | Company login for the console: the client ID of the console's own OIDC client. Needs `MCPGW_OIDC_ISSUER`, `MCPGW_OIDC_PRESET` and `MCPGW_ADMIN_GROUPS` (see below) |
+| `MCPGW_UI_OIDC_CLIENT_SECRET` | | That client's secret, when it is confidential. `MCPGW_UI_OIDC_CLIENT_SECRET_FILE` reads it from a file, such as a mounted secret |
+| `MCPGW_UI_OIDC_NAME` | `company login` | The name on the login button: "Sign in with *Acme*" |
+| `MCPGW_UI_OIDC_SCOPES` | `openid profile email` | Scopes the console asks for. Add `groups` if your login only sends groups for that scope (Okta) |
+| `MCPGW_ADMIN_GROUPS` | required with the console client | Groups whose people may change everything, comma separated, as the login sends them (Keycloak: `/console-admins`; Entra ID: the group's object ID). No default: the gateway doesn't start without it |
+| `MCPGW_VIEWER_GROUPS` | | Groups whose people may see everything except secrets and change nothing. Everyone else gets no access |
 | `MCPGW_LOG_PEOPLE` | `hash` | How the call log names the person behind a company token: `hash` (a keyed hash: the same person gets the same label on every copy, but it can't be turned back into a name), `id` (their `sub`) or `none` |
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
@@ -248,6 +254,71 @@ One issuer is accepted; multi-tenant logins are not supported. The keys are
 read from the login's discovery document, again every hour and when a token
 names a key the gateway doesn't know (at most every 30 s). The gateway
 reaches the login directly, not through `MCPGW_PROXY`.
+
+### Company login for the console
+
+People can sign in to the console with your company login instead of the
+local admin's password. It uses the authorization code flow with PKCE, and
+what each person may do follows their groups:
+
+- people in `MCPGW_ADMIN_GROUPS` are **admins**: they may change everything;
+- people in `MCPGW_VIEWER_GROUPS` are **viewers**: they see every page, but
+  every button that changes something is dimmed with "Viewers can't change
+  this", and the server refuses their changes (403) anyway;
+- anyone else gets a "You don't have access to this console yet" page, and
+  no session.
+
+The role is decided at each sign-in and kept for the session (8 hours, or
+until they log out). Changing `MCPGW_ADMIN_GROUPS` or `MCPGW_VIEWER_GROUPS`
+ends every company session at the next restart, so a removed group can't
+linger; removing a person from a group at the login takes effect at their next
+sign-in. Logging out ends the console session and, if the login supports it,
+sends the browser to the login's own logout.
+
+**The local admin stays.** The login page keeps a small *Local admin* link: the
+way in when the company login is down, with the password from
+`mcpgw admin-link`. Keep that password somewhere safe for that day.
+
+Nothing made for `/mcp` works on the console or its API (app keys and company
+tokens alike), and the console's session cookie never works on `/mcp`.
+
+Sessions are stored so that 1.1 copies can't read them: during a rolling
+upgrade or a rollback, a 1.1 copy shows the login page instead of taking a
+viewer for the admin ([docs/upgrading.md](docs/upgrading.md)).
+
+**Keycloak example.** In the realm the gateway already uses for
+`MCPGW_OIDC_ISSUER`, create a client for the console:
+
+| Setting | Value |
+|---|---|
+| Client ID | `mcp-gateway-console` |
+| Client authentication | On (confidential); copy the secret from *Credentials* |
+| Authentication flow | *Standard flow* only (no direct access grants, no service account) |
+| Valid redirect URIs | `https://gateway.example.com/api/auth/oidc/callback` |
+| Valid post logout redirect URIs | `https://gateway.example.com/login` |
+| Advanced > Proof Key for Code Exchange | `S256` |
+
+Then, under *Client scopes > mcp-gateway-console-dedicated > Add mapper > By
+configuration > Group Membership*: token claim name `groups`, *Full group path*
+on, *Add to ID token* on. Create the groups `console-admins` and
+`console-viewers` and put people in them. Then:
+
+```sh
+MCPGW_OIDC_ISSUER=https://sso.example.com/realms/acme
+MCPGW_OIDC_PRESET=keycloak
+MCPGW_UI_OIDC_CLIENT_ID=mcp-gateway-console
+MCPGW_UI_OIDC_CLIENT_SECRET_FILE=/run/secrets/mcpgw/console-client-secret
+MCPGW_UI_OIDC_NAME=Acme
+MCPGW_ADMIN_GROUPS=/console-admins
+MCPGW_VIEWER_GROUPS=/console-viewers
+```
+
+The redirect URI is `MCPGW_UI_URL` (by default the public URL) plus
+`/api/auth/oidc/callback`. Other logins work the same way: register a web
+application with that redirect URI, and make sure its ID token (or, failing
+that, its userinfo answer) carries the groups claim (`MCPGW_OIDC_GROUPS_CLAIM`).
+In Entra ID, turn on *groups* in the token configuration and use the groups'
+object IDs; in Okta, add a groups claim to the ID token.
 
 **Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus
 metrics at `/metrics` (`mcpgw_calls_total`, `mcpgw_call_duration_seconds`,
@@ -309,7 +380,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request, and
 
 The integration tests start their own Postgres container (in memory, removed
 afterwards) and run two gateway copies as separate processes. Each of the
-seven rules in ADR section 22 has its own test.
+seven rules in ADR section 22 has its own test. The company login tests start
+a Keycloak container (`quay.io/keycloak/keycloak`) with a throwaway realm; the
+browser test of the console's company login also needs the built UI
+(`make ui`) and Google Chrome, and is skipped without them.
 
 What failed while building this, why, and what we changed is in the
 [build log](docs/build-log.md). Read it before changing renewal, health checks

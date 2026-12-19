@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from mcpgw import approvals
-from mcpgw.api.deps import Admin, Session, State
+from mcpgw.api.deps import Editor, Session, State, Viewer
 from mcpgw.db.models import App, Rule, Server, ToolDefinition
 from mcpgw.names import name_problem
 from mcpgw.registry.changes import record
@@ -58,7 +58,7 @@ async def _taken_names(session, server_id, original_name: str) -> set[str]:
 
 
 @router.get("/approvals")
-async def list_approvals(session: Session, _: Admin) -> list[dict]:
+async def list_approvals(session: Session, _: Viewer) -> list[dict]:
     """Pending definitions, each with the approved one it would replace."""
     pending = (
         await session.scalars(
@@ -137,21 +137,21 @@ async def _decide(session, definition_id: str, state: str, user: str, body: Deci
 
 
 @router.post("/approvals/{definition_id}/approve")
-async def approve(definition_id: str, body: Decision, session: Session, user: Admin) -> dict:
+async def approve(definition_id: str, body: Decision, session: Session, user: Editor) -> dict:
     """Approve a definition. Apps whose rules cover the tool get it at once."""
-    return await _decide(session, definition_id, "approved", user, body)
+    return await _decide(session, definition_id, "approved", user.name, body)
 
 
 @router.post("/approvals/{definition_id}/reject")
-async def reject(definition_id: str, session: Session, user: Admin) -> dict:
+async def reject(definition_id: str, session: Session, user: Editor) -> dict:
     """Keep a definition hidden."""
-    return await _decide(session, definition_id, "rejected", user, Decision())
+    return await _decide(session, definition_id, "rejected", user.name, Decision())
 
 
 @router.post("/tools/{definition_id}/withdraw")
-async def withdraw(definition_id: str, session: Session, user: Admin) -> dict:
+async def withdraw(definition_id: str, session: Session, user: Editor) -> dict:
     """Withdraw an approval. Apps lose the tool unless another approved definition is offered."""
-    return await _decide(session, definition_id, "rejected", user, Decision())
+    return await _decide(session, definition_id, "rejected", user.name, Decision())
 
 
 async def _waiting_definitions(session, keys: set[tuple]) -> dict[tuple, dict]:
@@ -177,7 +177,7 @@ async def _waiting_definitions(session, keys: set[tuple]) -> dict[tuple, dict]:
 
 
 @router.get("/tools")
-async def list_tools(state: State, session: Session, _: Admin) -> list[dict]:
+async def list_tools(state: State, session: Session, _: Viewer) -> list[dict]:
     """Every tool apps might see, and which apps can call it ("who can call delete_ticket?").
 
     A tool waiting for review has no approved definition yet; it shows the pending one,

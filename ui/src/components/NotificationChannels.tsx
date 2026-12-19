@@ -63,7 +63,7 @@ export function NotificationChannels() {
         id="notifications-title"
         aside={
           channels.length > 0 && (
-            <Button size="sm" onClick={() => setAdding(true)}>
+            <Button size="sm" onClick={() => setAdding(true)} edits>
               Add channel
             </Button>
           )
@@ -81,7 +81,7 @@ export function NotificationChannels() {
         <Empty
           title="Nobody hears about changes yet"
           text="A changed tool waits in Approvals until someone opens the console. Add a Slack or webhook channel so reviewers hear about it, and about servers that stop working."
-          action={{ label: "Add channel", onClick: () => setAdding(true) }}
+          action={{ label: "Add channel", onClick: () => setAdding(true) , edits: true }}
         />
       ) : (
         <ul className="stagger grid gap-3">
@@ -167,8 +167,8 @@ function ChannelRow({ c, events, onEdit, onDelete }: { c: NotifyChannel; events:
         }
         aside={
           <div className="flex flex-none basis-full items-center justify-end gap-2 sm:basis-auto">
-            <Switch checked={c.enabled} onChange={(on) => toggle.mutate(on)} label={`Send to ${c.name}`} disabled={toggle.isPending} />
-            <Button variant="quiet" size="sm" onClick={() => test.mutate()} busy={test.isPending}>
+            <Switch checked={c.enabled} onChange={(on) => toggle.mutate(on)} label={`Send to ${c.name}`} disabled={toggle.isPending} edits />
+            <Button variant="quiet" size="sm" onClick={() => test.mutate()} busy={test.isPending} edits>
               Send test
             </Button>
           </div>
@@ -221,10 +221,10 @@ function ChannelRow({ c, events, onEdit, onDelete }: { c: NotifyChannel; events:
           )}
         </div>
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="quiet" size="sm" onClick={onEdit}>
+          <Button variant="quiet" size="sm" onClick={onEdit} edits>
             Edit
           </Button>
-          <Button variant="danger" size="sm" onClick={onDelete}>
+          <Button variant="danger" size="sm" onClick={onDelete} edits>
             Delete
           </Button>
         </div>
@@ -324,7 +324,7 @@ function ChannelDialog({ events, channel, onClose }: { events: NotificationsPage
           <Button variant="quiet" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" form="channel-form" busy={save.isPending} disabled={!ready}>
+          <Button type="submit" form="channel-form" busy={save.isPending} disabled={!ready} edits>
             {channel ? "Save" : "Save channel"}
           </Button>
         </>

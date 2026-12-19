@@ -4,12 +4,16 @@ Why this exists: ADR section 10. App keys are shown once and stored as a hash.
 The local admin has a scrypt password with limited attempts, and
 ``mcpgw admin-link`` always works as the way back in. Attempts are limited per
 client address, so a stranger's wrong guesses never lock the admin out. UI logins last 8 hours,
-are stored as hashes, and can be ended. The admin API never accepts anything
+are stored as hashes, and can be ended. Each session has a role (``admin`` or
+``viewer``) and the method it came from: the local admin's password, or the
+company login (``mcpgw.console_login``). The admin API never accepts anything
 made for ``/mcp``: it only reads the UI session cookie.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import math
 import time
 from collections.abc import Callable
@@ -23,6 +27,11 @@ from mcpgw.crypto import hash_password, new_token, token_hash, verify_password
 from mcpgw.db.models import AdminUser, ApiKey, UiSession
 
 APP_KEY_PREFIX = "mgw_"
+#: Sessions are stored under an HMAC of the cookie with this label, not the
+#: plain SHA-256 that 1.1 uses. 1.1 knows only admin sessions and treats every
+#: row it finds as the admin, so it must never find a release 2 session (a
+#: company viewer's would be admin there). See docs/upgrading.md.
+SESSION_HASH_LABEL = b"mcpgw ui session v2"
 SESSION_HOURS = 8
 LINK_MINUTES = 15
 MIN_PASSWORD = 12
@@ -179,33 +188,63 @@ async def check_password(
     return row.username
 
 
-async def start_session(session: AsyncSession, username: str) -> str:
-    """Create a UI session; returns the cookie value. Only its hash is stored."""
+def session_hash(token: str) -> str:
+    """How a session cookie is stored: 64 hex characters, never what 1.1 looks up."""
+    return hmac.new(SESSION_HASH_LABEL, token.encode(), hashlib.sha256).hexdigest()
+
+
+def _session_hashes(token: str) -> tuple[str, str]:
+    """This release's hash, and 1.1's for a session a 1.1 copy made (always the local admin)."""
+    return session_hash(token), token_hash(token)
+
+
+async def start_session(
+    session: AsyncSession,
+    username: str,
+    *,
+    role: str = "admin",
+    method: str = "password",
+    display_name: str | None = None,
+    roles_digest: str | None = None,
+) -> str:
+    """Create a UI session; returns the cookie value. Only its hash is stored.
+
+    The defaults are the local admin's. A company login passes the role it
+    decided, its display name, and ``roles_digest`` (see ``UiSession``).
+    """
     token = new_token(nbytes=32)
     session.add(
         UiSession(
-            id_hash=token_hash(token),
+            id_hash=session_hash(token),
             username=username,
+            role=role,
+            method=method,
+            display_name=display_name,
+            roles_digest=roles_digest,
             expires_at=datetime.now(UTC) + timedelta(hours=SESSION_HOURS),
         )
     )
     return token
 
 
-async def session_user(session: AsyncSession, token: str | None) -> str | None:
-    """The username behind a session cookie, or ``None``."""
+async def session_row(session: AsyncSession, token: str | None) -> UiSession | None:
+    """The live session behind a cookie, or ``None``."""
     if not token:
         return None
-    row = await session.scalar(select(UiSession).where(UiSession.id_hash == token_hash(token)))
+    row = await session.scalar(
+        select(UiSession).where(UiSession.id_hash.in_(_session_hashes(token))).limit(1)
+    )
     if row is None or row.expires_at < datetime.now(UTC):
         return None
-    return row.username
+    return row
 
 
 async def end_session(session: AsyncSession, token: str | None) -> None:
     """Log out."""
     if token:
-        await session.execute(delete(UiSession).where(UiSession.id_hash == token_hash(token)))
+        await session.execute(
+            delete(UiSession).where(UiSession.id_hash.in_(_session_hashes(token)))
+        )
 
 
 async def end_all_sessions(session: AsyncSession) -> None:
