@@ -305,7 +305,8 @@ class GatewayTool(ProxyTool):
     def _unavailable(tool: ToolSnap, server: ServerSnap) -> errors.Refused:
         last_error = next((c.last_error for c in server.copies if c.last_error), None)
         match tool.state:
-            case "needs_review":
+            case "needs_review" | "rejected":
+                # The same words for both: a rejected tool is refused as before.
                 return errors.needs_review(tool.exposed_name)
             case "sign_in_failed":
                 return errors.sign_in_failed(server.name, last_error)

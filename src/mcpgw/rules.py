@@ -79,6 +79,7 @@ def explain(snapshot: Snapshot, app_id, tool_name: str) -> list[dict[str, str | 
     texts = {
         "ok": (True, "An approved definition is offered by a working server copy"),
         "needs_review": (False, "The tool is waiting for approval"),
+        "rejected": (False, "The tool's definition was rejected or its approval withdrawn"),
         "server_down": (False, f"No working copy of {tool.server}"),
         "sign_in_failed": (False, f"The gateway can't sign in to {tool.server}"),
         "blocked": (

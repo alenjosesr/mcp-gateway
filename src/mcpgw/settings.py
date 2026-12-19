@@ -20,6 +20,16 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _DURATION = re.compile(r"^\s*(\d+)\s*(ms|s|m|h)?\s*$")
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# Settings whose value is never printed in an error: addresses can carry a
+# password (postgresql://user:password@host), and secrets are secrets.
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,30}")
+_HIDDEN = re.compile(r"(url|proxy|endpoint|secret|token|password|key)s?$", re.IGNORECASE)
+
+
+def _scheme(url: str) -> str:
+    """Only the scheme of ``url``, safe to print, or "no scheme"."""
+    scheme = url.partition("://")[0] if "://" in url else ""
+    return f"{scheme}://…" if _SCHEME.fullmatch(scheme) else "no scheme"
 
 
 def parse_duration(value: str | int | float | timedelta) -> timedelta:
@@ -42,6 +52,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MCPGW_", extra="ignore")
 
     database_url: str = Field(description="Postgres address, postgresql://user:pass@host/db")
+    database_url_file: Path | None = Field(
+        default=None,
+        description="File holding the Postgres address instead (a mounted Secret)",
+    )
     encryption_keys_file: Path = Field(description="File with one Fernet key per line")
     public_url: str = "http://localhost:8080"
     ui_url: str | None = None
@@ -90,6 +104,22 @@ class Settings(BaseSettings):
         description="Local setup only: sample servers the add-server form offers, as JSON",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _url_from_file(cls, data: object) -> object:
+        """Read ``MCPGW_DATABASE_URL_FILE``, so the password needn't be in the environment."""
+        if not isinstance(data, dict) or not data.get("database_url_file"):
+            return data
+        if data.get("database_url"):
+            raise ValueError("set MCPGW_DATABASE_URL or MCPGW_DATABASE_URL_FILE, not both")
+        path = Path(data["database_url_file"])
+        try:
+            url = path.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            reason = error.strerror
+            raise ValueError(f"MCPGW_DATABASE_URL_FILE: can't read {path}: {reason}") from None
+        return {**data, "database_url": url}
+
     @field_validator(
         "max_stale", "reload_interval", "health_interval", "tools_interval", "drain", mode="before"
     )
@@ -131,7 +161,9 @@ class Settings(BaseSettings):
     @classmethod
     def _asyncpg_url(cls, value: str) -> str:
         if not value.startswith(("postgresql://", "postgresql+asyncpg://", "postgres://")):
-            raise ValueError(f"expected a postgresql:// address, found {value.split(':')[0]}://…")
+            raise ValueError(
+                f"expected a postgresql:// address, found {_scheme(value)} (value hidden)"
+            )
         return value
 
     @model_validator(mode="after")
@@ -147,7 +179,9 @@ class Settings(BaseSettings):
         for name, url in (("MCPGW_PUBLIC_URL", self.public_url), ("MCPGW_UI_URL", self.ui_url)):
             parts = urlsplit(url)
             if parts.scheme not in ("http", "https") or not parts.hostname:
-                raise ValueError(f"{name} must be an http(s) address, found {url!r}")
+                raise ValueError(
+                    f"{name} must be an http(s) address, found {_scheme(url)} (value hidden)"
+                )
             if parts.scheme == "http" and parts.hostname not in _LOCAL_HOSTS:
                 raise ValueError(
                     f"{name} uses plain HTTP for {parts.hostname!r}. App keys and passwords "
@@ -218,7 +252,16 @@ def explain(error: ValidationError) -> str:
     for item in error.errors():
         name = "MCPGW_" + "_".join(str(p) for p in item["loc"]).upper() if item["loc"] else ""
         found = item.get("input")
-        found_text = "" if found is None or isinstance(found, dict) else f" (found {found!r})"
+        # Never echo an address or a secret, not even redacted: a password
+        # may hold any character, so no pattern finds it reliably.
+        hide = (
+            found is None
+            or isinstance(found, dict)
+            or _HIDDEN.search(name)
+            or "://" in str(found)
+            or "@" in str(found)
+        )
+        found_text = "" if hide else f" (found {found!r})"
         lines.append(f"  {name}: {item['msg']}{found_text}".replace("Value error, ", ""))
     return "\n".join(lines)
 

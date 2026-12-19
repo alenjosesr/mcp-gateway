@@ -19,6 +19,10 @@
 #
 # The sample credentials below are for this local setup only.
 
+# A fixed project name, so every command finds the same stack. A second clone
+# on this computer would take over this one's containers and data: give it its
+# own COMPOSE_PROJECT_NAME and ports (MCPGW_HTTP_PORT, SAMPLE_TOKENS_PORT,
+# SAMPLE_TICKETS_PORT). See "A second copy" in the README.
 name: mcp-gateway
 
 x-gateway-env: &gateway-env

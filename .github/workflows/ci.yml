@@ -79,3 +79,74 @@ jobs:
       - name: Remove the stack
         if: always()
         run: make down-e2e
+
+  kubernetes:
+    name: Kubernetes (kind) end-to-end tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [lint]
+    env:
+      KIND_VERSION: v0.33.0
+      KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+      KUBECONFORM_VERSION: v0.8.0
+      KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+      # OpenShift's own kinds (Route) aren't CRDs, so the catalog keeps their
+      # schemas per OpenShift version. Pinned to one commit.
+      OPENSHIFT_SCHEMAS: https://raw.githubusercontent.com/datreeio/CRDs-catalog/3b743852b824013b4c6f16fbe7668882adb3e9af/openshift/v4.15-strict
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked
+      - name: Install kind and kubeconform (pinned, checksums checked)
+        run: |
+          bin="$RUNNER_TEMP/bin"; mkdir -p "$bin"
+          curl -fsSLo "$bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  $bin/kind" | sha256sum -c -
+          chmod +x "$bin/kind"
+          curl -fsSLo "$RUNNER_TEMP/kubeconform.tar.gz" "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz"
+          echo "$KUBECONFORM_SHA256  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$bin" kubeconform
+          echo "$bin" >> "$GITHUB_PATH"
+      # OpenShift is checked here only, not on a real cluster (deploy/README.md).
+      - name: Validate every overlay against the API schemas
+        run: |
+          for overlay in kubernetes openshift dev; do
+            echo "deploy/overlays/$overlay"
+            kubectl kustomize "deploy/overlays/$overlay" | kubeconform -strict -summary \
+              -kubernetes-version 1.34.0 -schema-location default \
+              -schema-location "$OPENSHIFT_SCHEMAS/{{.ResourceKind}}_{{.Group}}_{{.ResourceAPIVersion}}.json" -
+          done
+      - run: kind create cluster --name mcpgw --wait 120s
+      - run: make image CONTAINER=docker
+      - run: kind load docker-image --name mcpgw localhost/mcp-gateway:dev localhost/mcp-gateway-samples:dev
+      - name: Apply the dev overlay and wait for it
+        run: |
+          kubectl apply -k deploy/overlays/dev
+          for d in postgres tokens tickets docs control; do
+            kind=deploy; [ "$d" = postgres ] && kind=statefulset
+            kubectl -n mcpgw rollout status "$kind/$d" --timeout=5m
+          done
+          # The autoscaler raises the gateway to its minimum of 2 copies.
+          kubectl -n mcpgw wait deploy/gateway --for=jsonpath='{.status.readyReplicas}'=2 --timeout=5m
+      - name: End-to-end tests through port-forwards
+        run: |
+          k="kubectl -n mcpgw"
+          pods=($($k get pods -l app.kubernetes.io/component=gateway --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}'))
+          # Each gateway copy on its own port, so the tests can tell them apart.
+          $k port-forward "pod/${pods[0]}" 18080:8080 &
+          $k port-forward "pod/${pods[1]}" 18082:8080 &
+          $k port-forward svc/control 18081:8080 &
+          $k port-forward svc/tokens 19000:9000 &
+          sleep 3
+          MCPGW_E2E_URL=http://localhost:18080 MCPGW_E2E_URL_2=http://localhost:18082 \
+          MCPGW_E2E_API_URL=http://localhost:18081 MCPGW_E2E_TOKENS=http://127.0.0.1:19000 \
+          MCPGW_E2E_COPIES="${pods[0]},${pods[1]}" \
+          MCPGW_E2E_EXEC="kubectl -n mcpgw exec deploy/control -c control --" \
+            uv run pytest tests/e2e -m e2e -q -rs
+      - name: Cluster state
+        if: failure()
+        run: |
+          kubectl -n mcpgw get pods,events -o wide
+          kubectl -n mcpgw logs -l app.kubernetes.io/name=mcp-gateway --all-containers --prefix --tail 100

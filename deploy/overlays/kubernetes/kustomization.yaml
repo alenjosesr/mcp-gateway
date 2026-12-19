@@ -1,0 +1,16 @@
+# Plain Kubernetes: the base plus an Ingress for the public address.
+#   kubectl apply -n mcp-gateway -k deploy/overlays/kubernetes
+# Change mcp.example.com here and in ingress.yaml to your host first, and set
+# your image (see deploy/README.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - ingress.yaml
+
+configMapGenerator:
+  - name: mcp-gateway
+    behavior: merge
+    literals:
+      - MCPGW_PUBLIC_URL=https://mcp.example.com

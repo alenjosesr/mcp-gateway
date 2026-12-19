@@ -6,6 +6,7 @@ import type { AppSummary } from "../api/types";
 import { Table, Td, Th } from "../components/Table";
 import { Empty, ErrorBox, PageHeader } from "../components/ui/feedback";
 import { Badge, ButtonLink, Dot, LoadingRows, Panel } from "../components/ui/primitives";
+import { approxTokens, LEVEL } from "../lib/budget";
 import { ago } from "../lib/format";
 import { LIVE } from "../lib/live";
 
@@ -31,6 +32,7 @@ export function AppsPage() {
                 <Th>Name</Th>
                 <Th>State</Th>
                 <Th>May use</Th>
+                <Th>Context</Th>
                 <Th>Limit</Th>
                 <Th>Last call</Th>
               </tr>
@@ -58,6 +60,18 @@ export function AppsPage() {
                         ))}
                       </ul>
                     )}
+                  </Td>
+                  <Td>
+                    <Badge
+                      tone={a.budget.level === "ok" ? "neutral" : LEVEL[a.budget.level].tone}
+                      title={`${LEVEL[a.budget.level].label}: ${a.budget.tools} tools, about ${a.budget.tokens.toLocaleString()} tokens of tool definitions (an estimate) in the model's context.`}
+                    >
+                      {a.budget.level !== "ok" && <Dot tone={LEVEL[a.budget.level].tone} />}
+                      <span className="tabular-nums">
+                        {a.budget.tools} {a.budget.tools === 1 ? "tool" : "tools"} · {approxTokens(a.budget.tokens)}
+                      </span>
+                      {a.budget.level !== "ok" && <span className="visually-hidden">, {LEVEL[a.budget.level].label.toLowerCase()}</span>}
+                    </Badge>
                   </Td>
                   <Td className="tabular-nums text-muted">{a.calls_per_minute} / min</Td>
                   <Td>
