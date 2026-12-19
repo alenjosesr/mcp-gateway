@@ -75,8 +75,37 @@ def _jwt_exp(token: str) -> datetime | None:
         padded = parts[1] + "=" * (-len(parts[1]) % 4)
         exp = json.loads(base64.urlsafe_b64decode(padded)).get("exp")
         return datetime.fromtimestamp(float(exp), UTC) if exp else None
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError, OSError):
         return None
+
+
+def _expiry(settings: ServiceTokenSettings, body: Any, now: datetime) -> datetime | None:
+    """When the token expires, from the field the settings name; ``None`` if there is none.
+
+    Raises ``FetchError`` for a value we can't read, such as ``"3600s"``, so the
+    failure is stored with a backoff like any other failed fetch. A date without
+    an offset is taken as UTC: a naive datetime would break every later
+    comparison with ``datetime.now(UTC)``.
+    """
+    fields = settings.response
+    field, raw = None, None
+    try:
+        if fields.expires_in and isinstance(_dig(body, fields.expires_in), int | float | str):
+            field, raw = fields.expires_in, _dig(body, fields.expires_in)
+            return now + timedelta(seconds=float(raw))
+        if fields.expires_in_ms and _dig(body, fields.expires_in_ms) is not None:
+            field, raw = fields.expires_in_ms, _dig(body, fields.expires_in_ms)
+            return now + timedelta(milliseconds=float(raw))
+        if fields.expires_at and _dig(body, fields.expires_at):
+            field, raw = fields.expires_at, _dig(body, fields.expires_at)
+            if isinstance(raw, int | float):
+                return datetime.fromtimestamp(float(raw), UTC)
+            parsed = datetime.fromisoformat(str(raw))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    except (ValueError, TypeError, OverflowError, OSError):
+        shown = str(raw)[:40]
+        raise FetchError(f"can't read when the token expires: '{field}' is {shown!r}") from None
+    return None
 
 
 def read_answer(settings: ServiceTokenSettings, body: Any, now: datetime) -> Fetched:
@@ -86,20 +115,7 @@ def read_answer(settings: ServiceTokenSettings, body: Any, now: datetime) -> Fet
         message = _dig(body, "error_description") or _dig(body, "error") or _dig(body, "message")
         hint = f": {message}" if message else ""
         raise FetchError(f"the answer has no token at '{settings.response.token}'{hint}")
-    expires_at: datetime | None = None
-    fields = settings.response
-    if fields.expires_in and isinstance(_dig(body, fields.expires_in), int | float | str):
-        expires_at = now + timedelta(seconds=float(_dig(body, fields.expires_in)))
-    elif fields.expires_in_ms and _dig(body, fields.expires_in_ms) is not None:
-        expires_at = now + timedelta(milliseconds=float(_dig(body, fields.expires_in_ms)))
-    elif fields.expires_at and _dig(body, fields.expires_at):
-        raw = _dig(body, fields.expires_at)
-        expires_at = (
-            datetime.fromtimestamp(float(raw), UTC)
-            if isinstance(raw, int | float)
-            else datetime.fromisoformat(str(raw))
-        )
-    expires_at = expires_at or _jwt_exp(token)
+    expires_at = _expiry(settings, body, now) or _jwt_exp(token)
     expires_at = expires_at or now + timedelta(seconds=settings.default_lifetime_s)
     return Fetched(token=Secret(token), issued_at=now, expires_at=expires_at)
 
