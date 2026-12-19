@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Query
-from sqlalchemy import func, select, text
+from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import func, select, text, tuple_
 
 from mcpgw import budget, latency
 from mcpgw.api.deps import Session, State, Viewer
@@ -45,6 +46,24 @@ _ERRORS = (
 )
 
 
+def _cursor(ts: datetime, call_id: uuid.UUID) -> str:
+    """The opaque "next page" token: the last row's time and ID, URL-safe."""
+    return base64.urlsafe_b64encode(f"{ts.isoformat()}|{call_id}".encode()).decode().rstrip("=")
+
+
+def _after(cursor: str) -> tuple[datetime, uuid.UUID]:
+    """Read a token from ``_cursor``; anything else is the caller's mistake (400)."""
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        ts, call_id = raw.split("|")
+        when = datetime.fromisoformat(ts)
+        if when.tzinfo is None:
+            raise ValueError("no time zone")
+        return when, uuid.UUID(call_id)
+    except ValueError:  # bad base64, text, time or ID all raise ValueError
+        raise HTTPException(400, "This cursor isn't one the gateway gave out.") from None
+
+
 @router.get("/activity/calls")
 async def calls(
     session: Session,
@@ -56,13 +75,18 @@ async def calls(
     result: str | None = None,
     call: uuid.UUID | None = None,
     before: datetime | None = None,
-    limit: int = Query(default=100, le=500),
-) -> list[dict]:
-    """The newest calls, with filters. Arguments and results are never stored.
+    cursor: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict:
+    """The newest calls, with filters, one page at a time. Arguments and results are never stored.
 
     ``call`` is one call's ID, for Try it's link to the row of the run it made.
+    Pages run newest first, ordered by time and then ID, so calls logged in the
+    same instant keep a fixed order. ``next`` is the cursor for the following
+    page, or null on the last one. A cursor points just past the last row
+    shown (keyset paging), so calls arriving meanwhile don't shift later pages.
     """
-    query = select(CallLog).order_by(CallLog.ts.desc()).limit(limit)
+    query = select(CallLog).order_by(CallLog.ts.desc(), CallLog.id.desc()).limit(limit + 1)
     if call:
         query = query.where(CallLog.id == call)
     for column, value in (
@@ -75,28 +99,35 @@ async def calls(
             query = query.where(column == value)
     if before:
         query = query.where(CallLog.ts < before)
+    if cursor:
+        query = query.where(tuple_(CallLog.ts, CallLog.id) < tuple_(*_after(cursor)))
     rows = (await session.scalars(query)).all()
-    return [
-        {
-            "ts": r.ts,
-            "id": str(r.id),
-            "app": r.app,
-            # The person behind a company token, as MCPGW_LOG_PEOPLE names them.
-            "person": r.person,
-            # "try_it": an admin ran it from the console; then ``person`` is that admin.
-            "via": r.via,
-            "server": r.server,
-            "tool": r.tool,
-            "result": r.result,
-            "detail": r.detail,
-            "duration_ms": r.duration_ms,
-            "gateway_copy": r.gateway_copy,
-            "trace_id": r.trace_id,
-            # A link to the trace in the company's tool (MCPGW_TRACE_LINK), if set.
-            "trace_url": state.settings.trace_url(r.trace_id),
-        }
-        for r in rows
-    ]
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "items": [
+            {
+                "ts": r.ts,
+                "id": str(r.id),
+                "app": r.app,
+                # The person behind a company token, as MCPGW_LOG_PEOPLE names them.
+                "person": r.person,
+                # "try_it": an admin ran it from the console; then ``person`` is that admin.
+                "via": r.via,
+                "server": r.server,
+                "tool": r.tool,
+                "result": r.result,
+                "detail": r.detail,
+                "duration_ms": r.duration_ms,
+                "gateway_copy": r.gateway_copy,
+                "trace_id": r.trace_id,
+                # A link to the trace in the company's tool (MCPGW_TRACE_LINK), if set.
+                "trace_url": state.settings.trace_url(r.trace_id),
+            }
+            for r in rows
+        ],
+        "next": _cursor(rows[-1].ts, rows[-1].id) if more else None,
+    }
 
 
 @router.get("/activity/changes")

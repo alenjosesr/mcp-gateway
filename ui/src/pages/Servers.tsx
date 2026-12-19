@@ -46,7 +46,7 @@ export function ServersPage() {
             <tbody className="stagger">
               {servers.data?.map((s, i) => (
                 <tr key={s.name} style={{ ["--i" as string]: i }} className="hover:bg-[var(--row-hover)]">
-                  <Td>
+                  <Td primary>
                     <Link to={`/servers/${s.name}`} className="font-mono font-medium text-ink hover:text-accent-ink hover:underline">
                       {s.name}
                     </Link>

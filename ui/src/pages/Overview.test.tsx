@@ -60,3 +60,15 @@ it("points a failing notification channel to Settings > Notifications", async ()
   expect(item.textContent).toContain("don't arrive");
   expect(item.querySelector(".dot")?.className).toContain("text-bad");
 });
+
+it("puts each item's button under its text on a phone, beside it from 640 px", async () => {
+  const needs = [{ kind: "approvals", text: "2 tool definitions wait for review", link: "/approvals" }];
+  fakeBackend({ "GET /api/overview": { ...OVERVIEW, needs_you: needs }, "GET /api/activity/stats": stats(0) });
+  renderPage(<OverviewPage />, { path: "/", url: "/" });
+  const item = (await screen.findByText(/wait for review/)).closest("li")!;
+  const below = within(item).getByRole("link", { name: "Review" }).parentElement!;
+  expect(below.hasAttribute("data-aside-below")).toBe(true);
+  // Full width (so on its own line) under 640 px, its natural width beside the text above.
+  expect(below.className.split(" ")).toEqual(expect.arrayContaining(["basis-full", "sm:basis-auto"]));
+  expect(below.parentElement!.className).toContain("flex-wrap");
+});

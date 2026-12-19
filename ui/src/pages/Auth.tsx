@@ -13,6 +13,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import type { AuthState } from "../api/types";
 import { ErrorBox, Notice } from "../components/ui/feedback";
+import { Chevron } from "../components/ui/overlay";
 import { Button, buttonClass, Field, Input } from "../components/ui/primitives";
 
 function AuthShell({ title, intro, children }: { title: string; intro: ReactNode; children: ReactNode }) {
@@ -181,13 +182,17 @@ export function LoginPage({ companyLogin = null, setupNeeded = false }: { compan
             {!setupNeeded && <PasswordForm autoFocus />}
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => setLocalAdmin(true)}
-            className="text-[12.5px] text-muted underline-offset-2 hover:text-ink hover:underline"
-          >
-            Local admin
-          </button>
+          <p className="flex flex-wrap items-center gap-x-2 text-[12.5px] text-faint">
+            <button
+              type="button"
+              onClick={() => setLocalAdmin(true)}
+              className="group inline-flex items-center gap-1 rounded-md py-1 text-[13px] font-medium text-muted hover:text-ink"
+            >
+              <Chevron className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+              Local admin
+            </button>
+            <span>if {companyLogin} is down</span>
+          </p>
         )}
       </div>
     </AuthShell>
