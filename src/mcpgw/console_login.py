@@ -131,6 +131,23 @@ def _subject(sub: str) -> str:
     return "sub:" + hashlib.sha256(sub.encode()).hexdigest()[:40]
 
 
+def person_name(claims: dict[str, Any]) -> str:
+    """The name a session and the change log keep: a readable label and ``sub``.
+
+    ``preferred_username`` and an unverified ``email`` can be changed by the
+    person at some providers, so on their own they would let one person act
+    under another's name. ``sub`` is fixed per person, so it is always part of
+    the name: ``carol (f1c3…)``. That also keeps a company user called
+    ``admin`` apart from the local admin.
+    """
+    subject = _subject(claims["sub"])
+    email = _text(claims.get("email")) if claims.get("email_verified") is True else None
+    label = _text(claims.get("preferred_username")) or email
+    if not label or label == subject:
+        return subject
+    return f"{label[: MAX_ID - len(subject) - 3]} ({subject})"
+
+
 class ConsoleLogin:
     """Company login for the console, built from the settings once per process."""
 
@@ -237,13 +254,7 @@ class ConsoleLogin:
         tokens = await self._exchange(metadata, code, flow.verifier)
         claims = await self.check_id_token(tokens.get("id_token"), flow.nonce)
         groups = await self._groups(metadata, claims, tokens.get("access_token"))
-        username = (
-            _text(claims.get("preferred_username"))
-            or _text(claims.get("email"))
-            or _subject(claims["sub"])
-        )
-        if username.casefold() == "admin":
-            username = f"{username} (company login)"  # never mistaken for the local admin
+        username = person_name(claims)
         display = _text(claims.get("name")) or username
         role = role_for(groups, self.admin_groups, self.viewer_groups)
         if role is None:

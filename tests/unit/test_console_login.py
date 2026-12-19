@@ -212,7 +212,11 @@ async def test_admin_signs_in_and_the_code_is_exchanged_with_the_verifier(tmp_pa
     query, cookie = await begin(console)
     login.claims = {"nonce": query["nonce"]}
     person = await console.finish({"code": "c-1", "state": query["state"]}, cookie)
-    assert (person.username, person.display_name, person.role) == ("carol", "Carol Test", "admin")
+    assert (person.username, person.display_name, person.role) == (
+        "carol (u-1)",
+        "Carol Test",
+        "admin",
+    )
     exchange = next(r for r in login.requests if r.url.path.endswith("/token"))
     form = parse_qs(exchange.content.decode())
     assert form["grant_type"] == ["authorization_code"] and form["code"] == ["c-1"]
@@ -342,8 +346,27 @@ async def test_groups_from_userinfo_when_the_id_token_has_none(tmp_path, login):
 
 
 async def test_a_company_user_called_admin_is_not_the_local_admin(tmp_path, login):
-    person = await finish(make(tmp_path, login), login, preferred_username="Admin")
-    assert person.username == "Admin (company login)"
+    person = await finish(make(tmp_path, login), login, preferred_username="admin")
+    assert person.username == "admin (u-1)"
+
+
+async def test_the_name_always_carries_the_fixed_subject(tmp_path, login):
+    console = make(tmp_path, login)
+    carol = await finish(console, login)
+    assert (carol.username, carol.display_name) == ("carol (u-1)", "Carol Test")
+    # Someone who renames themselves "carol" is still told apart in the change log.
+    other = await finish(console, login, sub="u-2")
+    assert other.username == "carol (u-2)" != carol.username
+    # An email counts only when the provider says it is verified.
+    unverified = await finish(console, login, preferred_username=None, email="ceo@corp.example")
+    assert unverified.username == "u-1"
+    verified = await finish(
+        console, login, preferred_username=None, email="dan@corp.example", email_verified=True
+    )
+    assert verified.username == "dan@corp.example (u-1)"
+    # A label that fills the column is cut, never the subject.
+    long = await finish(console, login, preferred_username="n" * 500)
+    assert long.username.endswith(" (u-1)") and len(long.username) <= 200
 
 
 async def test_a_long_subject_fits_the_session_and_the_change_log(tmp_path, login):
