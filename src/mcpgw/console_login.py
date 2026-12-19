@@ -137,14 +137,15 @@ def person_name(claims: dict[str, Any]) -> str:
     ``preferred_username`` and an unverified ``email`` can be changed by the
     person at some providers, so on their own they would let one person act
     under another's name. ``sub`` is fixed per person, so it is always part of
-    the name: ``carol (f1c3…)``. That also keeps a company user called
-    ``admin`` apart from the local admin.
+    the name: ``carol (f1c3…)``. A bare subject that reads as the local admin
+    gets ``(company login)``, so no company name is ever ``admin``.
     """
     subject = _subject(claims["sub"])
     email = _text(claims.get("email")) if claims.get("email_verified") is True else None
     label = _text(claims.get("preferred_username")) or email
     if not label or label == subject:
-        return subject
+        # The local admin is always "admin"; a company login must never read as it.
+        return f"{subject} (company login)" if subject.casefold() == "admin" else subject
     return f"{label[: MAX_ID - len(subject) - 3]} ({subject})"
 
 

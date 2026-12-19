@@ -348,6 +348,9 @@ async def test_groups_from_userinfo_when_the_id_token_has_none(tmp_path, login):
 async def test_a_company_user_called_admin_is_not_the_local_admin(tmp_path, login):
     person = await finish(make(tmp_path, login), login, preferred_username="admin")
     assert person.username == "admin (u-1)"
+    for sub, label in (("admin", None), ("Admin", None), ("admin", "admin")):
+        bare = await finish(make(tmp_path, login), login, sub=sub, preferred_username=label)
+        assert bare.username == f"{sub} (company login)"
 
 
 async def test_the_name_always_carries_the_fixed_subject(tmp_path, login):
