@@ -577,6 +577,53 @@ def test_login_throttle_memory_is_bounded():
     assert len(t._failures) <= 100
 
 
+async def test_login_attempts_sent_at_once_are_all_counted(monkeypatch):
+    """Audit finding 1 (#33): a burst of guesses must not all pass the wait check.
+
+    Before the fix, every attempt passed ``wait_s`` before any failure was counted,
+    so 20 attempts at once got 20 password checks.
+    """
+    import asyncio
+    import threading
+
+    from mcpgw import identity
+
+    now = [1000.0]
+    throttle = identity.LoginThrottle(free=3, max_wait_s=300, clock=lambda: now[0])
+    checked: list[str] = []
+
+    async def fake_admin(session):
+        await asyncio.sleep(0)  # a real database round trip yields here
+        return types.SimpleNamespace(username="admin", password_hash="stored")
+
+    loop_thread = threading.get_ident()
+
+    def fake_verify(password: str, stored: str) -> bool:
+        assert threading.get_ident() != loop_thread, "scrypt must not run on the event loop"
+        checked.append(password)
+        return password == "right"
+
+    monkeypatch.setattr(identity, "admin", fake_admin)
+    monkeypatch.setattr(identity, "verify_password", fake_verify)
+
+    async def guess(password: str):
+        return await identity.check_password(
+            None, "admin", password, throttle=throttle, address="1.2.3.4"
+        )
+
+    results = await asyncio.gather(*(guess("wrong") for _ in range(20)), return_exceptions=True)
+    assert len(checked) == throttle.free + 1  # the free typos, then one that starts the wait
+    blocked = [r for r in results if isinstance(r, identity.TooManyAttempts)]
+    assert len(blocked) == 20 - len(checked)
+    assert all(isinstance(r, identity.LoginError) for r in results)
+
+    with pytest.raises(identity.TooManyAttempts):
+        await guess("right")  # still waiting
+    now[0] += 2
+    assert await guess("right") == "admin"  # after the wait, the right password works
+    assert throttle.wait_s("1.2.3.4") == 0  # and clears the address
+
+
 # -- admin API pieces ---------------------------------------------------------------------
 
 

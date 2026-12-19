@@ -13,6 +13,7 @@ pipelines take an admin key (``mgwa_…``), which ``/mcp`` never accepts.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import math
@@ -209,6 +210,17 @@ class LoginThrottle:
         """The right password: this address starts over."""
         self._failures.pop(address, None)
 
+    def attempt(self, address: str) -> None:
+        """Let one attempt through, counted as a failure until ``succeeded`` clears it.
+
+        Counting before the slow password check matters: otherwise many attempts
+        sent at once all pass ``wait_s`` before any failure is counted, and each
+        gets a guess. Raises ``TooManyAttempts`` if the address must still wait.
+        """
+        if wait := self.wait_s(address):
+            raise TooManyAttempts(wait)
+        self.failed(address)
+
 
 async def check_password(
     session: AsyncSession,
@@ -219,14 +231,14 @@ async def check_password(
     address: str,
 ) -> str:
     """Check the admin password. Repeated failures make only this address wait."""
-    if wait := throttle.wait_s(address):
-        raise TooManyAttempts(wait)
+    throttle.attempt(address)  # before the first await, so attempts sent at once all count
     row = await admin(session)
     if row.password_hash is None:
         raise LoginError("No admin password is set yet. Run `mcpgw admin-link`.")
-    if username != row.username or not verify_password(password, row.password_hash):
-        throttle.failed(address)
-        raise LoginError("Wrong username or password.")
+    # scrypt is slow on purpose; on the event loop it would stall every request.
+    right = await asyncio.to_thread(verify_password, password, row.password_hash)
+    if username != row.username or not right:
+        raise LoginError("Wrong username or password.")  # already counted by attempt()
     throttle.succeeded(address)
     return row.username
 
