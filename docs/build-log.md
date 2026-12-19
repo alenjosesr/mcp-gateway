@@ -1,8 +1,9 @@
 # Build log
 
-This is the running record of how release 1 was built: each step, what failed,
-why, and what we changed. When something breaks later, search this file first.
-Entries are in the order they happened.
+This is the running record of how mcp-gateway was built: each step, what
+failed, why, and what we changed. When something breaks later, search this
+file first. Entries are in the order they happened: 1 to 22 are release 1, 23
+to 32 release 1.1, and 33 onward release 2.
 
 Format of each entry: **what we did → what happened → what we changed**.
 
@@ -708,10 +709,451 @@ copy of the code it guards. Two checks were already done by joserfc (a
 `crit` header, a key published for encryption), so our own copies of them
 were removed; the tests stay as guards on the library.
 
+## 34. A second `apply` would have thrown every token away
+
+**Symptom.** Found while writing `mcpgw apply`: a pipeline that applies the
+same files twice would fetch new tokens for every sign-in, each time.
+
+**Cause.** Saving a sign-in drops its stored token on purpose (ADR section 8),
+so "apply writes everything again" meant "renew everything again", and on
+services with `new_token_cancels_old` it cancelled tokens other copies were
+still using.
+
+**Fix.** Apply compares each sign-in (type, settings, resolved secrets,
+servers) and saves only the ones that differ.
+`test_a_second_apply_changes_nothing_and_keeps_the_token` checks
+`updated_at` and the change log.
+
+**Rule.** An idempotent command must also be idempotent in its side effects,
+not only in the rows it leaves behind.
+
+## 35. The lockfile wasn't always the same text
+
+**Symptom.** Mutation testing of `mcpgw export`: removing `sort_keys` didn't
+fail the determinism test.
+
+**Cause.** The test shuffled list order, never key order. Once it shuffled
+keys too, a real bug showed: PyYAML writes `&id001` and `*id001` when two
+values are one object in memory, so equal approvals could give different
+files.
+
+**Fix.** The dumper never writes aliases. The test shuffles keys and lists.
+
+**Rule.** A test for "always the same output" must vary every input that may
+vary, or it only tests the cases you thought of.
+
+## 36. Files could approve their own tools (found by review)
+
+**Symptom.** The independent review of release 2: a team's apply key could
+set `on_change: accept` in a file, and the health check would then approve
+every new tool on that team's servers.
+
+**Cause.** `apply` copied `on_change` from the file like any other field. But
+`on_change: accept` isn't configuration, it is an approval, and approving is
+the one thing files must never do.
+
+**Fix.** A file may not choose accept, except in the local setup. An admin
+chooses it on the server's page; a file that leaves `on_change` out keeps that
+choice. The security review of the fix added two more: the admin's accept
+ends (back to review, with the reason in the change log) when a file or the
+UI moves the server to another address or sign-in, or changes the sign-in's
+type, settings or secret references. A rotated secret behind the same
+reference is not a move.
+
+**Rule.** For every field a file may set, ask whether it changes what a model
+reads. If it does, it belongs to a person, not to a pipeline.
+
+## 37. Apply could open the egress boundary (found by review)
+
+**Symptom.** A security review of the files branch: any team with an apply key
+could point a server at an internal address or the metadata service.
+
+**Cause.** The first `apply` created an allowed host for every host the files
+named, with the kind and plain-HTTP choice the file asked for. Allowed hosts
+are the admin's boundary. The same review found that the "address already
+registered" check compared raw strings, so `//mcp/` or a default port slipped
+past it.
+
+**Fix.** Apply adds a host by itself only if it is a DNS name (no address in
+any form), public, HTTPS, and resolves to public addresses at that moment.
+Anything else needs an admin to allow the host for that source first, and
+`--prune` only takes the source off a host. Addresses are compared after
+`egress.normalise_url()` (RFC 3986 dot segments, escapes of unreserved
+characters, default ports), and a user name or password in an address is
+refused. The cost: one admin step per internal host.
+
+**Rule.** Automation may narrow a boundary on its own, never widen it.
+
+## 38. The example workflow gave the apply key to unreviewed code (found by review)
+
+**Symptom.** The first GitHub Actions example showed the plan on pull requests
+with the same key that applies on `main`.
+
+**Cause.** Pull requests from branches of the same repository get its secrets,
+so code nobody had reviewed could read a key that changes production. A later
+review found a second gap: the workflow ran `mcpgw` with `uvx` from Git,
+without the lockfile, while holding that key.
+
+**Fix.** Admin keys have a `plan` permission that the gateway allows only for
+dry runs (403 otherwise). The pull-request job holds a plan key; the apply key
+is a secret of a `production` environment limited to `main`, read only by the
+job that runs on pushes there. The workflow checks that `MCPGW_REF` is a full
+commit, installs from `uv.lock` without the key, and gives the key only to the
+step that runs `mcpgw`. A unit test checks these properties in the example.
+
+**Rule.** An example is the code people copy. Review it like production code.
+
+## 39. Removing an unused tool dropped a rule's groups (found by review)
+
+**Symptom.** The review: in the context budget, "Remove" on a tool turned a
+rule for some groups into a rule for everyone.
+
+**Cause.** The panel rebuilt each changed rule as `{server, tools}`. Behind it,
+the budget's "what does an all-approved rule cover" was the union of the app's
+rules for everyone, so a group rule turned into the wrong list. The
+integration test's helper had copied the same shape, so it agreed with the
+bug.
+
+**Fix.** `{ ...rule, tools: left }` keeps every other field, and an
+all-approved rule covers every approved tool on that server. Group rules
+count in the budget as if the person were in every group, so the figures are
+for the longest list anyone using the app gets.
+
+**Rule.** Code that rewrites a record changes one field and copies the rest.
+A test helper that rebuilds data the same way as the code proves nothing.
+
+## 40. A 1.1 copy would have taken a viewer for the admin (found by review)
+
+**Symptom.** The review, thinking about a rolling upgrade or a rollback: a
+company viewer's console cookie, sent to a 1.1 copy, would be the admin's.
+
+**Cause.** 1.1 has one user, so its `session_user` took any session row with
+`id_hash = sha256(cookie)` as the admin. Release 2 writes rows for viewers to
+the same table. The same review found that a 1.1 copy shows a group rule as a
+rule for everyone, and saves it that way.
+
+**Fix.** Release 2 stores sessions under `HMAC-SHA256("mcpgw ui session v2",
+cookie)`, so 1.1 finds nothing and shows the login page. Release 2 still looks
+up the plain SHA-256 too, so sessions 1.1 made (always the local admin)
+survive the upgrade. A new hash label instead of a new cookie name kept the
+change inside `identity.py`. The rules problem can't be fixed in 1.1, so
+[docs/upgrading.md](upgrading.md) says to finish the rollout before using
+groups and never to edit rules on a 1.1 copy. A real rolling upgrade on one
+database checked both.
+
+**Rule.** Every new row in an old table will be read by old code during a
+rollout. Ask what the old code makes of it.
+
+## 41. Any `v*` tag could publish a signed image (found by review)
+
+**Symptom.** The review: a `v*` tag on any commit, even an unmerged branch,
+ran the publish job and got a signature that matched the README's verify
+command.
+
+**Cause.** For a tag push GitHub runs the workflow file from the tagged
+commit, and nothing checked where that commit came from. A manual republish
+from `main` had a second problem: it built `refs/tags/vX` but signed as
+`refs/heads/main`.
+
+**Fix.** The publish job fails unless the tagged commit is on main
+(`git merge-base --is-ancestor`), the manual republish is gone, and the verify
+regex accepts only a strict version tag. Because a changed workflow file can
+drop any check in it, the real control is repository settings, listed in
+CONTRIBUTING "Releasing": tag rulesets (only admins create `v*` tags, nobody
+moves or deletes them) and a `release` environment limited to `v*` tags with
+required reviewers.
+
+**Rule.** A check inside the workflow it protects stops mistakes, not attacks.
+Put the control where the attacker can't edit it.
+
+## 42. The proxy trusted names it hadn't checked, and a DNS cache crossed paths
+
+**Symptom.** Two security follow-ups on the company proxy: a public name that
+resolves to an internal address was sent to the proxy, and after a proxied
+call, a direct call to the same host could read an empty cached answer.
+
+**Cause.** Behind a proxy the gateway can't pin addresses, so the first
+version skipped its own DNS check for proxied hosts. And proxied lookups,
+which may fairly come back empty (the proxy may be the only resolver), went
+into the same cache as direct ones, where an empty answer meant "no
+addresses to restrict".
+
+**Fix.** Proxied names are checked with our own DNS too, and refused if they
+resolve to private, loopback, link-local or metadata addresses. They have
+their own cache (`_PROXIED_DNS`), and an empty pin on the direct path is a
+refusal. The proxy test first passed for the wrong reason, because it relied
+on traffic from other tests; it now adds its own internal server.
+
+**Rule.** "Nothing to check" and "nothing allowed" must never share a value.
+
+## 43. A webhook could be sent twice, or retried forever (found by review)
+
+**Symptom.** Three review findings on notifications, all about copies and
+time.
+
+**Cause.**
+- A send had a 10 s timeout per read, not per request. A receiver dripping a
+  header byte every 3 s held the request past the 60 s lease, and another
+  copy sent the message again.
+- A row whose channel couldn't be decrypted or whose message couldn't be
+  decoded failed outside the `try`, so it was claimed and retried forever.
+- Repeat suppression read and wrote without a lock, and used the app's clock.
+
+**Fix.** Each send runs under `asyncio.timeout(15)`, up to 10 at once, while
+claiming goes on. An unreadable row fails once with a clear error, unknown
+message fields are ignored (copies of two versions share the outbox), and
+`claim` gives up on rows at the attempt limit. Queuing takes a per-channel,
+per-subject advisory lock and the database's `now()`. Earlier, the
+expiring-key scan had alerted twice when two copies ran it at once; it took
+an advisory lock for the same reason. The drip receiver in the test first
+reported two open requests at once, because it only noticed the hang-up on
+its next write; it now polls the socket.
+
+**Rule.** A lease is only safe if every step inside it has a deadline shorter
+than the lease.
+
+## 44. Two pipelines at once
+
+**Symptom.** Reviews of `apply` and `propose`: concurrent applies of two
+sources gave a 500, and `propose` could grow the approval queue without
+limit.
+
+**Cause.** The per-source lock didn't cover shared rows (a host's sources,
+global names). The first fix, one global lock, let one slow file (DNS for
+many hosts) block every team, plans included. The pending count in `propose`
+was read without a lock, so two proposals could each pass a cap.
+
+**Fix.** DNS checks run before the lock, dry runs take none, the lock is
+tried for 10 s and then gives a 409, and a leftover `IntegrityError` is a 409
+too. `propose` locks the server row and refuses past 500 waiting definitions.
+Without the row lock, two proposals of 300 sent at once were both kept in
+3 of 3 runs. A gotcha on the way: `session.rollback()` expires ORM objects, so
+reading `server.name` afterwards for the error message raised `MissingGreenlet`
+and a 500; the message uses the name from the request.
+
+**Rule.** Do slow work before taking a lock, and have the lock give up with a
+clear answer.
+
+## 45. A wrong database address printed its password
+
+**Symptom.** Review finding: `MCPGW_DATABASE_URL=mysql://user:secret@db/x`
+(a wrong scheme) printed the whole address in the start-up error.
+
+**Cause.** The settings explainer appended `found '<input>'` to every error.
+
+**Fix.** The first fix redacted `user:pass@` with a regex. A security review
+showed that a password with `/`, `?`, `#`, `@` or a quote slipped past it.
+Now settings errors never echo the value of a setting named like an address
+or a secret, nor any value containing `://` or `@`; the scheme check prints
+only a validated scheme. The rule covers `MCPGW_PROXY`, `MCPGW_TRACE_LINK`,
+the metrics token and the console client secret too.
+
+**Rule.** Don't redact secrets with patterns. Don't print them.
+
+## 46. A refused client certificate looked like a dropped connection
+
+**Symptom.** A server that refused the gateway's client certificate showed as
+"connection closed", with an empty `ReadError`, not as a sign-in problem.
+
+**Cause.** In TLS 1.3 the server checks the client certificate after the
+handshake, so the client learns about it on its first read, as a closed
+connection.
+
+**Fix.** `upstream.diagnose_certificate` turns that case into a sign-in
+error with a clear message. Separately, Python 3.13 refused the test
+certificates (missing authority key identifier); `tests/certs.py` now adds
+the authority and subject key identifiers.
+
+**Rule.** Test the failure path against a real server; the error you get is
+often not the one the protocol describes.
+
+## 47. FastAPI's own telemetry skipped the allowlist
+
+**Symptom.** Building traces: spans and metrics appeared that our exporter
+never saw.
+
+**Cause.** FastAPI 0.168 has built-in OpenTelemetry: per-route metrics, spans,
+exception logs, and exporters it configures itself from the `OTEL_` variables.
+Those would have sent exception messages and request details past the field
+allowlist.
+
+**Fix.** `FastAPI(telemetry=...)` turns them off, and a metrics view keeps
+only `mcpgw_` meters. An `UpDownCounter` has no series until its first
+`add()`, so ours start with `add(0)`. Tracing costs about 1 to 2 ms at p50.
+
+**Rule.** An allowlist must cover every library that can see the global
+provider, not only your own code.
+
+## 48. Testing a company login without a browser
+
+**Symptom.** The browser-less login flow (httpx posting Keycloak's own login
+form) failed on the second request with "Restart login cookie not found".
+
+**Cause.** Keycloak marks its cookies `Secure` even on plain HTTP. Browsers
+send them to `127.0.0.1` (a trustworthy origin); Python's cookie jar never
+does. Also, a cookie set for `localhost` in an httpx jar isn't sent, because
+`http.cookiejar` treats a dotless domain specially.
+
+**Fix.** The test helper (`tests/keycloak.py`) sends Keycloak's cookies
+explicitly, as a browser would, and the replay test sends its copied cookie as
+a header. Real Chrome needed nothing, and the browser test also proved the
+flow cookie must be `SameSite=Lax`: a mutation that made it `Strict` broke the
+redirect back from Keycloak.
+
+**Rule.** When a test client differs from a browser, keep one real browser
+test to show the difference is only in the client.
+
+## 49. The route walk found no routes
+
+**Symptom.** The new test that checks every admin route for a role check
+passed, then its own guard ("the walk finds the whole API") failed.
+
+**Cause.** FastAPI 0.168 includes routers lazily: `app.routes` holds
+`_IncludedRouter` objects, not the routes in them.
+
+**Fix.** `fastapi.routing.iter_route_contexts(app.routes)`. The test now
+proves that the routes taking an admin key are exactly the four pipeline
+routes, every change needs `current_editor`, and every read a login, with no
+exceptions added later.
+
+**Rule.** A test that walks a collection must also check that it walked all
+of it.
+
+## 50. Saving an app's rules reverted on the second Save
+
+**Symptom.** In the console, saving an app's rules twice showed "Unsaved
+changes" again and restored the old rules. The component tests passed.
+
+**Cause.** The editor reset before the refetch finished and re-read the stale
+rules. In jsdom the fake backend answered before React's next render, so the
+tests never saw the gap a network has.
+
+**Fix.** Wait for the app and budget queries to refresh, then reset. The fake
+backend now answers the refetch 50 ms later, and the test fails without the
+fix. The bug was older than release 2.
+
+**Rule.** A fake that is faster than anything real hides every ordering bug.
+
+## 51. A disabled button can't explain itself
+
+**Symptom.** Viewers saw dimmed buttons, but no "Viewers can't change this"
+tooltip.
+
+**Cause.** Browsers fire no hover events on disabled buttons, and the design
+system's `disabled:pointer-events-none` made sure of it.
+
+**Fix.** Locked controls use `aria-disabled`, swallow the click, and become
+`type="button"` so they can't submit their form. Small edit forms with one
+field are hidden for viewers, because pressing Enter submits a one-field form
+even without a submit button.
+
+**Rule.** "Disabled" removes the explanation along with the action. Lock the
+action, keep the explanation.
+
+## 52. Glass never blurred in the built console
+
+**Symptom.** Dialogs were hard to read in the light theme: the page showed
+through their text. In the dev server they looked fine.
+
+**Cause.** Two at once. Lightning CSS (run through Tailwind), given both the
+standard and the `-webkit-` `backdrop-filter`, kept only the prefixed one, so
+since release 1 the production CSS never blurred in Chrome or Firefox. And
+entrance animations used `animation-fill-mode: both`, so a finished animation
+kept its opacity and transform, which made the panel a backdrop root with
+nothing behind it to blur.
+
+**Fix.** Only the standard property, a nearly solid `--overlay` surface with
+a 28 px blur for dialogs, the drawer, toasts and tooltips, a blurred scrim, and
+entrance animations that fill `backwards` only. A browser test against the
+built image now checks that dialogs are solid and blurred in both themes.
+
+**Rule.** Check the built output, not the dev server.
+
+## 53. Try it found two old bugs in the call path
+
+**Symptom.** Running tools from Try it through the real call path: the
+rate-limit test's first run came back `limited`, and cancelling a run was
+logged `ok`.
+
+**Cause.** `Limits.take` read the clock before making a new bucket, so a new
+bucket started a hair below full: an app allowed 1 call a minute had its
+first call refused. And an app hanging up mid-call was logged `ok`, because
+cancellation wasn't caught. Finding the hang-up was a third problem:
+`request.is_disconnected()` never saw it through Starlette's
+`BaseHTTPMiddleware`, so a cancelled 8 s call ran for 8 s.
+
+**Fix.** The bucket starts full, `GatewayTool.run` logs `cancelled`, and the
+endpoint waits on `request.receive()` for `http.disconnect`.
+
+**Rule.** A second caller of old code is a free review of it.
+
+## 54. The budget read a busy app's whole call log
+
+**Symptom.** After Try it runs stopped counting as use in the context budget,
+each budget page read every call of the app in the window.
+
+**Cause.** The per-minute counts have no `via` column, so the fix counted from
+`call_log` with `via IS DISTINCT FROM 'try_it'`.
+
+**Fix.** Sum the per-minute counts again and subtract Try it runs per tool,
+found through a partial index `WHERE via = 'try_it'`. The query keeps
+`'try_it'` as a literal, because a bound parameter can't match the index
+predicate in a generic plan; an `EXPLAIN` check on 20,000 rows guards it.
+
+**Rule.** A correctness fix on a hot path needs a look at its query plan.
+
+## 55. Thirteen branches, one release candidate
+
+Release 2 was thirteen pull requests by separate agents in separate
+worktrees, several stacked on each other. As in entry 31, they were merged
+into release candidates and tested together: 702 Python tests, 173 UI tests,
+the compose and kind end-to-end suites, 15 browser tests, the monitoring
+stack, real Claude Code, files through `mcpgw apply`, and a rolling upgrade
+from 1.1 on one database. The merge found what no branch could:
+
+- **Migration numbers.** Several branches each added "the next" migration.
+  They were renumbered 0004 to 0008 with one Alembic head; whichever merges second
+  re-points `down_revision`.
+- **A broken import.** One branch's new routes used the `Admin` dependency
+  that another branch had replaced with `Viewer` and `Editor`. Merged as is,
+  the module failed to import. The route walk (entry 49) also checks the role.
+- **A test that needs compose ran on kind.** The metrics-token test reads a
+  file with `compose exec`; the kind job runs the same suite. It is marked
+  `@compose_only`.
+- **A stale document.** One branch's deploy guide said port 8080 was open to
+  anyone, after another branch had restricted the NetworkPolicy.
+- **Generated types drifted.** `ui/src/api/schema.d.ts` had been stale since
+  1.1, because the generator crashed with TypeScript 7 and nobody noticed.
+  It now runs from `ui/tools` with its own lockfile (an unlocked `npx --yes`
+  was refused in review), and CI fails when the file doesn't match the API
+  (`make api-types`). Then a docstring change on a lower stacked PR failed a
+  higher one's check: endpoint docstrings are API text.
+
+**Rule.** Same as entry 31, and one more: anything generated from the code
+needs a check in CI, or it silently stops being generated.
+
+## 56. Tests that passed for the wrong reason
+
+Mutation testing (break the code, see a test fail, restore it) ran on every
+release 2 branch. Besides real bugs (entries 35 and 39), it found tests that
+couldn't fail:
+
+- `assert httpx.get(...)` asserts the response object, which is always true,
+  not its status.
+- A mutation of "a secret is logged" passed because its indentation didn't
+  match, so nothing changed. Check the mutation applied before trusting a
+  green run.
+- An egress test cached a DNS answer for one case that the next case read, so
+  mutants were caught or missed by accident. The tests now reset the cache.
+- The export test never had a pending definition in the database, so
+  dropping the "approved only" filter passed.
+
+**Rule.** A test you have never seen fail is a guess.
+
 ## Where the test suite stands
 
-`uv run pytest tests/unit tests/integration`: 242 tests in about two and a half minutes,
-against a real Postgres 18 container, the three sample servers and two gateway
+`uv run pytest tests/unit tests/integration`: 702 tests on the release 2
+candidate, against a real Postgres 18 container, the three sample servers and two gateway
 copies in separate processes. Each of the seven rules in ADR section 22 has its
 own test (`tests/integration/test_invariants.py`, rule 4 in
 `test_resilience.py`), plus the token lock (16 renewals in two pools → 1 fetch),
@@ -724,13 +1166,22 @@ era, list-change notices across copies, result size and encoding limits,
 SIGTERM during a slow call and a listening client (real processes),
 connection pools against real sockets and TLS, and p95 buckets.
 Release 2 adds a real Keycloak container (`tests/keycloak.py`, two realms,
-removed with its volume even when a test fails) for company tokens on `/mcp`
-and groups in rules (entry 33).
+removed with its volume even when a test fails) for company tokens on `/mcp`,
+groups in rules and company login for the console (entries 33 and 48), with a
+browser test in real Chrome; a walk over every admin route for its role check
+(entry 49); files and `mcpgw apply` from an empty database; notifications
+with two control copies and a test webhook receiver; client certificates,
+`private_key_jwt`, token files and a forward proxy against real servers;
+metrics and traces against a small OTLP receiver; Try it runs through the
+real call path; and Activity paging. Every new test was mutation-checked
+(entry 56).
 
 `make e2e`: builds both images, starts the compose stack (Postgres, two gateway
 copies, three samples) and runs `tests/e2e`: the section 5 path through both
 copies, token renewal across copies, the read-only non-root image, the
-`admin-link` command, and that the stack runs the images just built (entry 31).
+`admin-link` command, the metrics token, and that the stack runs the images
+just built (entry 31). CI runs the same suite on kind with the dev overlay,
+through port-forwards, after checking every overlay with `kubeconform`.
 
 The reviews in entries 18 to 20 added the call-path, admin API, renewal and
 security tests: asks from servers screened on both protocol eras, `_meta`
@@ -739,13 +1190,14 @@ minute, migrations waiting for another copy, and an upgrade from an older
 revision.
 
 `make ui-e2e`: builds the image, starts its own stack on separate ports and
-drives the real UI in Chrome with Playwright (11 tests: the first ten minutes
-from sample to connected app, every page in both themes, keyboard and focus,
-the approval word diff and hidden characters, reduced motion, the docs
-sample's fixed API key header, and every page at 390 and 768 px with the
-drawer). `cd ui && npx vitest run`: 42 component tests (jsdom and Testing
+drives the real UI in Chrome with Playwright (15 tests: the first ten minutes
+from sample to connected app, including a Try it run, every page in both
+themes, keyboard and focus, the approval word diff and hidden characters,
+reduced motion, the docs sample's fixed API key header, every page at 390 and
+768 px with the drawer, tables as cards on phones, and solid, blurred
+dialogs). `cd ui && npx vitest run`: 173 component tests (jsdom and Testing
 Library).
 
-Last full run, on the release 1.1 candidate (18 December 2026): 242 passed,
-`make e2e` 7 passed, `make ui-e2e` 11 passed, vitest 42 passed, ruff and tsc
-clean.
+Last full run, on the release 2 candidate (19 December 2026): 702 passed,
+`make e2e` 8 passed, `make ui-e2e` 15 passed, vitest 173 passed, ruff and tsc
+clean, the API types check clean.

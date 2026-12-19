@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Proposed, waiting for approval. No product code exists yet. |
-| **Date** | 2026-12-18 |
+| **Status** | Accepted and built: release 1, 1.1 and 2. Releases 3 and 4 are planned. Where release 2 differs from this text, or left something for later, the section says so; [section 23](#23-build-order) lists it all. |
+| **Date** | 2026-12-18, updated for release 2 on 2026-12-19 |
 | **Author** | Alen Joses |
 | **Background** | [Register each MCP server once, not in every app](https://alenjoses.com/blog/mcp-registry-and-gateway/) |
 | **Name** | `mcp-gateway`, command `mcpgw`. Decided: we keep it (see [Open questions](#24-open-questions)). |
@@ -260,7 +260,7 @@ All ways end in the same table, and all go through tool approval.
 - Everything in one `apply` happens in one transaction: one problem anywhere, and nothing changes. `--dry-run` is the same transaction, rolled back, so its plan is exactly what a real run does. A second `apply` of the same files changes nothing, and an unchanged sign-in keeps its token.
 - An app's rules are always replaced as a whole. If you delete a rule from the file, the access is gone after the next `apply`.
 
-**What a team's file may do.** `apply` signs in to `control` with an admin key made for one source. With that key, a file can change only its own source's entries; entries made in the UI or by another source are refused by name. Its rules may name only servers from the same source, plus servers an admin added to the key. Without this, a team could give its own app access to another team's server. App keys never live in files: they are secrets, made in the UI. Review settings, allowed hosts and direct access stay in the UI; there is no key permission for them.
+**What a team's file may do.** `apply` signs in to `control` with an admin key made for one source. With that key, a file can change only its own source's entries; entries made in the UI or by another source are refused by name. Taking over an entry made in the UI into files was deferred from release 2: today the UI entry has to be deleted first. Its rules may name only servers from the same source, plus servers an admin added to the key. Without this, a team could give its own app access to another team's server. App keys never live in files: they are secrets, made in the UI. Company-token client IDs are made in the UI too for now; reading them from files was deferred. Review settings, allowed hosts and direct access stay in the UI; there is no key permission for them.
 
 A file uses the same shapes and checks as the API, with unknown fields refused, so a typo can't silently widen a rule. A folder is read as one document; all files must name the same source, and every problem names the file and line.
 
@@ -443,6 +443,8 @@ We can't use FastMCP's `client_id` value here. If a token has no client ID, Fast
 
 **Keys.** The discovery document and the key set are read on first use, again every hour, and when a token names a key we don't know (the login rotated its keys), at most once every 30 seconds. If the login is away, the keys we have keep working. The discovery document must name exactly the configured issuer.
 
+**Deferred from release 2.** These fetches go directly to the login, never through `MCPGW_PROXY`, and trust only the usual public certificate authorities, not a custom one. One issuer is accepted, so a multi-tenant Entra ID login (`/common` or `/organizations`) isn't supported.
+
 **People in the call log.** `MCPGW_LOG_PEOPLE` defaults to `hash`: an HMAC of `sub` with a key derived from the encryption key. The Activity page can still group one person's calls, every copy gives the same label, and nobody can turn a label back into a name by hashing a list of email addresses (Okta's `sub` is often the login name). `id` writes `sub` itself, `none` nothing. Changing the encryption key changes the labels.
 
 ### Admins
@@ -473,7 +475,7 @@ There is one kind of rule:
 apps:
   - name: support-assistant
     owner: support-platform
-    client_ids: [support-assistant-prod]
+    client_ids: [support-assistant-prod]   # not from files yet: made in the UI (section 23)
     rules:
       - server: tickets
         tools: [search_tickets, get_ticket]
@@ -486,7 +488,7 @@ apps:
 
 - Nothing is allowed unless a rule allows it. There are no "deny" rules, so the order never matters.
 - `all-approved` includes tools approved later. The approval screen therefore lists every app that will get the tool.
-- A rule with `groups` never matches a call without a person: not an app key, and not a client-credentials token. Groups need company login, so they arrive in release 2. Such rules are stored with `min_format = 3` (and `CODE_FORMAT` is 3), so older copies leave them out instead of giving the tool to everyone (section 17).
+- A rule with `groups` never matches a call without a person: not an app key, and not a client-credentials token. Groups need company login, so they came with release 2. Such rules are stored with `min_format = 3` (and `CODE_FORMAT` is 3), so older copies leave them out instead of giving the tool to everyone (section 17).
 - The person's groups go into the same check at list time and at call time. Lists differ per caller, so the list-change notice is worked out per group set as well as per app, and the list cache hint stays private to one sign-in.
 - The same function filters the list and checks the call, so they can't disagree.
 
@@ -524,7 +526,7 @@ That one rule covers every case:
 
 `mcpgw export` writes the approved definitions of a source as sorted YAML, the same text for the same approvals, with non-ASCII written as escapes, so a lockfile in Git shows what reviewers approved since the last export.
 
-**Who approves.** Admins, by default. An admin can let a server's owner approve that server's tools. This is off at first: a dishonest owner could otherwise approve a harmful description for everyone's apps.
+**Who approves.** Admins. The plan is that an admin can let a server's owner approve that server's tools, off at first, because a dishonest owner could otherwise approve a harmful description for everyone's apps. The server owner role was deferred from release 2 (section 15).
 
 **Hidden characters.** Invisible and direction-changing characters can hide text from a reviewer that a model still reads. The screen shows them as codes and asks for a separate confirmation.
 
@@ -672,7 +674,7 @@ This route gives up real protection. The UI says so when you switch it on:
 - An error says what failed, why, and who can fix it. If it needs the server's owner, it names them.
 - Live pages refresh by themselves every 5 seconds.
 - Charts cover 1 hour, 24 hours and 7 days.
-- Light and dark mode, full keyboard use, WCAG AA contrast. Phone width follows in release 2.
+- Light and dark mode, full keyboard use, WCAG AA contrast, and phone and tablet widths (since 1.1; under 768 px tables become cards).
 
 **Try it** explains the decision without calling anything. From release 2, admins can also run the tool from there. It always asks first, because "read-only" is only the server's own claim. It never uses another person's account, and the call is logged under the admin's own name.
 
@@ -686,10 +688,11 @@ This route gives up real protection. The UI says so when you switch it on:
 - **Cancel.** The page's Cancel aborts the request; the backend sees the disconnect, ends the in-process session, and so the call to the server, like an app hanging up. The call log says `cancelled`, also for an app that hangs up mid-call, because the server may have done the work.
 - **The result** is untrusted data. Text is shown as text, never as HTML. Images only as PNG, JPEG, GIF or WebP `data:` URLs (the CSP allows nothing else; SVG can carry script) up to 2 MB. Links are shown with a copy button, never opened or fetched. Audio and binary resources are described, not played. Long text is cut, with Show all. The page links to the run's row in Activity.
 - **Arguments** come from a form built from the tool's input schema, or a JSON editor checked against it first. The check is our own small one: Ajv compiles schemas with `new Function`, which the console's CSP blocks. The server checks the arguments again.
+- **Questions mid-call are not answered (deferred).** A form question from the server gets the MCP client's "elicitation not supported" reply and the tool carries on with that; other kinds of question are refused as for any app. Answering them in the page would be a feature of its own.
 
 **Alerts** are a banner on Overview and a log line with `level=alert`. From release 2 they are also a metric, so your existing monitoring can send the message (section 16).
 
-**Notifications** (added in 1.2) send the things that need a person to Slack or any webhook, set up under Settings: tools waiting for review (one message per server and batch, naming the tools, whether each is new or changed, and any hidden characters, with a link to Approvals), a server down or unable to sign in and its recovery, a sign-in the token service keeps refusing, many servers failing at once, and app keys that expire within 14 days. Messages name things only: never arguments, results, secrets or the channel's own address, which is stored encrypted and shown as its host.
+**Notifications** (release 2) send the things that need a person to Slack or any webhook, set up under Settings: tools waiting for review (one message per server and batch, naming the tools, whether each is new or changed, and any hidden characters, with a link to Approvals), a server down or unable to sign in and its recovery, a sign-in the token service keeps refusing, many servers failing at once, and app keys that expire within 14 days. Messages name things only: never arguments, results, secrets or the channel's own address, which is stored encrypted and shown as its host.
 
 - Messages are written to an outbox **in the same transaction as the event**, so a restart loses none and a rolled-back change sends nothing. Queuing can't fail the event: it runs in a savepoint.
 - Only `control` sends, so gateway copies never wait for a webhook. `control` copies claim due rows with `FOR UPDATE SKIP LOCKED` and push them out by a 60-second lease before sending, like health checks. Every send ends within 15 seconds, well inside the lease, and up to ten go out at once. Delivery is at least once, and each body carries an `id` a receiver can use to drop repeats.
@@ -707,7 +710,7 @@ This route gives up real protection. The UI says so when you switch it on:
 | Admin | Everything | 1 |
 | Viewer | See everything except secrets. The UI dims every control that changes something ("Viewers can't change this"); the server refuses the change anyway | 2 |
 | Admin key (`mgwa_…`, for a pipeline) | `plan`: dry runs of `apply`. `apply`, `propose`: change, or propose for, its own source's entries only. Only on `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami`; never on the console's other routes, such as approving tools, settings or keys | 2 |
-| Server owner (the server's *owner group*) | Edit that server's title, description and limits. Approve its tools if an admin allows it. Not its address, sign-in, review settings or direct access | 2 |
+| Server owner (the server's *owner group*) | Edit that server's title, description and limits. Approve its tools if an admin allows it. Not its address, sign-in, review settings or direct access | Planned for 2, deferred: not built yet |
 
 **How it's built.** React, TypeScript and Vite, with Tailwind, shadcn/ui components and TanStack Query. The API client is generated from FastAPI's OpenAPI description, so the two can't drift apart. Sign-in forms are generated from each type's settings model. The finished files are copied into the Python image.
 
@@ -768,7 +771,7 @@ A tool that answers with an error counts as an error, even though the call itsel
 - **No person in metrics or traces.** FastMCP adds the caller's identity to its traces, which can be an email address. It also records error texts, and those can contain a secret. So we export only a fixed list of fields. Everything else is dropped, also fields that a later library version adds.
 - **The call log is the one exception**, because an audit needs "who". `MCPGW_LOG_PEOPLE` chooses between a keyed hash of the person's ID (default), the ID, or nothing. The hash still groups one person's calls without putting names, often email addresses, into every log system.
 
-**Monitoring must never break a call.** Sending happens in the background with a fixed-size buffer. If your monitoring is down, data is dropped and calls continue. In our test, calls were equally fast with telemetry off, on, and pointing at an address where nothing answered.
+**Monitoring must never break a call.** Sending happens in the background with a fixed-size buffer. If your monitoring is down, data is dropped and calls continue. In our test (1,000 calls, 10 at a time), tracing cost about 1–2 ms at p50; with the collector down or pointing at an address where nothing answered, no call failed or waited for it, and only the address that never answered cost a little more at p95.
 
 **Setting it up** uses OpenTelemetry's own standard variables, so there is nothing new to learn:
 
@@ -806,8 +809,8 @@ Twenty-one small tables. The OAuth proxy in release 4 adds its own encrypted sto
 | `call_log` | One row per call, one partition per day. `via` is `try_it` for a run from the console (release 2) | 1 |
 | `call_stats` | Counts and timing per minute, for charts | 1 |
 | `change_log` | Who changed which setting, before and after, never secrets | 1 |
-| `notify_channel` | Notification channels: name, Slack or webhook, encrypted address and its host, encrypted signing secret (webhooks, optional), events, on or off, last delivery | 1.2 |
-| `notify_outbox` | One message per channel, written with its event: state, attempts, next attempt, last error | 1.2 |
+| `notify_channel` | Notification channels: name, Slack or webhook, encrypted address and its host, encrypted signing secret (webhooks, optional), events, on or off, last delivery | 2 |
+| `notify_outbox` | One message per channel, written with its event: state, attempts, next attempt, last error | 2 |
 
 **Call log**
 
@@ -995,16 +998,33 @@ Our guess for releases 1 to 3 is 4,000 to 5,000 lines of Python with documentati
 
 ## 23. Build order
 
-| Release | Contains | Done when |
-|---|---|---|
-| **1. Core** | UI with local admin. App keys. Sign-in types `none`, `fixed`, `basic`, `service_token` with renewal. Extra headers, custom CA. Tool approval, `on_change`, `hide_errors`, rules, health checks, call log, explanation in Try it. Local setup | A new person completes section 5 in ten minutes, with a server that uses a client ID and secret. Everything passes with two gateway copies |
-| **1.1** | Per-app server instructions. One address per server (`/mcp/{server}`), narrowing only. Capabilities that match what the gateway serves. List-change notices when an app's rules change. Result size limit. Draining on SIGTERM. Reused connections to servers. p95 per app and server. `.mcp.json` without the key. Phone and tablet layout | Claude Code connects through both addresses, sees only its tools, and picks up a rule change without reconnecting (on 2026-07-28) |
-| **2. Team** | Company login for the UI and for apps, roles, groups in rules. Admin keys, files, `apply`. Approving before a release. Kubernetes and OpenShift. `token_file`, mTLS, `private_key_jwt`, company proxy. Running tools in Try it. Metrics, traces, a Grafana dashboard and alert rules. Signed images | It runs on a real cluster, and everything except tool approval comes from files in Git |
-| **3. Dependable** | Self-registration, heartbeats, several server copies. `gateway_signed`, `send_identity`. Direct access. `review_on_version_change` | We stop any one part under load, and only calls already in progress there fail |
-| **4. People** | Own ADR first. Browser login for desktop AI apps. `user_account`, `token_exchange`, separate check sign-in | Two people call the same tool and the server sees two different people |
-| **Later, if asked for** | Prompts and resources, tool search for large catalogs, the official MCP Registry API format, Helm, AWS request signing, Vault, sign-in types from outside packages | |
+| Release | Contains | Done when | Status |
+|---|---|---|---|
+| **1. Core** | UI with local admin. App keys. Sign-in types `none`, `fixed`, `basic`, `service_token` with renewal. Extra headers, custom CA. Tool approval, `on_change`, `hide_errors`, rules, health checks, call log, explanation in Try it. Local setup | A new person completes section 5 in ten minutes, with a server that uses a client ID and secret. Everything passes with two gateway copies | Built |
+| **1.1** | Per-app server instructions. One address per server (`/mcp/{server}`), narrowing only. Capabilities that match what the gateway serves. List-change notices when an app's rules change. Result size limit. Draining on SIGTERM. Reused connections to servers. p95 per app and server. `.mcp.json` without the key. Phone and tablet layout | Claude Code connects through both addresses, sees only its tools, and picks up a rule change without reconnecting (on 2026-07-28) | Built |
+| **2. Team** | Company login for the UI and for apps, roles, groups in rules. Admin keys, files, `apply`. Approving before a release, and a lockfile of approved definitions (`export`). Context budget per app. Notifications. Kubernetes and OpenShift. `token_file`, mTLS, `private_key_jwt`, company proxy. Running tools in Try it. Metrics, traces, a Grafana dashboard and alert rules. Signed images | It runs on a real cluster, and everything except tool approval comes from files in Git | Built, with the deferrals below |
+| **3. Dependable** | Self-registration, heartbeats, several server copies. `gateway_signed`, `send_identity`. Direct access. `review_on_version_change`. Self-service access requests | We stop any one part under load, and only calls already in progress there fail | Planned |
+| **4. People** | Own ADR first. Browser login for desktop AI apps. `user_account`, `token_exchange`, separate check sign-in | Two people call the same tool and the server sees two different people | Planned |
+| **Later, if asked for** | Prompts and resources, tool search for large catalogs, the official MCP Registry API format, Helm, AWS request signing, Vault, sign-in types from outside packages |  |  |
 
 **Releases 1 to 3 together cover the article, except people's own identity, which is release 4.** In releases 1 and 2 each server has one address, so everything about choosing between server copies arrives in release 3. Release 1 is useful on one machine. Release 2 is the first one meant for a company.
+
+### What release 2 built, and what it left for later
+
+Release 2 was built as the sections above describe; where they say "release 2", that part is built. It was done in thirteen pull requests, merged into one release candidate and tested together: unit and integration tests against real Postgres and a real Keycloak, the compose and kind end-to-end suites, the browser tests, the monitoring stack, real Claude Code, files applied with `mcpgw apply`, and a rolling upgrade from 1.1 on one database. An independent review found five high, four medium and ten low findings, all fixed before release ([build log](../build-log.md), entries 34 onward). Two things were added beyond the plan: the context budget per app and notifications.
+
+Deferred, each with the reason it can wait:
+
+| Deferred | Why it can wait | When |
+|---|---|---|
+| Self-service access requests (a person asks for a tool, its owner approves) | Admins can give access today; it needs the server owner role first | Release 3 |
+| Company login fetches (discovery, keys) through `MCPGW_PROXY` or with a custom certificate authority | Most company logins are reachable directly with a public certificate | Later, if asked for |
+| Multi-tenant Entra ID | One issuer per gateway covers one company | Later, if asked for |
+| Answering a tool's mid-call questions (elicitation) from Try it | Running a tool works; a form question gets "not supported", as from many apps | Later |
+| A server owner role (section 15) | Admins and viewers cover the first companies; it changes who may approve tools, so it needs its own review | Later |
+| Taking over entries made in the UI into files in Git | Delete and apply again works, with a short gap | Later |
+| App keys and company-token client IDs from files | Keys are secrets and made in the UI; client IDs take one click | Later |
+| Try it's explanation considering groups | Running uses the real call path, groups included | Later |
 
 ## 24. Open questions
 

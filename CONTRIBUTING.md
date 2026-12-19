@@ -18,16 +18,40 @@ make help        # every command
 ## Before you open a pull request
 
 ```sh
-make lint        # ruff
-make test        # unit and integration tests, real Postgres in a container
-make e2e         # the compose stack, two gateway copies
-make ui-e2e      # browser tests in Chrome
-cd ui && npm test
+make lint                         # ruff check and format
+uv run pytest tests/unit -q       # unit tests, seconds
+make test                         # unit and integration tests: real Postgres, Keycloak and sample servers in containers, two gateway copies
+cd ui && npx tsc -b && npx vitest run   # UI types and component tests
+make api-types                    # after changing the admin API: regenerate ui/src/api/schema.d.ts (CI fails if it is stale)
+make e2e                          # the compose stack, two gateway copies
+make ui-e2e                       # browser tests in Chrome
 ```
 
-CI runs lint, unit and integration tests, the UI checks and the compose tests
-on every pull request. With Docker instead of Podman, add
-`CONTAINER=docker` to the make commands.
+The browser test of the console's company login, part of `make test`, runs
+only with the built UI (`make ui`) and Google Chrome. CI runs lint, the unit
+and integration tests (with the UI built), the API types check, the UI
+checks, the compose end-to-end tests, the kind job and the image builds on
+every pull request. It doesn't run `make ui-e2e`, so run that yourself when
+you change the UI. With Docker instead of Podman, add `CONTAINER=docker` to
+the make commands.
+
+**Containers of your own.** `make e2e` and `make ui-e2e` start their own
+compose projects (`mcpgw-e2e` on ports 18080, 18082, 19000 and 19001;
+`mcpgw-ui-e2e` on 28080, 29000 and 29001) and never touch the `mcp-gateway`
+stack of `make up` or `make demo`. To run the end-to-end tests beside another
+copy of them, for example from a second clone, give them your own project
+name and ports, and tell the tests where to find them:
+
+```sh
+make e2e E2E_ENV="COMPOSE_PROJECT_NAME=mcpgw-e2e-mine SAMPLE_TEST_HOOKS=1 \
+  MCPGW_HTTP_PORT=18180 MCPGW_HTTP_PORT_2=18182 SAMPLE_TOKENS_PORT=19100 SAMPLE_TICKETS_PORT=19101 \
+  MCPGW_E2E_URL=http://localhost:18180 MCPGW_E2E_URL_2=http://localhost:18182 \
+  MCPGW_E2E_TOKENS=http://127.0.0.1:19100"
+make down-e2e E2E_ENV="COMPOSE_PROJECT_NAME=mcpgw-e2e-mine"   # remove it and its data afterwards
+```
+
+Set `MCPGW_IMAGE` and `MCPGW_SAMPLES_IMAGE` as well if the two clones hold
+different code: the tests check that the stack runs the images just built.
 
 ## Rules that save time later
 
@@ -36,7 +60,11 @@ on every pull request. With Docker instead of Podman, add
   shows what breaks otherwise.
 - **Every bug fix comes with a test** that fails without the fix.
 - **Something failed in an interesting way?** Add an entry to
-  [docs/build-log.md](docs/build-log.md): the symptom, the cause, the fix.
+  [docs/build-log.md](docs/build-log.md): the symptom, the cause, the fix,
+  and the rule that would have prevented it.
+- **A change people will notice** (a new setting, a changed API, a step when
+  upgrading) goes into the "unreleased" section of [CHANGELOG.md](CHANGELOG.md),
+  and into [docs/upgrading.md](docs/upgrading.md) if it needs one.
 - **Never log arguments, results, tokens or keys.** The tests check this.
 - Keep commits small, with messages like `fix(gateway): …` or `feat(ui): …`.
 
@@ -87,7 +115,8 @@ it. Keep the list of people with write access short, and pull by digest.
 
 1. Set the version in `pyproject.toml` and `src/mcpgw/__init__.py` (for
    `v0.2.0`, write `0.2.0`; for `v0.2.0-rc.1`, write `0.2.0-rc.1`), run
-   `uv lock`, and merge that to main with CI green.
+   `uv lock`, give the "unreleased" section of [CHANGELOG.md](CHANGELOG.md)
+   its version and date, and merge that to main with CI green.
 2. Tag the merged commit on main and push the tag:
    ```sh
    git fetch origin && git tag -a v0.2.0 -m v0.2.0 origin/main && git push origin v0.2.0
