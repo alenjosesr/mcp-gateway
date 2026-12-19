@@ -35,6 +35,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
+from mcpgw import telemetry
 from mcpgw.crypto import Secret, Vault
 from mcpgw.db.engine import Database
 from mcpgw.db.models import AllowedHost, SignIn, SignInToken
@@ -223,6 +224,16 @@ class TokenKeeper:
         return {h.host: HostRule(h.host, h.kind, h.allow_http) for h in rows}
 
     async def _fetch(self, sign_in: SignInSnap) -> Fetched:
+        """Every token fetch passes here, so renewals and failures are counted here."""
+        try:
+            fetched = await self._fetch_unmetered(sign_in)
+        except FetchError:
+            telemetry.token_fetched(sign_in.name, ok=False)
+            raise
+        telemetry.token_fetched(sign_in.name, ok=True)
+        return fetched
+
+    async def _fetch_unmetered(self, sign_in: SignInSnap) -> Fetched:
         settings = sign_in.settings
         url = str(settings.token_url)
         try:
@@ -357,6 +368,7 @@ class TokenKeeper:
                     row.updated_at = now
                     if error.refused and row.failures == REFUSED_LIMIT:
                         alert(
+                            "sign_in_refused",
                             "A sign-in keeps being refused; trying every 15 minutes",
                             sign_in=sign_in.name,
                             error=row.last_error,

@@ -38,9 +38,9 @@ WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 COPY --from=ui /ui_dist /app/.venv/lib/python3.13/site-packages/mcpgw/ui_dist
 # OpenShift runs containers as a random user in group 0, so group 0 gets the
-# owner's rights. The keys folder exists in the image so that a new named
-# volume mounted there takes this ownership.
-RUN mkdir -p /var/lib/mcpgw/keys \
+# owner's rights. The keys and metrics folders exist in the image so that a new
+# named volume mounted there takes this ownership.
+RUN mkdir -p /var/lib/mcpgw/keys /var/lib/mcpgw/metrics \
  && chown -R 1001:0 /var/lib/mcpgw \
  && chmod -R g=u /var/lib/mcpgw
 USER 1001

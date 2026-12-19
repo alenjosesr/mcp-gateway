@@ -1,0 +1,214 @@
+# The sample servers from compose.yaml, for kind and CI only. Test hooks are on
+# (SAMPLE_TEST_HOOKS=1) because tests/e2e uses them; the credentials are the
+# local ones from compose.yaml.
+#
+# tickets and docs are MCP servers, so they carry  mcp-gateway/server: "true"
+# and only gateway and control pods can reach them (base/networkpolicy.yaml).
+# tokens is a token service, not an MCP server: tickets asks it about tokens.
+---
+# A fake company token service (samples/tokens.py)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tokens
+  labels:
+    app.kubernetes.io/name: tokens
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tokens
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tokens
+        app.kubernetes.io/part-of: mcp-gateway-samples
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tokens
+          image: mcp-gateway-samples
+          args: [/app/samples/tokens.py]
+          env:
+            - {name: PORT, value: "9000"}
+            - {name: SAMPLE_CLIENT_ID, value: "support-platform"}
+            - {name: SAMPLE_CLIENT_SECRET, value: "sample-secret-local-only"}
+            - {name: SAMPLE_TOKEN_LIFETIME, value: "120"}
+            - {name: SAMPLE_TEST_HOOKS, value: "1"}
+          ports:
+            - name: http
+              containerPort: 9000
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # The samples write nothing; /tmp is there for libraries that expect it.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tokens
+  labels:
+    app.kubernetes.io/name: tokens
+spec:
+  selector:
+    app.kubernetes.io/name: tokens
+  ports:
+    - name: http
+      port: 9000
+      targetPort: http
+---
+# A ticket MCP server behind the token service (samples/tickets.py)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tickets
+  labels:
+    app.kubernetes.io/name: tickets
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tickets
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tickets
+        app.kubernetes.io/part-of: mcp-gateway-samples
+        mcp-gateway/server: "true"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tickets
+          image: mcp-gateway-samples
+          args: [/app/samples/tickets.py]
+          env:
+            - {name: PORT, value: "9001"}
+            - {name: SAMPLE_TOKENS_URL, value: "http://tokens:9000"}
+            - {name: SAMPLE_TEST_HOOKS, value: "1"}
+          ports:
+            - name: http
+              containerPort: 9001
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # The samples write nothing; /tmp is there for libraries that expect it.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tickets
+  labels:
+    app.kubernetes.io/name: tickets
+spec:
+  selector:
+    app.kubernetes.io/name: tickets
+  ports:
+    - name: http
+      port: 9001
+      targetPort: http
+---
+# A documentation MCP server with a fixed key (samples/docs.py)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docs
+  labels:
+    app.kubernetes.io/name: docs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docs
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docs
+        app.kubernetes.io/part-of: mcp-gateway-samples
+        mcp-gateway/server: "true"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: docs
+          image: mcp-gateway-samples
+          args: [/app/samples/docs.py]
+          env:
+            - {name: PORT, value: "9002"}
+            - {name: SAMPLE_DOCS_KEY, value: "docs-key-local-only"}
+          ports:
+            - name: http
+              containerPort: 9002
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          # The samples write nothing; /tmp is there for libraries that expect it.
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: docs
+  labels:
+    app.kubernetes.io/name: docs
+spec:
+  selector:
+    app.kubernetes.io/name: docs
+  ports:
+    - name: http
+      port: 9002
+      targetPort: http

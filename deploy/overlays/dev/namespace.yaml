@@ -1,0 +1,8 @@
+# The "restricted" Pod Security Standard is enforced, so every pod here,
+# including the sample Postgres, proves it runs without extra rights.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcpgw
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

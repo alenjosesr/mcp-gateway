@@ -294,7 +294,7 @@ def _gateway_call(monkeypatch, run):
     )
     me = SimpleNamespace(_check_answer=GatewayTool._check_answer)
     tool = SimpleNamespace(copies=[copy.id])
-    return GatewayTool._call(me, state, server, tool, {}, None), renewed
+    return GatewayTool._call(me, state, server, tool, {}, None, [0.0]), renewed
 
 
 async def test_a_401_with_a_compressed_error_page_still_renews_the_token(monkeypatch):
