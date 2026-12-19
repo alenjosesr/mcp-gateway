@@ -139,7 +139,7 @@ function LevelBadge({ level }: { level: BudgetLevel }) {
 }
 
 /**
- * A bar with two marks: where a list gets heavy and where it gets too heavy.
+ * A bar with two marks: where a list gets heavy and where it goes over budget.
  * The scale runs a little past the upper mark, or to the value if it is higher.
  */
 function Meter({ label, value, warn, high, format }: { label: string; value: number; warn: number; high: number; format: (n: number) => string }) {
@@ -158,7 +158,7 @@ function Meter({ label, value, warn, high, format }: { label: string; value: num
         aria-valuemin={0}
         aria-valuemax={Math.round(max)}
         aria-valuenow={value}
-        aria-valuetext={`${format(value)}: ${LEVEL[level].label.toLowerCase()}. Heavy above ${format(warn)}, too heavy above ${format(high)}.`}
+        aria-valuetext={`${format(value)}: ${LEVEL[level].label.toLowerCase()}. Heavy above ${format(warn)}, over budget above ${format(high)}.`}
         className="relative mt-3 h-2 rounded-full bg-[var(--row-hover)]"
       >
         <span

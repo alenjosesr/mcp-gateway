@@ -747,3 +747,52 @@ async def test_claim_uses_the_database_clock(notified, pg, monkeypatch):
         await db.close()
         pg.sql("DELETE FROM notify_outbox WHERE subject = 'clock'", db=notified.db)
     assert clock_id not in claimed
+
+
+async def test_failing_channel_needs_you_until_switched_off(notified, receiver):
+    r = notified.api(
+        "POST",
+        "/api/notifications",
+        json={
+            "name": "pager",
+            "url": receiver.url("/fail-pager"),
+            "host_kind": "internal",
+            "allow_http": True,
+        },
+    )
+    assert r.status_code == 201, r.text
+
+    def needs() -> list[dict]:
+        items = notified.api("GET", "/api/overview").json()["needs_you"]
+        return [n for n in items if n["kind"] == "notify" and "pager" in n["text"]]
+
+    assert needs() == []  # nothing was sent yet, so nothing failed
+    assert notified.api("POST", "/api/notifications/pager/test").json()["ok"] is False
+    [item] = needs()
+    assert item["text"] == "Notification channel pager can't deliver: 127.0.0.1 answered HTTP 500"
+    assert item["link"] == "/settings#notifications"
+    assert item["since"]
+
+    off = notified.api("PATCH", "/api/notifications/pager", json={"enabled": False})
+    assert off.status_code == 200, off.text
+    assert needs() == []
+
+
+async def test_settings_names_the_channel_behind_a_host(notified, receiver):
+    url = receiver.url("/named").replace("127.0.0.1", "localhost")  # a host nothing else uses
+    body = {"name": "named", "url": url, "host_kind": "internal", "allow_http": True}
+    r = notified.api("POST", "/api/notifications", json=body)
+    assert r.status_code == 201, r.text
+    hosts = {h["host"]: h for h in notified.api("GET", "/api/settings").json()["hosts"]}
+    assert hosts["localhost"]["sources"] == ["channel:named"]
+    assert hosts["localhost"]["channels"] == ["named"]
+    assert "team" in hosts["127.0.0.1"]["channels"]  # added earlier by a server, used by both
+    assert hosts["127.0.0.1"]["sources"] == ["ui"]
+
+
+async def test_settings_report_secrets_only_as_on_or_off(notified):
+    runtime = notified.api("GET", "/api/settings").json()["runtime"]
+    assert runtime["metrics"] is False and runtime["proxy"] is False
+    assert runtime["notify_retry"] == "0:00:01" and runtime["notify_attempts"] == 3
+    assert runtime["secrets_dir"] and runtime["notify_repeat"]
+    assert "trace_link" in runtime
