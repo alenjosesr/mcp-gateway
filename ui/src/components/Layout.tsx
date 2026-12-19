@@ -6,29 +6,10 @@ import type { Approval, AuthState, LogoutOut } from "../api/types";
 import { useTheme, type ThemeChoice } from "../lib/theme";
 import { Drawer } from "./ui/overlay";
 import { cx } from "./ui/primitives";
+import { Icon, ThemeGlyph, type IconName } from "./ui/icons";
 import { LIVE } from "../lib/live";
 
-const icons: Record<string, ReactNode> = {
-  overview: <path d="M3 13h6V3H3zM11 17h6V9h-6zM3 17h6v-2H3zM11 7h6V3h-6z" />,
-  servers: <path d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" />,
-  approvals: <path d="M4 10.5 8 14l8-9M3 3h7" />,
-  tools: <path d="M12.5 3.5a3.5 3.5 0 0 0-4.4 4.4L3 13l2 2 5.1-5.1a3.5 3.5 0 0 0 4.4-4.4l-2 2-2-2z" />,
-  apps: <path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z" />,
-  signins: <path d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" />,
-  activity: <path d="M2 10h3l2-5 3 10 2-5h6" />,
-  try: <path d="M6 4l10 6-10 6z" />,
-  settings: <path d="M10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM10 2v2M10 16v2M2 10h2M16 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" />,
-};
-
-function Icon({ name }: { name: string }) {
-  return (
-    <svg viewBox="0 0 20 20" className="size-[18px] flex-none" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {icons[name]}
-    </svg>
-  );
-}
-
-const NAV = [
+const NAV: { to: string; label: string; icon: IconName; end?: boolean }[] = [
   { to: "/", label: "Overview", icon: "overview", end: true },
   { to: "/servers", label: "Servers", icon: "servers" },
   { to: "/approvals", label: "Approvals", icon: "approvals" },
@@ -186,7 +167,7 @@ function Sidebar({
                 onClick={onNavigate}
                 className={({ isActive }) =>
                   cx(
-                    "group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[14px] transition-colors",
+                    "icon-host group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[14px] transition-colors",
                     isActive ? "bg-accent-soft text-ink font-medium" : "text-muted hover:text-ink hover:bg-[var(--row-hover)]",
                   )
                 }
@@ -195,7 +176,7 @@ function Sidebar({
                   <>
                     {isActive && <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full bg-accent" aria-hidden="true" />}
                     <span className={isActive ? "text-accent-ink" : ""}>
-                      <Icon name={item.icon} />
+                      <Icon name={item.icon} play={isActive} />
                     </span>
                     <span className="flex-1">{item.label}</span>
                     {item.icon === "approvals" && pending > 0 && (
@@ -217,7 +198,7 @@ function Sidebar({
           className="flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] text-muted hover:text-ink hover:bg-[var(--row-hover)]"
           aria-label={`${THEME_LABEL[theme]}. Switch to ${THEME_NEXT[theme]}.`}
         >
-          <ThemeIcon choice={theme} />
+          <ThemeGlyph choice={theme} />
           {THEME_LABEL[theme]}
         </button>
         <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px]">
@@ -249,25 +230,5 @@ function Mark({ small }: { small?: boolean }) {
   return (
     // The repository logo (docs/images/logo.svg), also used as the favicon.
     <img src="/favicon.svg" className={cx(small ? "size-8" : "size-9", "flex-none")} alt="" />
-  );
-}
-
-function ThemeIcon({ choice }: { choice: ThemeChoice }) {
-  return (
-    <svg viewBox="0 0 20 20" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-      {choice === "dark" && <path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z" />}
-      {choice === "light" && (
-        <>
-          <circle cx="10" cy="10" r="3.5" />
-          <path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4" />
-        </>
-      )}
-      {choice === "system" && (
-        <>
-          <rect x="2.5" y="3.5" width="15" height="10" rx="1.5" />
-          <path d="M7 17h6M10 13.5V17" />
-        </>
-      )}
-    </svg>
   );
 }

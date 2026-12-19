@@ -1,6 +1,9 @@
 # Kubernetes and OpenShift
 
 Plain Kustomize, so `kubectl` and `oc` need nothing else (ADR section 19).
+Upgrading from 1.1? Read [docs/upgrading.md](../docs/upgrading.md) first. Don't
+skip step 5 below (the namespace label): without it the Ingress and
+Prometheus can't connect.
 
 | Folder | What it is |
 |---|---|
@@ -51,7 +54,9 @@ Plain Kustomize, so `kubectl` and `oc` need nothing else (ADR section 19).
 
    **Keep a copy of `encryption.key` somewhere safe** and delete the local
    file. Without the key, the stored secrets and tokens can't be read. To
-   change it later, see "Settings" in the main README.
+   change it later, see
+   ["Changing the encryption key"](../README.md#changing-the-encryption-key)
+   in the main README.
 
    The pods read the database address from the mounted Secret file
    (`MCPGW_DATABASE_URL_FILE`), so the password isn't in their environment.
@@ -80,7 +85,7 @@ Plain Kustomize, so `kubectl` and `oc` need nothing else (ADR section 19).
 ### Settings
 
 Non-secret settings are in the `configMapGenerator` of your overlay (the full
-list is in the main README and ADR section 18). Change one there and apply:
+list is in the [main README](../README.md#settings) and ADR section 18). Change one there and apply:
 the ConfigMap gets a new name, so the pods roll. Required:
 
 | Setting | Where |

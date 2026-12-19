@@ -5,7 +5,9 @@
  */
 import {
   forwardRef,
+  useEffect,
   useId,
+  useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
@@ -14,6 +16,7 @@ import {
 } from "react";
 import { Link, type LinkProps } from "react-router-dom";
 import { useCanEdit, VIEWER_HINT } from "../../lib/role";
+import { LockGlyph, useReducedMotion } from "./icons";
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
   return parts.filter(Boolean).join(" ");
@@ -23,8 +26,9 @@ type Variant = "primary" | "quiet" | "danger" | "ghost";
 /** `icon`: a square icon-only button, 44 px on touch screens and 32 px with a mouse. */
 type Size = "sm" | "md" | "icon";
 
+// `icon-host`: hovering or focusing the button plays the motion of an Icon inside it (icons.tsx).
 const base =
-  "inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap select-none " +
+  "icon-host inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap select-none " +
   "transition-[background,border-color,color,filter,transform] duration-150 active:translate-y-px " +
   "disabled:opacity-50 disabled:pointer-events-none";
 const variants: Record<Variant, string> = {
@@ -70,16 +74,6 @@ export const Button = forwardRef<
   );
 });
 
-/** A small padlock on a control a viewer can't use, so it reads as locked rather than broken. */
-function LockGlyph() {
-  return (
-    <svg data-lock viewBox="0 0 16 16" className="size-3.5 flex-none" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-      <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
-      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
-    </svg>
-  );
-}
-
 /** `edits`: the link leads to a form that changes something, so viewers don't see it. */
 export function ButtonLink({
   variant = "primary",
@@ -107,7 +101,7 @@ const lockedProps = {
 
 export function Spinner({ className }: { className?: string }) {
   return (
-    <svg className={cx("size-4 animate-spin", className)} viewBox="0 0 24 24" aria-hidden="true">
+    <svg className={cx("spinner size-4 animate-spin", className)} viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeOpacity=".25" strokeWidth="3" />
       <path d="M21 12a9 9 0 0 0-9-9" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
     </svg>
@@ -197,42 +191,71 @@ export function Checkbox({
   );
 }
 
-/** On/off switch: a real button with role="switch". `edits`: locked for viewers, like `Button`. */
+/**
+ * On/off switch: a real button with role="switch", so Space and Enter toggle it
+ * and screen readers hear "on" or "off". The accent fills the track behind the
+ * thumb as it slides, and the dot in the thumb turns into a tick.
+ *
+ * - `busy`: the change is saving. The switch shows where it is going (the
+ *   thumb already moved), a ring turns in the thumb, and clicks wait; it stays
+ *   focusable, so keyboard users don't lose their place.
+ * - `disabled`, or `edits` for a viewer: dimmed, with a padlock in the thumb.
+ *   A viewer's switch stays focusable with the reason as its tooltip, like `Button`.
+ * - On touch screens its target is 44 px tall (index.css, `.switch`).
+ */
 export function Switch({
   checked,
   onChange,
   label,
   disabled,
+  busy,
   edits,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
   disabled?: boolean;
+  busy?: boolean;
   edits?: boolean;
 }) {
   const locked = useLocked(edits);
+  const reduced = useReducedMotion();
+  // Where a click asked to go, shown while the change saves.
+  const [want, setWant] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!busy) setWant(null);
+  }, [busy, checked]);
+  const shown = busy && want !== null ? want : checked;
+  const padlock = locked || !!disabled;
   return (
     <button
       type="button"
       role="switch"
-      aria-checked={checked}
+      aria-checked={shown}
       aria-label={label}
+      aria-busy={busy || undefined}
       disabled={disabled}
-      onClick={() => onChange(!checked)}
+      data-busy={busy || undefined}
+      data-locked={padlock || undefined}
+      onClick={() => {
+        if (busy) return;
+        setWant(!checked);
+        onChange(!checked);
+      }}
       {...(locked && lockedProps)}
-      className={cx(
-        "relative inline-flex h-6 w-11 flex-none items-center rounded-full border transition-colors disabled:opacity-50",
-        checked ? "bg-accent border-accent" : "bg-surface-2 border-rule-strong",
-        locked && "opacity-50 cursor-not-allowed",
-      )}
+      className={cx("switch", !reduced && "switch-anim")}
     >
-      <span
-        className={cx(
-          "inline-block size-4 rounded-full transition-transform duration-200",
-          checked ? "translate-x-6 bg-on-accent" : "translate-x-1 bg-muted",
+      <span className="switch-fill" aria-hidden="true" />
+      <span className="switch-thumb" aria-hidden="true">
+        {padlock ? (
+          <LockGlyph className="size-[11px]" />
+        ) : (
+          <svg viewBox="0 0 12 12" className="switch-glyph">
+            <circle className="sw-dot" cx="6" cy="6" r="1.6" />
+            <path className="sw-tick" pathLength={1} d="M3.4 6.3 5.2 8.1 8.7 4.3" />
+          </svg>
         )}
-      />
+      </span>
     </button>
   );
 }
@@ -263,7 +286,11 @@ export function Badge({ tone = "neutral", children, className, title }: { tone?:
   );
 }
 
-export function Dot({ tone, pulse, fast, label }: { tone: Tone; pulse?: boolean; fast?: boolean; label?: string }) {
+/**
+ * A status dot. `pulse`: a soft ring goes out from it (alive). `breathe`: the
+ * dot itself slowly swells and fades (being checked, waiting). `fast`: a quicker ring.
+ */
+export function Dot({ tone, pulse, fast, breathe, label }: { tone: Tone; pulse?: boolean; fast?: boolean; breathe?: boolean; label?: string }) {
   const color: Record<Tone, string> = {
     ok: "text-ok",
     warn: "text-warn",
@@ -273,7 +300,7 @@ export function Dot({ tone, pulse, fast, label }: { tone: Tone; pulse?: boolean;
     accent: "text-accent",
   };
   return (
-    <span className={cx("dot", color[tone], pulse && "pulse", fast && "pulse-fast")} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true} />
+    <span className={cx("dot", color[tone], pulse && "pulse", fast && "pulse-fast", breathe && "breathe")} role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true} />
   );
 }
 

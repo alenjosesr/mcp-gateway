@@ -2,13 +2,14 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ApiError, del, enc, get, patch, post } from "../api/client";
+import { ApiError, enc, get, patch, post } from "../api/client";
 import type { ChangeRow, ServerDetail, SignInRow, SignInTypes, TestOut } from "../api/types";
 import { SecretInput } from "../components/SignInForm";
 import { Table, Td, Th } from "../components/Table";
 import { Traffic } from "../components/Traffic";
 import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
-import { ChangesData, Empty, ErrorBox, Notice, OneLine, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
+import { ChangesData, DangerZone, Empty, ErrorBox, Notice, OneLine, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
+import { DeleteServerDialog } from "../components/DeleteServer";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Checkbox, Field, Input, LoadingRows, Panel, Select, Switch } from "../components/ui/primitives";
 import { ago, dateTime, hostOf, until } from "../lib/format";
@@ -29,11 +30,13 @@ export function ServerDetailPage() {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ["server", name] });
-    queryClient.invalidateQueries({ queryKey: ["servers"] });
-    queryClient.invalidateQueries({ queryKey: ["overview"] });
-  };
+  // Returned, so a mutation that returns it stays busy until the page shows the change.
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["server", name] }),
+      queryClient.invalidateQueries({ queryKey: ["servers"] }),
+      queryClient.invalidateQueries({ queryKey: ["overview"] }),
+    ]);
   const test = useMutation({
     mutationFn: () => post<TestOut>(`/api/servers/${enc(name)}/test`),
     onSuccess: (r) => setTestResult(r),
@@ -43,7 +46,7 @@ export function ServerDetailPage() {
     mutationFn: (state: "on" | "off") => patch(`/api/servers/${enc(name)}`, { state }),
     onSuccess: (_, state) => {
       toast(state === "on" ? `${name} is switched on.` : `${name} is switched off. Apps can't call it.`);
-      refresh();
+      return refresh();
     },
     onError: (e) => toast(`Switching ${name} didn't work: ${(e as ApiError).detail ?? e}`, "bad"),
   });
@@ -63,15 +66,6 @@ export function ServerDetailPage() {
       refresh();
     },
   });
-  const remove = useMutation({
-    mutationFn: () => del(`/api/servers/${enc(name)}`),
-    onSuccess: () => {
-      toast(`${name} is deleted.`);
-      for (const key of ["servers", "approvals", "overview", "tools", "apps"]) queryClient.invalidateQueries({ queryKey: [key] });
-      navigate("/servers");
-    },
-  });
-
   if (server.isPending) return <LoadingRows rows={6} />;
   if (server.isError)
     return (
@@ -102,7 +96,7 @@ export function ServerDetailPage() {
               </ButtonLink>
             ) : (
               <span className="mr-2 flex items-center gap-2 text-[13px] text-muted" title={toggle.why}>
-                <Switch checked={s.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${name} switched on`} disabled={setState.isPending || !toggle.canSwitch} edits />
+                <Switch checked={s.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${name} switched on`} busy={setState.isPending} disabled={!toggle.canSwitch} edits />
                 {s.state === "on" ? "On" : s.state === "pruned" ? "Pruned" : "Off"}
               </span>
             )}
@@ -335,29 +329,26 @@ export function ServerDetailPage() {
       </div>
 
       {editing && <EditDialog server={s} onClose={() => setEditing(false)} onSaved={refresh} />}
-      <ConfirmDialog
+      <DangerZone
+        title={s.state === "draft" ? "Discard this draft" : "Delete this server"}
+        text={
+          s.state === "draft"
+            ? "Its setup isn't finished and no app uses it. Discarding it deletes its address and settings."
+            : `Deletes ${s.name} with its rules and approvals. Apps that use it lose its tools at once. This can't be undone.`
+        }
+        action={s.state === "draft" ? "Discard draft…" : "Delete this server…"}
+        onAction={() => setDeleting(true)}
+        why={deletable.why}
+      />
+      <DeleteServerDialog
+        server={s}
         open={deleting}
         onClose={() => setDeleting(false)}
-        onConfirm={() => remove.mutate()}
-        busy={remove.isPending}
-        title={`Delete ${s.name}?`}
-        confirmLabel={`Delete ${s.name}`}
-      >
-        {s.apps.length > 0 ? (
-          <>
-            <p>These apps lose its tools at once:</p>
-            <ul className="mt-2 list-disc pl-5 font-mono text-[13px] text-ink">
-              {s.apps.map((a) => (
-                <li key={a.name}>{a.name}</li>
-              ))}
-            </ul>
-          </>
-        ) : (
-          <p>No app uses it.</p>
-        )}
-        <p className="mt-3 text-muted">Its rules and approvals are deleted too. A new server with this name starts fresh, with every tool back in review.</p>
-        <ErrorBox error={remove.error} what="Deleting the server" className="mt-3" />
-      </ConfirmDialog>
+        onDeleted={() => {
+          queryClient.invalidateQueries({ queryKey: ["servers"] });
+          navigate("/servers");
+        }}
+      />
     </>
   );
 }

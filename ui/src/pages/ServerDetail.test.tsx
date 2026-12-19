@@ -146,3 +146,19 @@ it("doesn't choose automatic approval again for a new address unless the admin d
   expect(body.url).toBe("http://tickets:9002/mcp");
   expect("on_change" in body && body.on_change !== undefined).toBe(false);
 });
+
+it("ends with a danger zone that opens the shared delete confirmation", async () => {
+  const { backend } = open();
+  const zone = await screen.findByRole("region", { name: "Delete this server" });
+  fireEvent.click(within(zone).getByRole("button", { name: "Delete this server…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Delete tickets?" });
+  expect(await within(dialog).findByText("No app uses it.")).toBeTruthy();
+  expect(backend.calls.some((c) => c.method === "DELETE")).toBe(false);
+});
+
+it("explains in the danger zone why a file entry can't be deleted here", async () => {
+  open("admin", { ...SERVER, source: "platform-team" });
+  const zone = await screen.findByRole("region", { name: "Delete this server" });
+  expect(within(zone).getByText("Managed by platform-team; remove it from the files and apply with --prune, or switch it off.")).toBeTruthy();
+  expect((within(zone).getByRole("button", { name: "Delete this server…" }) as HTMLButtonElement).disabled).toBe(true);
+});
