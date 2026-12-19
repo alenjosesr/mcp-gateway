@@ -78,6 +78,72 @@ async def test_a_database_at_an_older_revision_is_brought_up_to_date(pg, tmp_pat
         await db.close()
 
 
+async def test_try_it_runs_are_counted_through_their_partial_index(pg, tmp_path):
+    """The context budget subtracts Try it runs without reading the app's whole call log.
+
+    Also: 0008's downgrade removes the index and the column again.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from alembic import command
+    from sqlalchemy import text
+    from sqlalchemy.dialects import postgresql
+
+    from mcpgw.api.apps import _try_it_runs
+    from mcpgw.db.migrate import alembic_config
+
+    keys = tmp_path / "k"
+    keys.write_text(Vault.new_key())
+    db = Database.connect(_settings(pg.new_database(), keys))
+    try:
+        await migrate(db)
+        query = _try_it_runs("busy", datetime.now(UTC) - timedelta(days=30)).compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+        async with db.engine.connect() as conn:
+            # A busy app: 20,000 calls of its own, 20 Try it runs.
+            await conn.execute(
+                text(
+                    "INSERT INTO call_log (ts, id, app, server, tool, result, duration_ms, via) "
+                    "SELECT now() - i * interval '1 second', gen_random_uuid(), 'busy', "
+                    "'tickets', 'get_ticket', 'ok', 1, "
+                    "CASE WHEN i % 1000 = 0 THEN 'try_it' END FROM generate_series(1, 20000) i"
+                )
+            )
+            await conn.execute(text("ANALYZE call_log"))
+            children = set(
+                await conn.scalars(
+                    text(
+                        "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+                        "WHERE i.inhparent = 'ix_call_log_try_it'::regclass"
+                    )
+                )
+            )
+            plan = "\n".join(await conn.scalars(text(f"EXPLAIN {query}")))
+            assert children and any(name in plan for name in children), plan
+            assert (await conn.execute(text(str(query)))).all() == [("tickets", "get_ticket", 20)]
+            await conn.rollback()
+
+            def to_0007(sync):
+                config = alembic_config()
+                config.attributes["connection"] = sync
+                command.downgrade(config, "0007")
+
+            await conn.run_sync(to_0007)
+            await conn.commit()
+            left = await conn.scalar(
+                text(
+                    "SELECT count(*) FROM pg_indexes WHERE indexname = 'ix_call_log_try_it' "
+                    "UNION ALL SELECT count(*) FROM information_schema.columns "
+                    "WHERE table_name = 'call_log' AND column_name = 'via'"
+                )
+            )
+            assert left == 0
+        await migrate(db)
+    finally:
+        await db.close()
+
+
 async def test_migration_waits_for_another_copy_longer_than_the_driver_limit(pg, tmp_path):
     """Two pods start together: the second waits for the first (8 s, over the 6 s limit)."""
     from sqlalchemy import text
