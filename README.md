@@ -745,6 +745,70 @@ the steps from 1.1 to 2: the order, what 1.1 copies can't protect during a
 rolling upgrade, the action needed for Kubernetes installs, and when to
 switch on company tokens and company login.
 
+## Verifying images
+
+Released images are `ghcr.io/alenjosesr/mcp-gateway` and
+`ghcr.io/alenjosesr/mcp-gateway-samples`, for `linux/amd64` and `linux/arm64`,
+tagged `v1.2.3`, `1.2.3`, `1.2` and `latest` (a pre-release such as
+`v1.2.3-rc.1` gets only its own two tags). They come only from this
+repository's [image workflow](.github/workflows/images.yml), started by a
+version tag on a commit that is on main. Each one is signed with
+[cosign](https://docs.sigstore.dev/) without a key: the signature is tied to
+that workflow and tag through GitHub's OIDC token and logged in the public
+Rekor log. Check before you run one. You need cosign 3 or later.
+
+**The signature.** Works for the tag, the digest, and each architecture:
+
+```sh
+cosign verify ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
+  --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+This accepts any release. When you know the version, the exact identity is
+stricter: `--certificate-identity
+https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v0.1.0`.
+Only a version tag publishes, and v* tags are protected (only maintainers can
+create one, none can be moved or deleted; see CONTRIBUTING.md, "Releasing"),
+so an image signed from a branch fails these checks.
+
+**The SBOM** (SPDX JSON, made by [syft](https://github.com/anchore/syft)) is
+attached to each architecture's image, because the two hold different
+binaries. Look up the digest for yours, then verify and read it:
+
+```sh
+digest=$(podman manifest inspect ghcr.io/alenjosesr/mcp-gateway:v0.1.0 |
+  jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
+# With Docker: docker buildx imagetools inspect --raw ghcr.io/alenjosesr/mcp-gateway:v0.1.0 | jq ...
+
+cosign verify-attestation --type spdxjson \
+  --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  "ghcr.io/alenjosesr/mcp-gateway@$digest" | jq -r .payload | base64 -d | jq '.predicate.packages | length'
+```
+
+**Build provenance** ([SLSA](https://slsa.dev/spec/v1.0/provenance): which
+workflow, commit and runner built it) is a GitHub artifact attestation, also
+pushed next to the image:
+
+```sh
+gh attestation verify oci://ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
+  --repo alenjosesr/mcp-gateway \
+  --cert-identity https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v0.1.0 \
+  --source-ref refs/tags/v0.1.0 \
+  --deny-self-hosted-runners
+```
+
+`--signer-workflow` would accept the workflow from any branch, so the command
+checks the full identity (workflow and tag) instead, and that the source was
+that tag. For `latest`, swap `--cert-identity` for `--cert-identity-regex`
+with the same pattern as above, and drop `--source-ref`.
+
+`gh` reads the attestation from GitHub's API, which needs `gh auth login`; add
+`--bundle-from-oci` to read it from the registry instead. The same commands
+work for `mcp-gateway-samples`. To build both architectures yourself:
+`make image-multiarch` (Podman, nothing is pushed).
+
 ## Develop
 
 You need [uv](https://docs.astral.sh/uv/), Node 24 and Podman.
