@@ -63,7 +63,10 @@ class Settings(BaseSettings):
     role: Literal["gateway", "control", "all"] = "all"
     max_stale: timedelta = timedelta(minutes=5)
     log_days: int = Field(default=7, ge=1, le=366)
-    log_people: Literal["id", "hash", "none"] = "id"
+    log_people: Literal["id", "hash", "none"] = Field(
+        default="hash",
+        description="How the call log names people: id, hash (keyed, the default) or none",
+    )
     host: str = "0.0.0.0"  # noqa: S104 - inside a container; compose publishes on 127.0.0.1
     port: int = 8080
     local_setup: bool = Field(
@@ -119,6 +122,27 @@ class Settings(BaseSettings):
         description="Company HTTP(S) proxy for hosts marked public; internal hosts never use it. "
         "The proxy itself must block cloud metadata and internal ranges: it resolves the names",
     )
+    oidc_issuer: str | None = Field(
+        default=None,
+        description="Company login (OIDC issuer). Set, /mcp also accepts its tokens (ADR 10)",
+    )
+    oidc_audience: str | None = Field(
+        default=None, description="What company tokens must be issued for, default MCPGW_AUDIENCE"
+    )
+    oidc_preset: Literal["keycloak", "entra", "okta", "auth0", "generic"] | None = Field(
+        default=None,
+        description="Required with MCPGW_OIDC_ISSUER: where the login puts the client ID, "
+        "and how it marks a person (mcpgw.oidc)",
+    )
+    oidc_person_claim: str | None = Field(
+        default=None,
+        description="generic only: the claim that marks a person, as claim or claim=value",
+    )
+    oidc_client_id_claims: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        description="Claims holding the client ID, comma separated; default from the preset",
+    )
+    oidc_groups_claim: str = Field(default="groups", description="Claim holding a person's groups")
     secrets_dir: Path = Field(
         default=Path("/run/secrets/mcpgw"),
         description="The only folder token files and certificate files may come from",
@@ -154,14 +178,22 @@ class Settings(BaseSettings):
     def _duration(cls, value: object) -> timedelta:
         return parse_duration(value)  # type: ignore[arg-type]
 
-    @field_validator("allowed_hosts", mode="before")
+    @field_validator("allowed_hosts", "oidc_client_id_claims", mode="before")
     @classmethod
     def _split_hosts(cls, value: object) -> object:
         if isinstance(value, str):
             return [h.strip() for h in value.split(",") if h.strip()]
         return value
 
-    @field_validator("metrics_token", "metrics_token_file", mode="before")
+    @field_validator(
+        "metrics_token",
+        "metrics_token_file",
+        "oidc_issuer",
+        "oidc_audience",
+        "oidc_preset",
+        "oidc_person_claim",
+        mode="before",
+    )
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
@@ -225,6 +257,32 @@ class Settings(BaseSettings):
         self.public_url = self.public_url.rstrip("/")
         self.ui_url = (self.ui_url or self.public_url).rstrip("/")
         self.audience = self.audience or f"{self.public_url}/mcp"
+        self.oidc_audience = self.oidc_audience or self.audience
+        if self.oidc_issuer:
+            from mcpgw.oidc import check_issuer
+
+            try:
+                check_issuer(self.oidc_issuer)
+            except ValueError as error:
+                raise ValueError(f"MCPGW_OIDC_ISSUER: {error}") from None
+            if self.oidc_preset is None:
+                # No default: a wrong guess could read an app's token as a person's.
+                raise ValueError(
+                    "MCPGW_OIDC_PRESET must be set with MCPGW_OIDC_ISSUER: "
+                    "keycloak, entra, okta, auth0 or generic"
+                )
+        if self.oidc_person_claim:
+            if self.oidc_preset != "generic":
+                raise ValueError(
+                    "MCPGW_OIDC_PERSON_CLAIM is only for MCPGW_OIDC_PRESET=generic; "
+                    "the other presets have their own person test"
+                )
+            from mcpgw.oidc import person_claim_test
+
+            try:
+                person_claim_test(self.oidc_person_claim)
+            except ValueError as error:
+                raise ValueError(f"MCPGW_OIDC_PERSON_CLAIM: {error}") from None
         for name, url in (("MCPGW_PUBLIC_URL", self.public_url), ("MCPGW_UI_URL", self.ui_url)):
             parts = urlsplit(url)
             if parts.scheme not in ("http", "https") or not parts.hostname:

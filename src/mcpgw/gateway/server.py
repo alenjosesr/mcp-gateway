@@ -3,8 +3,9 @@
 Why this exists: this file wires our pieces into FastMCP's documented
 extension points (ADR section 22):
 
-* ``AppKeyVerifier`` (a FastMCP ``TokenVerifier``) turns an app key into the
-  caller's identity. Only the key's hash is compared.
+* ``CallerVerifier`` (a FastMCP ``TokenVerifier``) turns an app key
+  (``AppKeyVerifier``, only the key's hash is compared) or a company token
+  (``mcpgw.oidc``) into the caller's identity.
 * ``SnapshotProvider`` (a FastMCP ``Provider``) lists and finds tools from the
   snapshot instead of a server's live list (decision D2).
 * each tool carries an ``auth`` check that calls ``rules.rule_matches``, so
@@ -34,11 +35,14 @@ from mcp.server.request_state import RequestStateSecurity
 from mcpgw import __version__
 from mcpgw.crypto import token_hash
 from mcpgw.gateway.address import current_server, exposed_name, short_name
+from mcpgw.gateway.caller import who
 from mcpgw.gateway.calllog import CallLogWriter, CallRecord
 from mcpgw.gateway.capabilities import HonestCapabilities
 from mcpgw.gateway.instructions import AppInstructions
 from mcpgw.gateway.limits import Limits
 from mcpgw.gateway.tool import GatewayTool, trace_id
+from mcpgw.identity import APP_KEY_PREFIX
+from mcpgw.oidc import LEEWAY_S, OidcVerifier
 from mcpgw.registry.holder import SnapshotHolder
 from mcpgw.registry.snapshot import Snapshot
 from mcpgw.rules import decide, rule_matches
@@ -61,6 +65,7 @@ class GatewayState:
     limits: Limits
     calllog: CallLogWriter
     copy_id: str
+    oidc: OidcVerifier | None = None
 
 
 class AppKeyVerifier(TokenVerifier):
@@ -73,7 +78,7 @@ class AppKeyVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         """Return the app's identity, or ``None`` (the client gets 401)."""
         snapshot = self.state.holder.current
-        if snapshot is None or not token.startswith("mgw_"):
+        if snapshot is None or not token.startswith(APP_KEY_PREFIX):
             return None
         key = snapshot.keys.get(token_hash(token))
         if key is None or key.expires_at <= datetime.now(UTC):
@@ -89,6 +94,54 @@ class AppKeyVerifier(TokenVerifier):
             scopes=[],
             expires_at=int(key.expires_at.timestamp()),
             claims={"app_id": str(app.id), "key_id": str(key.id)},
+        )
+
+
+class CallerVerifier(TokenVerifier):
+    """``/mcp`` accepts an app key or, with ``MCPGW_OIDC_ISSUER``, a company token.
+
+    The form of the token picks the one path it may take: an app key starts
+    with ``mgw_`` and is only ever looked up as a key; anything else is only
+    ever checked as a company token. So a key can't pass as a token, nor a
+    token as a key. Every refusal is the same plain 401, whatever the reason.
+
+    A company token's app is the pair (issuer, client ID) from our claim
+    rules (``mcpgw.oidc.read_caller``), never FastMCP's ``client_id``, which
+    falls back to ``sub``. A valid token whose client ID no app has is refused
+    and remembered, so the Apps page can offer to add it.
+    """
+
+    def __init__(self, state: GatewayState):
+        super().__init__()
+        self.state = state
+        self.app_keys = AppKeyVerifier(state)
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        """The caller's identity, or ``None`` (the client gets 401)."""
+        if token.startswith(APP_KEY_PREFIX):
+            return await self.app_keys.verify_token(token)
+        if self.state.oidc is None:
+            return None
+        caller = await self.state.oidc.verify(token)
+        snapshot = self.state.holder.current
+        if caller is None or snapshot is None:
+            return None
+        app_id = snapshot.clients.get((caller.issuer, caller.client_id))
+        self.state.calllog.client_seen(caller.issuer, caller.client_id, known=app_id is not None)
+        app = snapshot.apps.get(app_id) if app_id else None
+        if app is None:
+            return None
+        return AccessToken(
+            token="jwt-***",  # noqa: S106 - the token itself is not kept
+            client_id=app.name,
+            scopes=[],
+            # FastMCP refuses a token after ``expires_at``; the leeway was applied already.
+            expires_at=caller.expires_at + LEEWAY_S,
+            claims={
+                "app_id": str(app.id),
+                "person": caller.person,
+                "groups": sorted(caller.groups),
+            },
         )
 
 
@@ -128,12 +181,13 @@ class SnapshotProvider(Provider):
         snapshot = self.state.holder.current
         if ctx.token is None or snapshot is None:
             return False
-        app = snapshot.apps.get(uuid.UUID(ctx.token.claims["app_id"]))
+        caller = who(ctx.token)
+        app = snapshot.apps.get(caller.app_id) if caller.app_id else None
         tool = snapshot.tools.get(exposed_name(ctx.component.name))
         server = current_server()
         if tool is None or (server is not None and tool.server != server):
             return False
-        return app is not None and rule_matches(app, tool)
+        return app is not None and rule_matches(app, tool, caller.groups)
 
     async def _list_tools(self) -> Sequence[GatewayTool]:
         server = current_server()
@@ -165,11 +219,11 @@ class RefusalLog(Middleware):
         except NotFoundError:
             name = exposed_name(context.message.name)
             snapshot = self.state.holder.current
-            token = get_access_token()
-            app = None
-            if snapshot and token:
-                app = snapshot.apps.get(uuid.UUID(token.claims["app_id"]))
-            reason = decide(snapshot, app, name).reason if snapshot else "unknown_tool"
+            caller = who(get_access_token())
+            app = snapshot.apps.get(caller.app_id) if snapshot and caller.app_id else None
+            reason = (
+                decide(snapshot, app, name, caller.groups).reason if snapshot else "unknown_tool"
+            )
             code, _, detail = reason.partition(": ")
             tool = snapshot.tools.get(name) if snapshot else None
             self.state.calllog.write(
@@ -184,6 +238,7 @@ class RefusalLog(Middleware):
                     round((time.perf_counter() - started) * 1000, 2),
                     self.state.copy_id,
                     trace_id(),
+                    caller.person,
                 ),
                 exposed=tool.exposed_name if tool else None,
             )
@@ -198,11 +253,13 @@ def build_mcp(state: GatewayState) -> tuple[FastMCP, SnapshotProvider]:
         version=__version__,
         instructions=INSTRUCTIONS,
         providers=[provider],
-        auth=AppKeyVerifier(state),
+        auth=CallerVerifier(state),
         middleware=[RefusalLog(state), AppInstructions(state, INSTRUCTIONS), HonestCapabilities()],
         on_duplicate="error",
-        # Lists are per app: a shared cache must never give one app another's list.
-        # The cache is the app's own (FastMCP only sends the hint). A client drops
+        # Lists are per caller (app, and with a company token the person's
+        # groups): a shared cache must never give one caller another's list.
+        # The cache is the client's own (FastMCP only sends the hint, nothing is
+        # cached here), and "private" keeps it to that one sign-in. A client drops
         # its cached list when told the list changed, which `snapshot_listener`
         # does on every change an app can see.
         cache_ttl=30,
@@ -222,6 +279,9 @@ def what_apps_see(snapshot: Snapshot) -> frozenset:
     covers a tool coming or going, a new approved definition, a changed rule,
     and an app switched off or on. Looking at the tools alone missed the last
     two, so an app kept its old list until it reconnected.
+
+    Rules with groups are worked out per group set too (``groups`` in each
+    entry), so adding or changing one tells the people it covers.
     """
     # A rule only covers tools on its own server, so each app is checked
     # against the tools of the servers its rules name, not every tool.
@@ -230,11 +290,12 @@ def what_apps_see(snapshot: Snapshot) -> frozenset:
         if t.state == "ok":
             listed[t.server_id].append(t)
     return frozenset(
-        (app.id, t.exposed_name, t.definition_id)
+        (app.id, groups, t.exposed_name, t.definition_id)
         for app in snapshot.apps.values()
+        for groups in {None, *(r.groups for r in app.rules if r.groups)}
         for server_id in {r.server_id for r in app.rules}
         for t in listed.get(server_id, ())
-        if rule_matches(app, t)
+        if rule_matches(app, t, groups)
     )
 
 

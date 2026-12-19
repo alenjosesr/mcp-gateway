@@ -39,6 +39,7 @@ from opentelemetry import trace
 from mcpgw import telemetry
 from mcpgw.egress import EgressDenied, check_url, forget_address
 from mcpgw.gateway import errors
+from mcpgw.gateway.caller import who
 from mcpgw.gateway.calllog import CallRecord
 from mcpgw.gateway.limits import LimitReached
 from mcpgw.redact import Redactor
@@ -207,10 +208,9 @@ class GatewayTool(ProxyTool):
         """Check, call and log one tool call."""
         state: GatewayState = self._state
         started = time.perf_counter()
-        token = get_access_token()
-        app_id = uuid.UUID(token.claims["app_id"]) if token else None
+        caller = who(get_access_token())
         snapshot = state.holder.current
-        app = snapshot.apps.get(app_id) if snapshot and app_id else None
+        app = snapshot.apps.get(caller.app_id) if snapshot and caller.app_id else None
         tool = snapshot.tools.get(self.exposed) if snapshot else None
         server_name = tool.server if tool else None
         record = CallRecord(
@@ -224,6 +224,7 @@ class GatewayTool(ProxyTool):
             0.0,
             state.copy_id,
             trace_id(),
+            caller.person,
         )
         redactor = Redactor()
         waited = [0.0]  # seconds spent waiting for the server, for the gateway's own time
@@ -231,7 +232,7 @@ class GatewayTool(ProxyTool):
         try:
             if state.holder.is_stale():
                 raise errors.stale()
-            if tool is None or app is None or not rule_matches(app, tool):
+            if tool is None or app is None or not rule_matches(app, tool, caller.groups):
                 # Checked again here: FastMCP's per-tool check ran on an older
                 # snapshot, and a rule may have been removed since (invariant 1).
                 raise errors.unknown(self.name)
