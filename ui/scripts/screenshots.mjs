@@ -59,7 +59,8 @@ const SHOTS = [
     async (page) => column(await bottomOf(page, page.locator("main section").filter({ hasText: "get_ticket" }))),
   ],
   ["app-detail", "/apps/support-assistant", async (page) => column(await bottomOf(page, section(page, "What it may use")))],
-  ["context-budget", "/apps/support-assistant", async (page) => around(page, section(page, /Context budget/))],
+  // A small margin: the cards above and below are 20 px away.
+  ["context-budget", "/apps/support-assistant", async (page) => around(page, section(page, /Context budget/), 12)],
   [
     "try-it",
     "/try",
@@ -99,10 +100,10 @@ const SHOTS = [
       return column(Math.max(await bottomOf(page, menu), await bottomOf(page, page.locator("main section"))));
     },
   ],
-  ["server-detail", "/servers/tickets", async () => column(880)],
-  ["tools", "/tools", async () => column(880)],
+  ["server-detail", "/servers/tickets", async (page) => column(await bottomOf(page, section(page, /^Tools/)))],
+  ["tools", "/tools", async (page) => column(await bottomOf(page, page.locator("main section").last()))],
   ["add-server", "/servers/new", async () => column(880)],
-  ["sign-ins", "/sign-ins", async () => column(880)],
+  ["sign-ins", "/sign-ins", async (page) => column(await bottomOf(page, page.locator("main section").last()))],
 ];
 
 const browser = await chromium.launch({ channel: "chrome" });
