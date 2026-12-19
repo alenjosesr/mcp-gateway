@@ -440,13 +440,10 @@ export interface paths {
          *
          *     The tools are exactly what ``tools/list`` on ``/mcp`` gives the app (for
          *     a person in every group its rules name, so the longest list); the
-         *     tokens are an estimate (``mcpgw.budget``). Calls come from the call log,
-         *     which is kept for ``MCPGW_LOG_DAYS``, so the window is the shorter of that
-         *     and 30 days. Only the app's own calls count: an admin's Try it run
-         *     (``via = 'try_it'``) says nothing about whether the app's model uses a
-         *     tool, and the per-minute counts can't tell those apart. "Unused" is only
-         *     claimed when the app is older than the window; otherwise ``unused_known``
-         *     is false and the UI says so.
+         *     tokens are an estimate (``mcpgw.budget``). Calls come from the per-minute
+         *     counts, which are kept for ``MCPGW_LOG_DAYS``, so the window is the shorter
+         *     of that and 30 days. "Unused" is only claimed when the app is older than
+         *     the window; otherwise ``unused_known`` is false and the UI says so.
          */
         get: operations["app_budget_api_apps__name__budget_get"];
         put?: never;
