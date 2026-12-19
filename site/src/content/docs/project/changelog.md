@@ -10,7 +10,7 @@ What changed in each release. The design behind each one is in
 [ADR 0001](/mcp-gateway/project/design-decisions/), section 23, and what
 went wrong while building it is in the [build log](https://github.com/alenjosesr/mcp-gateway/blob/main/docs/build-log.md).
 
-## Unreleased
+## 2.0.1 (2026-12-19)
 
 ### Fixes
 
