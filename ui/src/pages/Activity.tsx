@@ -112,7 +112,14 @@ function Calls({ live, onOlder }: { live: boolean; onOlder: () => void }) {
       </div>
       {filters.call && (
         <p className="mb-4 flex flex-wrap items-center gap-2 text-[13px] text-muted">
-          Showing one call, <code className="font-mono text-[12.5px] text-ink">{filters.call}</code>. It appears a second or two after it ends.
+          {/* One flex item: loose text would become its own items, with the gap before the full stop. */}
+          <span>
+            Showing one call,{" "}
+            <span className="whitespace-nowrap">
+              <code className="font-mono text-[12.5px] text-ink">{filters.call}</code>.
+            </span>{" "}
+            It appears a second or two after it ends.
+          </span>
           <Button variant="ghost" size="sm" onClick={() => setFilter("call", "")}>
             Show all calls
           </Button>

@@ -105,4 +105,18 @@ describe("calls", () => {
     expect(q.get("call")).toBe("7");
     expect(q.get("limit")).toBe(String(PAGE_SIZE));
   });
+
+  it("keeps the one-call banner's full stop next to the call ID", async () => {
+    open([call(7, "ok")]);
+    renderAt("/activity?call=7");
+    const banner = (await screen.findByText(/Showing one call/)).closest("p")!;
+    const code = banner.querySelector("code")!;
+    expect(banner.textContent).not.toContain(" .");
+    expect(banner.textContent).toContain("Showing one call, 7. It appears");
+    // The banner is a wrapping flex row: loose text in it would be a flex item of its
+    // own, set apart by the gap. The ID and its full stop stay together on one line.
+    expect([...banner.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim())).toBe(false);
+    expect(code.parentElement!.textContent).toBe("7.");
+    expect(code.parentElement!.className).toContain("whitespace-nowrap");
+  });
 });
