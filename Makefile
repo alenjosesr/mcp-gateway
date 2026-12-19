@@ -14,7 +14,7 @@ E2E_ENV := MCPGW_HTTP_PORT=18080 MCPGW_HTTP_PORT_2=18082 SAMPLE_TOKENS_PORT=1900
 UI_E2E_ENV := MCPGW_HTTP_PORT=28080 SAMPLE_TOKENS_PORT=29000 SAMPLE_TICKETS_PORT=29001 \
               SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-ui-e2e
 
-.PHONY: help install lint test ui api-types docs docs-dev image image-multiarch up demo down logs admin-link e2e up-e2e down-e2e ui-e2e
+.PHONY: help install lint test ui api-types docs docs-dev image image-multiarch up demo down logs admin-link e2e up-e2e down-e2e ui-e2e release
 
 help:  ## List the commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -53,6 +53,30 @@ image-multiarch:  ## Both images for amd64 and arm64 as local manifest lists (Po
 	podman build -f Containerfile --platform linux/amd64,linux/arm64 --manifest $(MULTIARCH_IMAGE) --target runtime .
 	podman manifest rm $(MULTIARCH_SAMPLES_IMAGE) 2>/dev/null || true
 	podman build -f Containerfile --platform linux/amd64,linux/arm64 --manifest $(MULTIARCH_SAMPLES_IMAGE) --target samples .
+
+release:  ## Open the pull request for a release: make release VERSION=2.1.0
+	@test -n "$(VERSION)" || { echo "Say which version: make release VERSION=2.1.0"; exit 1; }
+	@test -z "$$(git status --porcelain)" || { echo "Commit or stash your changes first."; exit 1; }
+	git fetch --quiet --tags origin
+	@! git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null || { echo "v$(VERSION) is already tagged."; exit 1; }
+	git switch --quiet --no-track -c "release/$(VERSION)" origin/main
+	@uv run --quiet python scripts/release.py prepare "$(VERSION)" || { \
+	  if [ -z "$$(git status --porcelain)" ]; then git switch --quiet - && git branch --quiet -d "release/$(VERSION)"; \
+	  else echo "Nothing was committed. The edits so far are on release/$(VERSION)."; fi; exit 1; }
+	git commit --quiet -am "chore(release): $(VERSION)"
+	git push --quiet -u origin "release/$(VERSION)"
+	gh pr create --base main --title "chore(release): $(VERSION)" --body "$$RELEASE_PR_BODY"
+
+define RELEASE_PR_BODY
+Sets the version to $(VERSION) and dates its changelog section. Made by `make release`.
+
+After this merges with CI green, tag the merged commit:
+
+    git fetch origin && git tag -a v$(VERSION) -m v$(VERSION) origin/main && git push origin v$(VERSION)
+
+Then approve the `release` environment on the Images run. The images are published first, then the release page.
+endef
+export RELEASE_PR_BODY
 
 up:  ## Start the local setup (gateway, Postgres, two sample servers)
 	$(COMPOSE) up -d --build
