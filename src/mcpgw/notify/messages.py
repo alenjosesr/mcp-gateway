@@ -13,7 +13,7 @@ Links point into the console, at ``MCPGW_UI_URL``.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -50,8 +50,14 @@ class Message:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Message:
-        """Back from the outbox."""
-        return cls(**{**data, "lines": tuple(data.get("lines") or ())})
+        """Back from the outbox. Keys this version doesn't know are ignored.
+
+        A newer copy may queue a message with a field an older copy, still
+        running during a rolling upgrade, has never heard of.
+        """
+        known = {f.name for f in fields(cls)}
+        values = {k: v for k, v in data.items() if k in known}
+        return cls(**{**values, "lines": tuple(data.get("lines") or ())})
 
 
 @dataclass(frozen=True)

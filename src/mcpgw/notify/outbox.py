@@ -15,14 +15,19 @@ Repeats are limited here, per channel and subject (a server, a sign-in, a key):
 
 A flapping server still shows every change: suppressing only exact repeats
 keeps the channel's picture of the world correct.
+
+Two copies may queue about the same subject at the same moment (both see a
+server go down). Each takes a transaction lock on (channel, subject) before
+it looks at the last message, so the second waits for the first to commit
+and then sees its message. Times are the database's, like the sender's.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
-from sqlalchemy import any_, literal, select
+from sqlalchemy import any_, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mcpgw.db.models import NotifyChannel, NotifyOutbox
@@ -64,17 +69,25 @@ async def enqueue(
     and swallowed, so the caller's own change still commits.
     """
     queued = 0
+    subject = subject[:300]
     try:
         async with session.begin_nested():
             channel_ids = (
                 await session.scalars(
-                    select(NotifyChannel.id).where(
+                    select(NotifyChannel.id)
+                    .where(
                         NotifyChannel.enabled, literal(message.topic) == any_(NotifyChannel.events)
                     )
+                    # One order everywhere, so two copies take the locks below in turn.
+                    .order_by(NotifyChannel.id)
                 )
             ).all()
-            now = datetime.now(UTC)
+            now = await session.scalar(select(func.now()))
             for channel_id in channel_ids:
+                # Held until the caller's transaction ends: a second copy queuing
+                # the same thing waits here, then sees this message as the last.
+                key = func.hashtextextended(f"notify:{channel_id}:{subject}", 0)
+                await session.execute(select(func.pg_advisory_xact_lock(key)))
                 last = (
                     await session.execute(
                         select(
@@ -96,7 +109,7 @@ async def enqueue(
                     NotifyOutbox(
                         channel_id=channel_id,
                         event=message.event,
-                        subject=subject[:300],
+                        subject=subject,
                         message=message.to_json(),
                         state="pending",
                         attempts=0,

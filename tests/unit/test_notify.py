@@ -167,3 +167,117 @@ async def test_send_refuses_metadata_addresses_even_when_allowed():
     )
     assert not outcome.ok
     assert "link-local or cloud metadata" in outcome.error
+
+
+# -- reading old and new rows ----------------------------------------------------------
+
+
+def test_from_json_ignores_keys_it_does_not_know():
+    """A newer copy may queue a field an older one, mid-upgrade, has never heard of."""
+    data = {**messages.channel_check().to_json(), "severity": "high", "future": {"x": 1}}
+    assert Message.from_json(data) == messages.channel_check()
+
+
+# -- signing and the deadline ------------------------------------------------------------
+
+
+def _local_hosts():
+    from mcpgw.egress import HostRule
+
+    return {"127.0.0.1": HostRule("127.0.0.1", "internal", True)}
+
+
+async def _capture_server():
+    """A local receiver that records each request's headers and body, then answers 200."""
+    import asyncio
+
+    seen: list[tuple[dict[str, str], bytes]] = []
+
+    async def handle(reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode()
+        headers = {}
+        for line in head.split("\r\n")[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        body = await reader.readexactly(int(headers.get("content-length", 0)))
+        seen.append((headers, body))
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1], seen
+
+
+async def _send_to(port: int, kind: str, secret: str | None):
+    return await send(
+        kind,
+        f"http://127.0.0.1:{port}/hook",
+        messages.channel_check(),
+        hosts=_local_hosts(),
+        local_setup=False,
+        gateway=GATEWAY,
+        delivery_id="7",
+        secret=secret,
+    )
+
+
+async def test_signed_webhook_verifies_with_the_readme_recipe():
+    import hashlib
+    import hmac
+    import time
+
+    server, port, seen = await _capture_server()
+    async with server:
+        outcome = await _send_to(port, "webhook", "whsec_test-secret-0123456789")
+    assert outcome.ok, outcome.error
+    [(headers, body)] = seen
+    # The verification from the README, word for word.
+    secret, timestamp = "whsec_test-secret-0123456789", headers["x-mcpgw-timestamp"]
+    signed = f"{timestamp}.".encode() + body
+    expected = "v1=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    assert hmac.compare_digest(expected, headers["x-mcpgw-signature"])
+    assert abs(time.time() - int(timestamp)) < 300
+    assert json.loads(body)["id"] == "7"  # the signed bytes are the body as sent
+
+
+async def test_no_signature_without_a_secret_or_for_slack():
+    server, port, seen = await _capture_server()
+    async with server:
+        assert (await _send_to(port, "webhook", None)).ok
+        assert (await _send_to(port, "slack", "whsec_test-secret-0123456789")).ok
+    for headers, _ in seen:
+        assert "x-mcpgw-signature" not in headers and "x-mcpgw-timestamp" not in headers
+        assert headers["content-type"] == "application/json"
+
+
+async def test_a_dripping_receiver_is_cut_off_at_the_deadline(monkeypatch):
+    """One header byte every 0.3 s never trips the per-read timeout; the deadline stops it."""
+    import asyncio
+    import time
+
+    import mcpgw.notify.delivery as delivery
+
+    async def drip(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\n")
+        try:
+            while True:
+                writer.write(b"X")
+                await writer.drain()
+                await asyncio.sleep(0.3)
+        except (ConnectionError, OSError):
+            pass
+
+    monkeypatch.setattr(delivery, "SEND_DEADLINE_S", 2.0)
+    server = await asyncio.start_server(drip, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        started = time.monotonic()
+        # wait_for only so that a missing deadline fails here instead of hanging.
+        outcome = await asyncio.wait_for(_send_to(port, "webhook", None), 6)
+        took = time.monotonic() - started
+    assert not outcome.ok and outcome.retry
+    assert outcome.error == "127.0.0.1 didn't answer in time (2 s at most)"
+    assert took < 3.5

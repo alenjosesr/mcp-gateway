@@ -54,9 +54,12 @@ from mcpgw.tls import TLS
 
 #: Names Podman and Docker give "this computer" inside a container.
 LOCAL_HOST_NAMES = {"host.containers.internal", "host.docker.internal"}
+#: Cloud metadata services outside link-local space: AWS IPv6, GCP IPv6 and
+#: Alibaba Cloud. (169.254.169.254 is link-local anyway; listed for clarity.)
 _METADATA = {
     ipaddress.ip_address("169.254.169.254"),
     ipaddress.ip_address("fd00:ec2::254"),
+    ipaddress.ip_address("fd20:ce::254"),
     ipaddress.ip_address("100.100.100.200"),
 }
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")

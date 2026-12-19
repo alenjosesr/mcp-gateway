@@ -55,6 +55,7 @@ Claude Code to it.
   (with a link to Approvals), when a server goes down or comes back, when a
   sign-in keeps being refused, and when an app key is about to expire. Set up
   under Settings, with a test button and each channel's delivery status.
+  Webhooks are signed, so a receiver can check they came from the gateway.
 - **Admin UI** with the whole path: add a server, approve its tools, create an
   app, copy the connect command.
 
@@ -173,6 +174,7 @@ checks without starting.
 | Variable | Default | What |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN` |
+| `MCPGW_DATABASE_URL_FILE` | | A file holding that address instead, such as a mounted Secret, so the password isn't in the environment. Set one of the two |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required | One Fernet key per line, newest first. `mcpgw keygen` makes one |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use. Must be HTTPS unless it is `localhost` |
 | `MCPGW_ROLE` | `all` | `gateway`, `control` or `all` |
@@ -191,7 +193,7 @@ checks without starting.
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
-| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy to the proxy's own addresses (never `*` when other pods can reach the gateway: they could claim any address), or wrong passwords from anyone slow down everyone behind it |
 
 **Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus
 metrics at `/metrics` (`mcpgw_calls_total`, `mcpgw_call_duration_seconds`,
@@ -212,6 +214,25 @@ To change the encryption key: add the new key at the top of the file and
 restart the copies (they decrypt with either key, and encrypt with the first).
 Then run `mcpgw rotate-key` to re-encrypt every stored secret with it, and
 remove the old key.
+
+### Checking a webhook's signature
+
+A webhook channel gets a signing secret when it is saved (shown once; make a
+new one under Edit), unless you bring your own or turn signing off. Each
+message then carries `X-MCPGW-Timestamp` (Unix seconds) and
+`X-MCPGW-Signature: v1=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with
+the secret. Check it against the raw body, before parsing the JSON, and refuse
+old timestamps so a recorded message can't be replayed:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
+    expected = "v1=" + hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature) and abs(time.time() - int(timestamp)) < 300
+```
+
+Slack channels aren't signed: a Slack webhook address is itself the secret.
 
 ## Develop
 

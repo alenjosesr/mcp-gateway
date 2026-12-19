@@ -348,6 +348,8 @@ export interface NotifyChannel {
   name: string;
   kind: ChannelKind;
   host: string;
+  /** Webhook messages carry X-MCPGW-Signature. The secret itself is never returned. */
+  signed: boolean;
   events: NotifyEvent[];
   enabled: boolean;
   created_at: ISODate;
@@ -373,6 +375,17 @@ export interface ChannelIn {
   enabled?: boolean;
   host_kind: "internal" | "public";
   allow_http: boolean;
+  /** Webhook only: sign each message (default true). */
+  signed?: boolean;
+  /** Webhook only: your own signing secret instead of one the gateway makes. */
+  secret?: string;
+}
+
+/** The answer to adding a channel or making a new secret: a secret the gateway made is in it, once. */
+export interface ChannelSecret {
+  name: string;
+  signed: boolean;
+  secret: string | null;
 }
 
 export interface ChannelPatch {

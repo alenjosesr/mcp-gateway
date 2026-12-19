@@ -28,6 +28,7 @@ def upgrade() -> None:
         sa.Column("name", sa.String(length=40), nullable=False),
         sa.Column("kind", sa.String(length=10), nullable=False),
         sa.Column("url", sa.LargeBinary(), nullable=False),
+        sa.Column("secret", sa.LargeBinary(), nullable=True),
         sa.Column("host", sa.String(length=255), nullable=False),
         sa.Column("events", sa.ARRAY(sa.String(length=30)), nullable=False),
         sa.Column("enabled", sa.Boolean(), nullable=False),
