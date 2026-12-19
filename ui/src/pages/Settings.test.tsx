@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const SECRET_URL = "https://hooks.slack.com/services/T000/B000/s3cr3tPart";
 const SETTINGS: SettingsData = {
-  version: "0.1.0",
+  version: "2.0.0",
   hosts: [],
   copies: [],
   runtime: {

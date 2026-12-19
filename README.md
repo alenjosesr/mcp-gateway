@@ -874,14 +874,14 @@ Rekor log. Check before you run one. You need cosign 3 or later.
 **The signature.** Works for the tag, the digest, and each architecture:
 
 ```sh
-cosign verify ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
+cosign verify ghcr.io/alenjosesr/mcp-gateway:v2.0.0 \
   --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 This accepts any release. When you know the version, the exact identity is
 stricter: `--certificate-identity
-https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v0.1.0`.
+https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v2.0.0`.
 Only a version tag publishes, and v* tags are protected (only maintainers can
 create one, none can be moved or deleted; see
 [CONTRIBUTING.md, "Releasing"](CONTRIBUTING.md#releasing)), so an image signed
@@ -892,9 +892,9 @@ attached to each architecture's image, because the two hold different
 binaries. Look up the digest for yours, then verify and read it:
 
 ```sh
-digest=$(podman manifest inspect ghcr.io/alenjosesr/mcp-gateway:v0.1.0 |
+digest=$(podman manifest inspect ghcr.io/alenjosesr/mcp-gateway:v2.0.0 |
   jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
-# With Docker: docker buildx imagetools inspect --raw ghcr.io/alenjosesr/mcp-gateway:v0.1.0 | jq ...
+# With Docker: docker buildx imagetools inspect --raw ghcr.io/alenjosesr/mcp-gateway:v2.0.0 | jq ...
 
 cosign verify-attestation --type spdxjson \
   --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
@@ -907,10 +907,10 @@ workflow, commit and runner built it) is a GitHub artifact attestation, also
 pushed next to the image:
 
 ```sh
-gh attestation verify oci://ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
+gh attestation verify oci://ghcr.io/alenjosesr/mcp-gateway:v2.0.0 \
   --repo alenjosesr/mcp-gateway \
-  --cert-identity https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v0.1.0 \
-  --source-ref refs/tags/v0.1.0 \
+  --cert-identity https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v2.0.0 \
+  --source-ref refs/tags/v2.0.0 \
   --deny-self-hosted-runners
 ```
 
