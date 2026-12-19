@@ -69,7 +69,8 @@ different code: the tests check that the stack runs the images just built.
   [docs/build-log.md](https://github.com/alenjosesr/mcp-gateway/blob/main/docs/build-log.md): the symptom, the cause, the fix,
   and the rule that would have prevented it.
 - **A change people will notice** (a new setting, a changed API, a step when
-  upgrading) goes into the "unreleased" section of [CHANGELOG.md](/mcp-gateway/project/changelog/),
+  upgrading) goes under `## Unreleased` at the top of [CHANGELOG.md](/mcp-gateway/project/changelog/)
+  (add the heading if it isn't there),
   and into [docs/upgrading.md](/mcp-gateway/guides/upgrade-to-2/) if it needs one.
 - **Never log arguments, results, tokens or keys.** The tests check this.
 - Keep commits small, with messages like `fix(gateway): …` or `feat(ui): …`.
@@ -119,10 +120,12 @@ it. Keep the list of people with write access short, and pull by digest.
 
 ### Steps
 
-1. Set the version in `pyproject.toml` and `src/mcpgw/__init__.py` (for
-   `v0.2.0`, write `0.2.0`; for `v0.2.0-rc.1`, write `0.2.0-rc.1`), run
-   `uv lock`, give the "unreleased" section of [CHANGELOG.md](/mcp-gateway/project/changelog/)
-   its version and date, and merge that to main with CI green.
+1. Run `make release VERSION=0.2.0` (or `0.2.0-rc.1`). On a new branch from
+   main, it sets the version everywhere it is written, gives the changelog's
+   `## Unreleased` section its version and date, updates the lock files and the
+   generated docs, and opens the pull request. It stops if the changelog has
+   nothing to release or the old version is still written somewhere. Read the
+   diff, and merge it with CI green.
 2. Tag the merged commit on main and push the tag:
    ```sh title="Terminal"
    git fetch origin && git tag -a v0.2.0 -m v0.2.0 origin/main && git push origin v0.2.0
@@ -132,13 +135,18 @@ it. Keep the list of people with write access short, and pull by digest.
      `linux/arm64`, each on a native runner, and smoke-tests them; the build
      stops if `mcpgw --version` doesn't match the tag;
    - waits for a reviewer to approve the `release` environment;
-   - stops unless the tagged commit is on main;
+   - stops unless the tagged commit is on main and the changelog has a section
+     for the version;
    - pushes both to `ghcr.io/alenjosesr/` as one multi-arch image each, tagged
      `v0.2.0`, `0.2.0`, `0.2` and `latest` (a pre-release gets only `v0.2.0-rc.1`
      and `0.2.0-rc.1`);
    - signs each by digest with cosign, keyless (GitHub OIDC);
    - attaches an SPDX SBOM per architecture as a signed cosign attestation;
-   - records SLSA build provenance with `actions/attest`.
+   - records SLSA build provenance with `actions/attest`;
+   - when both images are published, creates the release page on GitHub from the
+     changelog section ([scripts/release.py](https://github.com/alenjosesr/mcp-gateway/blob/main/scripts/release.py); preview it with
+     `uv run python scripts/release.py notes 0.2.0`). You can edit the page
+     afterwards.
 
    README.md, "Verifying images", has the commands that check all three.
 
