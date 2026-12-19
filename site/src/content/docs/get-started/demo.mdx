@@ -1,0 +1,285 @@
+---
+title: Run the demo
+description: Start mcp-gateway on your laptop with one command. You get two sample servers, approved tools, three apps and real calls, so every page in the console has something to show.
+---
+
+import { Steps, Aside, Tabs, TabItem, LinkCard, CardGrid, FileTree } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+`make demo` starts the gateway, Postgres and two sample MCP servers on your laptop.
+Then it fills them the way a person would. It adds and tests the servers, approves
+their tools, creates three apps and makes real calls through `/mcp`. A small
+traffic service keeps the apps calling, so the charts move.
+
+This takes about five minutes. Use it to look around before you install
+mcp-gateway for real.
+
+## Before you start
+
+You need:
+
+- **Podman** with `podman compose`, or **Docker** with `docker compose`.
+- **[uv](https://docs.astral.sh/uv/)**, which runs the script that fills the demo.
+- **git** and **make**.
+- Ports `8080`, `9000` and `9001` free on `127.0.0.1`. You can move all three; see
+  [Port 8080 is taken](#port-8080-is-taken).
+
+## Start it
+
+<Steps>
+
+1. Get the code.
+
+   ```sh title="Terminal"
+   git clone https://github.com/alenjosesr/mcp-gateway.git
+   cd mcp-gateway
+   ```
+
+2. Start the demo.
+
+   <Tabs syncKey="container">
+   <TabItem label="Podman">
+
+   ```sh title="Terminal"
+   make demo
+   ```
+
+   </TabItem>
+   <TabItem label="Docker">
+
+   ```sh title="Terminal"
+   make demo CONTAINER=docker
+   ```
+
+   </TabItem>
+   </Tabs>
+
+   The first run builds the gateway and samples images, which takes a few
+   minutes. Later runs reuse them. When it is done, it prints:
+
+   ```text title="Output"
+   Ready.
+
+     Open      http://localhost:8080
+     Log in    admin / mcp-gateway-demo
+
+     Connect Claude Code as the support assistant:
+       claude mcp add --transport http gateway http://localhost:8080/mcp \
+         --header "Authorization: Bearer mgw_..."
+
+     The demo keys are in .local/demo-keys.json (local only).
+   ```
+
+3. Open `http://localhost:8080` and log in as `admin` with
+   the password `mcp-gateway-demo`.
+
+   <Screenshot
+   	name="overview"
+   	alt="The Overview page: calls per minute, servers up, tools waiting for review and the Needs you list"
+   	caption="Overview after make demo: calls from the demo apps, and tool definitions waiting for review under Needs you."
+   />
+
+4. Connect Claude Code as the `support-assistant` app. Copy the command that
+   `make demo` printed; it has the app's key filled in.
+
+   ```sh title="Terminal"
+   claude mcp add --transport http gateway http://localhost:8080/mcp \
+     --header "Authorization: Bearer mgw_..."
+   ```
+
+   Then ask Claude Code something like *"Search the tickets for vpn"*. The call
+   shows up on the console's **Activity** page within a second or two. Other
+   clients are on [Connect a client](/mcp-gateway/get-started/connect-a-client/).
+
+</Steps>
+
+<Aside type="caution" title="For your laptop only">
+The demo runs with `MCPGW_LOCAL_SETUP=true`, a known admin password and sample
+credentials that are written in `compose.yaml`. Every port listens on
+`127.0.0.1` only. Never use this setup, or its password, anywhere else. To run
+mcp-gateway for real, see [Deploy with Compose](/mcp-gateway/guides/deploy-compose/)
+or [Kubernetes](/mcp-gateway/guides/deploy-kubernetes/).
+</Aside>
+
+## What you get
+
+### Containers
+
+| Service | What it is | On your laptop |
+|---|---|---|
+| `gateway` | The gateway, running both roles (`MCPGW_ROLE=all`): `/mcp`, the console and the admin API | `http://localhost:8080` |
+| `postgres` | Postgres 18, the only thing the gateway depends on | not published |
+| `keys` | Runs once. Makes a random encryption key in a volume | none |
+| `metrics-token` | Runs once. Makes the bearer token for `/metrics` | none |
+| `tokens` | A sample token service. Swaps a client ID and secret for a token that lives 2 minutes | `http://localhost:9000` |
+| `tickets` | A sample MCP server with five tools. It accepts only tokens from `tokens` | `http://localhost:9001` |
+| `docs` | A sample MCP server with two tools. It wants a fixed API key in `X-Api-Key` | not published |
+| `demo-traffic` | Keeps the demo apps calling, about once a second, rising and falling over ten minutes | none |
+
+### What the demo filled in
+
+The script `scripts/seed_demo.py` uses the same admin API and `/mcp` that a
+person and an app would use. So the demo is also a smoke test.
+
+- **Two servers, tested and switched on.**
+  - `tickets` signs in with a client ID and secret. The gateway swaps them for a
+    short-lived token and renews it before it expires.
+  - `docs` sends a fixed API key.
+- **Tool approvals.** Every tool except `delete_ticket` is approved.
+  `delete_ticket` waits on **Approvals**, so **Needs you** on the Overview has
+  something to show.
+- **Three apps.**
+
+  | App | May use | Connected? |
+  |---|---|---|
+  | `support-assistant` | `search_tickets`, `get_ticket` and `create_ticket` on `tickets`; all approved tools on `docs` | yes |
+  | `docs-bot` | all approved tools on `docs` | yes |
+  | `release-notes` | `search_tickets` on `tickets` | never, so you can see an app that hasn't connected |
+
+- **Real calls.** A few dozen calls from `support-assistant` and `docs-bot`.
+  Some are refused on purpose, for example `docs-bot` calling a ticket tool.
+- **The keys.** The script saves each app's key in `.local/demo-keys.json`. The
+  file is readable only by you, and `.local/` is ignored by Git.
+
+<FileTree>
+- mcp-gateway/
+  - .local/
+    - demo-keys.json the three demo app keys, never committed
+  - compose.yaml the local setup
+  - Makefile `make demo`, `make down`, `make admin-link`
+  - scripts/
+    - seed_demo.py fills the demo through the API
+  - samples/
+    - tickets.py
+    - docs.py
+    - tokens.py
+    - traffic.py
+</FileTree>
+
+You can run `make demo` again at any time. The script only adds what is missing.
+
+## Things to try
+
+<Steps>
+
+1. **Approve a tool.** Open **Approvals**. `delete_ticket` is new and marked
+   *may delete data*. Approve it, then give it to an app. The walk-through is
+   [Approve your first tool](/mcp-gateway/get-started/approve-a-tool/).
+
+2. **See who can call what.** Open **Tools**. Each tool lists the apps whose
+   rules allow it.
+
+3. **Check an app's context budget.** Open **Apps › support-assistant** and look
+   at **Context budget**. It shows how many tokens the app's tool list takes in
+   a model's context, and which tools it never calls. See
+   [Context budget](/mcp-gateway/concepts/context-budget/).
+
+4. **Ask why.** Open **Try it**, pick `docs-bot` and `tickets_get_ticket`, and
+   press **Explain**. It shows the decision step by step: the app has no rule
+   for that server. Then run a tool as `support-assistant`. See
+   [Try it](/mcp-gateway/concepts/try-it/).
+
+5. **Read the call log.** Open **Activity**. Every call is there with the app,
+   tool, result and time, but never the arguments or the result.
+
+6. **Add a notification channel.** Open **Settings › Notifications** and add a
+   Slack or webhook channel. See [Notifications](/mcp-gateway/guides/notifications/).
+
+7. **Create your own app.** Follow
+   [Create an app and key](/mcp-gateway/get-started/create-an-app/).
+
+</Steps>
+
+## Stop and start again
+
+```sh title="Terminal"
+make down        # stops everything, keeps the data
+make demo        # starts it again, with the same data
+```
+
+To delete everything, the database and the encryption key included, add `-v`
+to the compose command that `make down` runs:
+
+```sh title="Terminal"
+podman compose --profile demo down -v
+```
+
+The images stay. Remove them with `podman image rm` if you need the disk space.
+
+## When something goes wrong
+
+### Port 8080 is taken
+
+Pass another port. The gateway's own address (`MCPGW_PUBLIC_URL`) follows it.
+
+```sh title="Terminal"
+make demo DEMO_PORT=8090
+```
+
+The sample token service and tickets server publish ports `9000` and `9001`.
+Move them with `SAMPLE_TOKENS_PORT` and `SAMPLE_TICKETS_PORT`.
+
+### "The admin password was set before and isn't the demo password"
+
+You set your own password in this stack earlier. Print a new one-time link,
+which works for 15 minutes, and set the password again:
+
+```sh title="Terminal"
+make admin-link
+```
+
+Or start over with `podman compose --profile demo down -v` and `make demo`.
+
+### "No gateway at `http://localhost:8080`"
+
+The gateway didn't become ready within a minute. Look at its log:
+
+```sh title="Terminal"
+make logs
+```
+
+A setting the gateway can't use stops it with a message that starts with
+*"The gateway can't start because a setting is wrong:"*. The
+[settings reference](/mcp-gateway/reference/settings/) lists every setting.
+
+More problems and their fixes are in
+[Troubleshooting](/mcp-gateway/guides/troubleshooting/).
+
+## Run a second copy
+
+`compose.yaml` names its stack `mcp-gateway`. So `make demo` in a second clone
+on the same computer takes over the first one's containers and data. Give the
+second copy its own project name and ports:
+
+```sh title="Terminal"
+export COMPOSE_PROJECT_NAME=mcp-gateway-2
+export SAMPLE_TOKENS_PORT=9100 SAMPLE_TICKETS_PORT=9101
+make demo DEMO_PORT=8180
+```
+
+Keep these variables set for every later command in that clone, `make down`
+included. `make demo` also builds the images. If the two clones hold different
+code, give each its own image names too, with `MCPGW_IMAGE` and
+`MCPGW_SAMPLES_IMAGE`. All compose variables are listed in the
+[settings reference](/mcp-gateway/reference/settings/#compose-variables).
+
+## Start empty instead
+
+To add everything yourself, start the same stack without the demo data:
+
+```sh title="Terminal"
+make up
+```
+
+It prints a one-time admin link. Open it and set a password. The Overview then
+walks you through four steps: add a server, approve its tools, create an app
+and connect it. The next pages cover each step.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Connect a client" description="Claude Code, Cursor, VS Code, Codex CLI, Python and TypeScript." href="/mcp-gateway/get-started/connect-a-client/" />
+	<LinkCard title="Add your first server" description="Address, sign-in, test, tools, apps." href="/mcp-gateway/get-started/add-a-server/" />
+	<LinkCard title="How it fits together" description="The two roles of one image, and Postgres." href="/mcp-gateway/concepts/architecture/" />
+	<LinkCard title="Deploy with Compose" description="Run it for real, on one machine." href="/mcp-gateway/guides/deploy-compose/" />
+</CardGrid>

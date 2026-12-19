@@ -1,0 +1,365 @@
+---
+title: Slack and webhooks
+description: Send notifications to Slack or your own service when tools wait for review, a server goes down or a key is about to expire. Set up a channel, send a test, and check the HMAC signature of each webhook in Python or Node.
+---
+
+import { Aside, Steps, Tabs, TabItem, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import Diagram from '../../../components/Diagram.astro';
+import Screenshot from '../../../components/Screenshot.astro';
+
+An approval queue nobody hears about protects nobody. A notification channel tells your
+team when something needs a person, so nobody has to keep the console open. A channel is
+a **Slack** incoming webhook or a **webhook** of your own: one JSON `POST` per message,
+signed so your service can tell it came from this gateway.
+
+## What you hear about
+
+Each channel subscribes to one or both events.
+
+| Event | Sent when | Links to |
+|---|---|---|
+| `review_needed` | New or changed tool definitions of a server wait for review, one message per server and batch, naming the tools. Also after `mcpgw propose`. | Approvals |
+| `alert` | A server goes down or can't sign in. A sign-in keeps being refused. More than half of all servers fail within a minute. An app key expires within 14 days (at most once a day per key). | The server, sign-ins, servers or the app |
+| (with `alert`) | The matching recovery: a server works again, a sign-in works again, servers answer again. Sent only if the channel heard about the problem. | The same page |
+
+Messages name things only: servers, tools, sign-ins and apps, and error texts already
+stripped of credentials. Never a tool's arguments or results, never a secret, never the
+channel's own address. Links point to `MCPGW_UI_URL`.
+
+## How delivery works
+
+<Diagram
+	name="outbox"
+	caption="An event and one outbox row per channel commit in the same transaction. Control copies claim due rows, send each within 15 seconds, and retry failures with doubling waits until the attempt limit."
+/>
+
+- **Nothing is lost on a restart.** A message is written in the same database transaction
+  as the event that caused it. If the event rolls back, nothing is sent.
+- **Only control copies send.** Gateway copies never wait for Slack. Several control copies
+  share the queue: each claims due rows (`FOR UPDATE SKIP LOCKED`) with a 60-second lease,
+  and a copy that dies mid-send leaves the row to another copy.
+- **Each send ends within 15 seconds**, connect and answer included.
+- **Retries** wait `MCPGW_NOTIFY_RETRY` (30 s), then double each time up to an hour, until
+  `MCPGW_NOTIFY_ATTEMPTS` (6) is reached. Then the message is marked failed. A receiver that
+  answers `4xx` (other than `408` and `429`) fails at once: retrying won't change its mind.
+  A redirect is never followed and also fails at once.
+- **Repeats are dropped.** The same alert goes to a channel at most once per
+  `MCPGW_NOTIFY_REPEAT` (30 min). A recovery is sent only after an alert about the same
+  thing.
+- **At least once.** A receiver can get a message twice. Each webhook body has an `id` to
+  drop the repeat.
+- Sent and failed messages are kept 30 days for the console, then deleted.
+
+## Add a Slack channel
+
+<Steps>
+
+1. **Make an incoming webhook in Slack.** At [api.slack.com/apps](https://api.slack.com/apps),
+   click **Create New App**, open **Incoming Webhooks**, turn on
+   **Activate Incoming Webhooks**, click **Add New Webhook to Workspace**, pick the
+   channel and **Authorize**. Copy the URL, which looks like
+   `https://hooks.slack.com/services/` followed by three parts. Treat it as a secret: anyone with it can post to the channel.
+
+2. **Add the channel.** In the console, open **Settings** › **Notifications** ›
+   **Add channel**.
+
+   | Field | Value |
+   |---|---|
+   | Name | `support-slack` (lowercase letters, digits and `-`) |
+   | Type | **Slack incoming webhook** |
+   | Address | the webhook URL |
+   | Send | the events you want |
+   | Where the receiver runs | **Public internet (Slack, Teams, PagerDuty…)** |
+
+3. **Press Send test.** The channel shows "Delivered to hooks.slack.com." and the message
+   appears in Slack.
+
+</Steps>
+
+A Slack webhook URL is enough to post to the channel, so the gateway treats it as a
+secret: it is stored encrypted, never logged, never returned by the API, and shown only as
+its host. Slack messages aren't signed; Slack checks its own webhook addresses.
+
+## Add a webhook channel
+
+<Steps>
+
+1. **Run a receiver** that accepts a JSON `POST` and answers `2xx`. The code below checks
+   the signature.
+
+2. **Add the channel** in **Settings** › **Notifications** › **Add channel**, with
+   **Type** **Webhook (JSON POST)**.
+
+   | Field | Value |
+   |---|---|
+   | Address | `https://hooks.example.com/mcp-gateway` |
+   | Where the receiver runs | **Public internet** or **Our network** |
+   | Allow plain HTTP | Only for a receiver on the same computer or inside one cluster |
+   | Sign each message | On (the default) |
+   | Your own secret | Leave empty, or at least 16 characters of your own |
+
+3. **Copy the signing secret.** After saving, the console shows the secret the gateway
+   made (`whsec_…`) once. Store it where your receiver reads it.
+
+4. **Press Send test**, and check that your receiver accepted the signature.
+
+</Steps>
+
+The same with the admin API:
+
+```sh title="Add a signed webhook channel (an editor's session)"
+curl -sS -b cookies.txt -H 'X-MCPGW-CSRF: 1' -H 'Content-Type: application/json' \
+  -d '{"name": "ops-webhook", "kind": "webhook",
+       "url": "https://hooks.example.com/mcp-gateway",
+       "events": ["review_needed", "alert"], "host_kind": "public"}' \
+  https://mcp.example.com/api/notifications
+```
+
+```json title="Answer: the secret, this once"
+{"name":"ops-webhook","host":"hooks.example.com","signed":true,"secret":"whsec_tNyN..."}
+```
+
+```sh title="Send a test message"
+curl -sS -b cookies.txt -H 'X-MCPGW-CSRF: 1' -X POST \
+  https://mcp.example.com/api/notifications/ops-webhook/test
+```
+
+```json title="Answer"
+{"ok":true,"text":"Delivered to hooks.example.com."}
+```
+
+<Aside type="note" title="Saving a channel allows its host">
+	Saving a channel allows its host the way saving a server does, with the kind and
+	plain-HTTP choice you made, and checks the address against the egress rules at once.
+	Every send is checked again, because DNS answers change. Deleting the channel keeps the
+	host allowed; remove it under **Settings** › **Allowed hosts** if nothing else uses it.
+</Aside>
+
+## What a webhook receives
+
+```http title="A signed test message"
+POST /mcp-gateway HTTP/1.1
+Host: hooks.example.com
+User-Agent: mcp-gateway/0.1.0
+Content-Type: application/json
+X-MCPGW-Timestamp: 1797660225
+X-MCPGW-Signature: v1=37a5076e31a360da14a047db965565480e7ed34facc29584a79fcd3d70e091d9
+
+{"id":"test-c880ecf8815c","event":"test","title":"Test message from the MCP gateway","text":"If you can read this, the channel works.","link":"https://mcp.example.com/settings","at":"2026-12-19T06:03:45.594827+00:00","gateway":"https://mcp.example.com","details":{}}
+```
+
+| Field | Holds |
+|---|---|
+| `id` | The delivery's ID. Use it to drop a message that arrives twice. Test messages have `test-…`. |
+| `event` | `review_needed`, `alert`, `resolved` or `test`. |
+| `title` | One line, such as `tickets: 2 tool definitions wait for review`. |
+| `text` | More lines, joined with `\n`. |
+| `link` | The console page to open, or `null`. |
+| `at` | When it was sent, ISO 8601 in UTC. |
+| `gateway` | `MCPGW_UI_URL`. |
+| `details` | Names for machines, such as `{"server": "tickets", "status": "down"}`. |
+
+This message is a test vector: with the secret `whsec_docs-example-secret-not-real`, the
+signature above is correct for this exact body (one line, no spaces between the JSON
+fields), so you can check your receiver against it. Your own messages are signed with your
+channel's secret.
+
+Every event's body is in the [webhook payloads reference](/mcp-gateway/reference/webhooks/).
+
+## Check the signature
+
+Each signed message carries two headers:
+
+- `X-MCPGW-Timestamp`: Unix seconds when it was sent;
+- `X-MCPGW-Signature`: `v1=` and the hex HMAC-SHA256 of `<timestamp>.<body>`, keyed with the
+  channel's secret.
+
+Check it against the **raw body**, before you parse the JSON: parsing and serializing
+again changes the bytes. Compare in constant time, and refuse old timestamps so a recorded
+message can't be replayed later. Five minutes is a good window.
+
+<Tabs syncKey="lang">
+<TabItem label="Python">
+
+```python title="verify.py"
+import hashlib
+import hmac
+import time
+
+MAX_AGE_S = 300  # refuse messages older than five minutes
+
+
+def verify(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
+    """True if the gateway signed this exact body, at most MAX_AGE_S ago."""
+    try:
+        age = abs(time.time() - int(timestamp))
+    except ValueError:
+        return False
+    signed = timestamp.encode() + b"." + body
+    expected = "v1=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature) and age <= MAX_AGE_S
+```
+
+A receiver with only the standard library:
+
+```python title="receiver.py"
+import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from verify import verify
+
+SECRET = os.environ["MCPGW_WEBHOOK_SECRET"]
+seen: set[str] = set()  # use a database or cache with a TTL in production
+
+
+class Webhook(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if not verify(
+            SECRET,
+            self.headers.get("X-MCPGW-Timestamp", ""),
+            self.headers.get("X-MCPGW-Signature", ""),
+            body,
+        ):
+            self.send_response(401)
+            self.end_headers()
+            return
+        message = json.loads(body)  # parse only after the check
+        if message["id"] not in seen:  # delivery is at least once
+            seen.add(message["id"])
+            print(message["event"], message["title"], message["link"])
+        self.send_response(204)
+        self.end_headers()
+
+
+HTTPServer(("127.0.0.1", 8000), Webhook).serve_forever()
+```
+
+</TabItem>
+<TabItem label="Node">
+
+```js title="verify.mjs"
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+const MAX_AGE_S = 300; // refuse messages older than five minutes
+
+/** True if the gateway signed this exact body (a Buffer), at most MAX_AGE_S ago. */
+export function verify(secret, timestamp, signature, body) {
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!/^\d+$/.test(timestamp ?? '') || age > MAX_AGE_S) return false;
+  const expected = Buffer.from(
+    'v1=' + createHmac('sha256', secret).update(`${timestamp}.`).update(body).digest('hex'),
+  );
+  const given = Buffer.from(signature ?? '');
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+```
+
+A receiver with only `node:http`, which keeps the raw body:
+
+```js title="receiver.mjs"
+import { createServer } from 'node:http';
+import { verify } from './verify.mjs';
+
+const SECRET = process.env.MCPGW_WEBHOOK_SECRET;
+const seen = new Set(); // use a database or cache with a TTL in production
+
+createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (chunk) => chunks.push(chunk));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks); // the raw bytes, before any JSON parsing
+    const ok = verify(
+      SECRET,
+      req.headers['x-mcpgw-timestamp'],
+      req.headers['x-mcpgw-signature'],
+      body,
+    );
+    if (!ok) {
+      res.writeHead(401).end();
+      return;
+    }
+    const message = JSON.parse(body);
+    if (!seen.has(message.id)) {
+      seen.add(message.id);
+      console.log(message.event, message.title, message.link);
+    }
+    res.writeHead(204).end();
+  });
+}).listen(8001, '127.0.0.1');
+```
+
+With Express, read the body with `express.raw({ type: 'application/json' })` so
+`req.body` is the raw `Buffer`, not parsed JSON.
+
+</TabItem>
+</Tabs>
+
+<Aside type="tip" title="Answer 2xx quickly">
+	The gateway waits at most 15 seconds and retries anything but a `2xx`. Answer first and
+	do slow work afterwards. A `401` from a bad signature fails the message at once, without
+	retries, and the channel shows "answered HTTP 401".
+</Aside>
+
+## Manage the signing secret
+
+| You want to | Do this |
+|---|---|
+| Bring your own secret | Enter it in **Your own secret** when you add the channel (16 to 200 characters). The gateway never echoes it back. |
+| Make a new secret | **Edit** the channel › **Regenerate secret**. The old secret stops working at once, so update the receiver straight after. The API: `POST /api/notifications/<name>/secret`. |
+| Set a new secret of your own | `POST /api/notifications/<name>/secret` with `{"secret": "..."}`. |
+| Sign a channel that isn't signed | **Edit** › **Make a signing secret**. |
+| Stop signing | Untick **Sign each message** when you add the channel. For an existing channel: `DELETE /api/notifications/<name>/secret`. |
+
+## Look at deliveries
+
+Each channel on **Settings** › **Notifications** shows whether it is signed, which events
+it gets, its last delivery and error, the counts of the last 24 hours, and its recent
+messages with their state (`pending`, `sent`, `failed`, `dropped`) and attempts.
+
+<Screenshot name="notifications" alt="Settings, Notifications: two webhook channels, platform-oncall and security-review, each marked Webhook and Signed, with its host, the time of its last delivery, an on switch and a Send test button." caption="Two signed webhook channels. Open a row for its events, recent messages and errors." />
+
+- Switching a channel off drops the messages still waiting, so they don't arrive in a
+  burst when you switch it back on. **Send test** works on a switched-off channel too.
+- Changing a channel's address clears its last delivery.
+- Errors name only the host, never the address: `hooks.example.com answered HTTP 500`,
+  `can't connect to hooks.example.com: …`, `hooks.example.com didn't answer in time (15 s at most)`.
+
+## Network and egress
+
+Webhook addresses are requests from inside your network, so they follow the same egress
+rules as servers:
+
+- only allowed hosts; a public host must resolve to public addresses;
+- link-local and cloud metadata addresses are always refused;
+- redirects are never followed.
+
+```text title="An address the gateway may not send to"
+The gateway may not send to this address: 169.254.169.254 resolves to 169.254.169.254, a link-local or cloud metadata address
+```
+
+On Kubernetes, the control pods send the messages, through the egress rules of
+`deploy/base/networkpolicy.yaml`: the `ipBlock` rule for a receiver outside the cluster,
+such as `hooks.slack.com`, the `namespaceSelector` rule for one inside it, and DNS. If you
+narrow those rules, keep a way out to your webhook hosts. With a company proxy
+(`MCPGW_PROXY`), public hosts, webhooks included, go through the proxy, so the proxy is
+what control must reach. See [the deploy folder](/mcp-gateway/reference/deploy-folder/#things-that-matter).
+
+## Settings
+
+| Setting | Default | What |
+|---|---|---|
+| [`MCPGW_NOTIFY_RETRY`](/mcp-gateway/reference/settings/#mcpgw_notify_retry) | `30s` | Wait before the first retry; doubles each time, up to 1 hour. |
+| [`MCPGW_NOTIFY_ATTEMPTS`](/mcp-gateway/reference/settings/#mcpgw_notify_attempts) | `6` | Attempts per message, 1 to 20, before it is marked failed. |
+| [`MCPGW_NOTIFY_REPEAT`](/mcp-gateway/reference/settings/#mcpgw_notify_repeat) | `30m` | The same alert goes to a channel at most once per this long. |
+| [`MCPGW_UI_URL`](/mcp-gateway/reference/settings/#mcpgw_ui_url) | the public URL | Where links in messages point. |
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Webhook payloads" description="The body of every event." href="/mcp-gateway/reference/webhooks/" />
+	<LinkCard title="Notifications concept" href="/mcp-gateway/concepts/notifications/" />
+	<LinkCard title="Tool approval" href="/mcp-gateway/concepts/tool-approval/" />
+	<LinkCard title="Monitoring" description="Prometheus alerts for the same problems." href="/mcp-gateway/guides/monitoring/" />
+</CardGrid>

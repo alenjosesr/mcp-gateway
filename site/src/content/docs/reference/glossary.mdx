@@ -1,0 +1,297 @@
+---
+title: Glossary
+description: Every term the gateway, the console and these docs use, explained in one or two sentences, with a link to where it is covered in full.
+tableOfContents:
+  maxHeadingLevel: 2
+---
+
+import { LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+The gateway uses plain words on purpose, but some have a precise meaning here. They are listed alphabetically.
+
+## A
+
+### Activity
+
+The console page with the [call log](#call-log) and the [change log](#change-log), plus traffic charts. See [Activity](/mcp-gateway/concepts/activity/).
+
+### Admin
+
+A console role that may change everything: the [local admin](#local-admin), or a person in one of [`MCPGW_ADMIN_GROUPS`](/mcp-gateway/reference/settings/#mcpgw_admin_groups) after a company login. Compare [viewer](#viewer). See [Security model](/mcp-gateway/concepts/security-model/).
+
+### Admin key
+
+A key for a pipeline, starting with `mgwa_`. It has one [source](#source), permissions (`plan`, `apply`, `propose`) and an expiry date. It works only on `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami`. See [Admin API](/mcp-gateway/reference/admin-api/#admin-keys).
+
+### Admin link
+
+A one-time link from [`mcpgw admin-link`](/mcp-gateway/reference/cli/#mcpgw-admin-link) that sets the local admin's password. It lasts 15 minutes. It is also the way back in if you forget the password.
+
+### `all-approved`
+
+The default `tools` value of a [rule](#rule): every tool of the server that has an approved definition, including tools approved later. See [Rules and groups](/mcp-gateway/concepts/rules-and-groups/).
+
+### Allowed host
+
+A host name the gateway may connect to, for servers, token services and webhooks. Each is **internal** (company network) or **public** (internet, must resolve to public addresses), and may allow plain HTTP. Admins manage them in **Settings › Allowed hosts**. See [Security model](/mcp-gateway/concepts/security-model/).
+
+### App
+
+An AI application that connects to the gateway, such as a coding assistant or a support bot. It has [rules](#rule), a rate limit, up to two [app keys](#app-key) and, optionally, company-login client IDs. See [Apps and keys](/mcp-gateway/concepts/apps-and-keys/).
+
+### App key
+
+The bearer token an app sends to `/mcp`, starting with `mgw_`. Shown once, stored as a hash, valid for up to 366 days. An app can have two, so you can rotate without downtime. See [Apps and keys](/mcp-gateway/concepts/apps-and-keys/).
+
+### Apply
+
+Sending one source's [files](#files) to control with [`mcpgw apply`](/mcp-gateway/reference/cli/#mcpgw-apply). One transaction, idempotent, with a dry run (plan). See [Config files](/mcp-gateway/reference/config-files/).
+
+### Approved
+
+The state of a [definition](#definition) an admin accepted. Apps whose rules cover the tool get it at once. See [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+## B
+
+### Blocked
+
+A server whose address or sign-in changed in a way an admin must confirm. Its tools are hidden until then. See [Servers](/mcp-gateway/concepts/servers/).
+
+### Budget
+
+See [context budget](#context-budget).
+
+## C
+
+### Call log
+
+One line per tool call: app, person (if any), server, tool, result, duration and trace ID. Never arguments or results. Written to standard output in full, and to Postgres for the Activity page. See [Activity](/mcp-gateway/concepts/activity/).
+
+### Change log
+
+Who changed what in the registry, and when: every create, change, approval, key and apply. See [Activity](/mcp-gateway/concepts/activity/).
+
+### Channel
+
+Where [notifications](#notification) go: a Slack incoming webhook or any HTTPS webhook. See [Webhooks](/mcp-gateway/reference/webhooks/).
+
+### Company login
+
+Your company's identity provider (Keycloak, Entra ID, Okta, Auth0 or any OIDC provider). The gateway uses it in two separate ways: people log in to the [console](#console) with it, and apps may call `/mcp` with a [company token](#company-token). See [Company login](/mcp-gateway/guides/company-login/).
+
+### Company token
+
+A token from the company login that an app sends to `/mcp` instead of an app key. Its client ID must belong to an app. If it carries a person, their groups can match [group rules](#group-rule). See [The MCP endpoint](/mcp-gateway/reference/mcp-endpoint/#signing-in).
+
+### Console
+
+The gateway's web UI, served by the control role. See [Architecture](/mcp-gateway/concepts/architecture/).
+
+### Context budget
+
+How many tools an app is served and about how many tokens their descriptions take, estimated at 4 characters per token. It also shows tools the app never calls, with one click to remove them. See [Context budget](/mcp-gateway/concepts/context-budget/).
+
+### Control
+
+The [role](#role) that serves the console, the admin API, health checks and notifications. See [Architecture](/mcp-gateway/concepts/architecture/).
+
+### Current definition
+
+The approved definition apps are served for a tool: the one offered by the most working server copies, or on a tie the most recently approved. See [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+## D
+
+### Definition
+
+One version of one tool: its name, title, description, input and output schemas and annotations, identified by its [fingerprint](#fingerprint). Each definition is `pending`, `approved` or `rejected`. See [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+### Drain
+
+What a copy does on SIGTERM: it reports not ready for [`MCPGW_DRAIN`](/mcp-gateway/reference/settings/#mcpgw_drain) (10 s by default) while still taking calls, then gives running calls 35 s. See [High availability](/mcp-gateway/guides/high-availability/).
+
+### Dry run
+
+`mcpgw apply --dry-run`: the real transaction, rolled back. The plan it prints is exactly what a real apply does.
+
+## E
+
+### Editor
+
+In the API's terms, anyone who may change things: the local admin or a company admin. Every `POST`, `PUT`, `PATCH` and `DELETE` asks for an editor. See [Admin API](/mcp-gateway/reference/admin-api/#how-a-request-is-checked).
+
+### Export
+
+[`mcpgw export`](/mcp-gateway/reference/cli/#mcpgw-export): writes the approved definitions as a [lockfile](#lockfile).
+
+## F
+
+### Files
+
+YAML that holds one source's sign-ins, servers and apps, kept in Git and sent with `mcpgw apply`. See [Config files](/mcp-gateway/reference/config-files/) and [GitOps](/mcp-gateway/guides/gitops/).
+
+### Fingerprint
+
+A SHA-256 over a definition's canonical JSON. Any change to the name, title, description, schemas or annotations gives a new fingerprint, and so a new definition to review. See [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+## G
+
+### Gateway
+
+The [role](#role) that serves `/mcp` to apps. Also the product as a whole.
+
+### Gateway copy
+
+One running process of the gateway role. Copies keep no session state, so any copy can answer any request. Limits count per copy. See [High availability](/mcp-gateway/guides/high-availability/).
+
+### Group rule
+
+A [rule](#rule) with `groups`: only for people in one of those groups, by the ID the company login sends. It never matches an app key or a token without a person. See [Rules and groups](/mcp-gateway/concepts/rules-and-groups/).
+
+## H
+
+### Health check
+
+Control's regular check that each server copy answers and lists its tools, every [`MCPGW_HEALTH_INTERVAL`](/mcp-gateway/reference/settings/#mcpgw_health_interval). Three failures in a row mark a copy down. See [Servers](/mcp-gateway/concepts/servers/).
+
+### `hide_errors`
+
+A server setting. When on, apps get `<server> returned an error` instead of the server's own error text. See [Servers](/mcp-gateway/concepts/servers/).
+
+## L
+
+### Local admin
+
+The built-in `admin` user with a password. It always exists, as the way in when the company login is down. See [Security model](/mcp-gateway/concepts/security-model/).
+
+### Local setup
+
+[`MCPGW_LOCAL_SETUP`](/mcp-gateway/reference/settings/#mcpgw_local_setup): laptop mode. It allows this computer's own address (`host.containers.internal`), and `on_change: accept` in files. Never for production. See [Run the demo](/mcp-gateway/get-started/demo/).
+
+### Lockfile
+
+The output of `mcpgw export`: every approved definition, the same text every time, so you can commit it and see in a diff what was approved. See [GitOps](/mcp-gateway/guides/gitops/).
+
+## M
+
+### `max_in_flight`
+
+How many calls one gateway copy may have in progress to one server copy (default 50). See [Servers](/mcp-gateway/concepts/servers/).
+
+### MCP
+
+The Model Context Protocol, the open standard apps and servers use to offer and call tools.
+
+## N
+
+### Notification
+
+A message to a [channel](#channel) about tools waiting for review, servers down, refused sign-ins or expiring app keys. See [Notifications](/mcp-gateway/concepts/notifications/).
+
+## O
+
+### `on_change`
+
+A server setting. `review` (the default) holds new and changed tools until an admin approves them. `accept` approves them unseen, for test servers only; files can't set it. See [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+### Outbox
+
+The table notifications are written to, in the same transaction as the event that caused them. Control sends from it with retries. See [Notifications](/mcp-gateway/concepts/notifications/).
+
+## P
+
+### Pending
+
+The state of a [definition](#definition) that waits for review. A changed tool is hidden from apps while its new definition is pending.
+
+### Plan
+
+The output of a dry run, and the admin-key permission that allows only dry runs, `export` and `whoami`.
+
+### Propose
+
+[`mcpgw propose`](/mcp-gateway/reference/cli/#mcpgw-propose): reads a test address's tools and sends them for review before a rollout, so approvals are done before release day. It warns when a new input schema may refuse old inputs.
+
+### Pruned
+
+The state of an entry that disappeared from its source's files after `mcpgw apply --prune`. It is switched off, never deleted, and comes back when it returns to the files.
+
+## R
+
+### Rejected
+
+The state of a [definition](#definition) an admin refused, or whose approval was [withdrawn](#withdraw). Apps never get it.
+
+### Role
+
+Which part of the gateway a process runs: `gateway` (serves `/mcp`), `control` (console, API, checks, notifications) or `all` (both, for one machine). One image runs every role. See [`MCPGW_ROLE`](/mcp-gateway/reference/settings/#mcpgw_role) and [Architecture](/mcp-gateway/concepts/architecture/).
+
+### Rule
+
+"This app may use these tools on this server", optionally only for some groups. Nothing is allowed without a rule, and there are no deny rules. See [Rules and groups](/mcp-gateway/concepts/rules-and-groups/).
+
+## S
+
+### Secret reference
+
+`${env:NAME}` or `${file:path}` in a file's `secrets:`. Control reads the value and stores it encrypted. Each must start with the file's source. See [Config files](/mcp-gateway/reference/config-files/#secret-references).
+
+### Server
+
+An MCP server registered in the gateway, with a name, an address and a sign-in. Apps see its tools as `{server}_{tool}`. See [Servers](/mcp-gateway/concepts/servers/).
+
+### Server copy
+
+One address of a server. In releases 1 and 2 each server has one; several copies per server are planned for release 3.
+
+### Sign-in
+
+How the gateway signs in to a server: `none`, `fixed`, `basic`, `service_token` or `token_file`, plus optional extra headers and client certificates. Sign-ins are separate from servers and tied to the servers that may use them. See [Sign-ins](/mcp-gateway/concepts/sign-ins/).
+
+### Snapshot
+
+Each gateway copy's in-memory copy of the registry, loaded from Postgres every [`MCPGW_RELOAD_INTERVAL`](/mcp-gateway/reference/settings/#mcpgw_reload_interval). Calls are decided from it, so a call never waits for the database. After [`MCPGW_MAX_STALE`](/mcp-gateway/reference/settings/#mcpgw_max_stale) without Postgres the copy refuses calls. See [Architecture](/mcp-gateway/concepts/architecture/).
+
+### Source
+
+Where an entry comes from: `ui` for the console, or the name a team's files use, such as `support-platform`. An admin key belongs to one source and can change only that source's entries.
+
+### Stale
+
+A snapshot older than `MCPGW_MAX_STALE`. The copy stays ready but refuses calls with a clear message.
+
+## T
+
+### Tool
+
+A function an MCP server offers, such as `get_ticket`. Apps call it through the gateway under its exposed name, such as `tickets_get_ticket`.
+
+### Try it
+
+The console page that explains, step by step, whether an app may call a tool and why, and lets an admin run the tool as that app after confirming. See [Try it](/mcp-gateway/concepts/try-it/).
+
+## U
+
+### Unknown client
+
+A company-token client ID that called `/mcp` but belongs to no app. The Apps page lists it with a one-click add. See [Apps and keys](/mcp-gateway/concepts/apps-and-keys/).
+
+### Unknown tool
+
+The answer for a tool that doesn't exist **and** for a tool the app may not use, on purpose, so an app can't find hidden tools by guessing. See [refusals](/mcp-gateway/reference/mcp-endpoint/#refusals).
+
+## V
+
+### Viewer
+
+A console role that sees every page and changes nothing: a person in one of [`MCPGW_VIEWER_GROUPS`](/mcp-gateway/reference/settings/#mcpgw_viewer_groups). See [Security model](/mcp-gateway/concepts/security-model/).
+
+## W
+
+### Withdraw
+
+Taking back an approval. The definition becomes `rejected`, and apps lose the tool unless another approved definition is offered. See [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+<CardGrid>
+	<LinkCard title="Architecture" description="How the pieces fit together." href="/mcp-gateway/concepts/architecture/" />
+	<LinkCard title="FAQ" description="Short answers to common questions." href="/mcp-gateway/project/faq/" />
+</CardGrid>

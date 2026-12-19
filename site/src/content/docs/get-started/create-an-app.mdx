@@ -1,0 +1,197 @@
+---
+title: Create an app and key
+description: Create an app, choose which tools it may use, copy its key once, and switch keys later without a gap.
+---
+
+import { Steps, Aside, LinkCard, CardGrid, Badge } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+An **app** is anything that calls the gateway: Claude Code on a laptop, a
+support bot, a pipeline, your own agent. Each app has **rules**, which say which
+tools it may use, and up to two **keys**. Nothing is allowed unless a rule
+allows it.
+
+This page shows you how to create an app, copy its key, and change keys later
+without a gap.
+
+## Before you start
+
+You need a server that is switched on, with at least one approved tool. If you
+don't have one yet, follow [Add your first server](/mcp-gateway/get-started/add-a-server/),
+or run the [demo](/mcp-gateway/get-started/demo/).
+
+## Create the app
+
+<Steps>
+
+1. Open **Apps** and press **Create an app**.
+
+2. Fill in the details.
+
+   | Field | Default | Notes |
+   |---|---|---|
+   | Name | | Lowercase letters, digits and single `-`, up to 40 characters. For example `support-assistant`. It shows up in Activity, metrics and alerts. |
+   | Title | the name | Optional. A readable name. |
+   | Owner | | Optional. Who to ask about this app. |
+   | Calls per minute | 600 | 1 to 100,000, per gateway copy. Over it, the app is told to wait. |
+   | Key lifetime (days) | 90 | 1 to 366. Every key expires. You can add a second key before it does. |
+
+3. Under **What it may use**, choose a server from **Add a server**. For each
+   server, pick one:
+
+   - **Chosen tools**: tick the tools the app may use. **Select all** and
+     **Only read-only tools** help with long lists. Tools that may change data
+     are marked <Badge text="may change data" variant="caution" />.
+   - **All approved tools**: every approved tool of the server, including
+     tools approved later. The approval screen lists this app for each new
+     tool, so the reviewer knows who gets it.
+
+   Add more servers the same way. A tool the app may not use is hidden from it.
+
+4. Press **Create app and show its key**.
+
+5. **Copy the key now.** It starts with `mgw_` and is shown only this once. The
+   gateway keeps only a hash of it, so nobody can show it to you again.
+
+6. Connect the app. Below the key, the page shows ready-to-copy settings for
+   Claude Code, Cursor, VS Code and Python, with the key and address filled in.
+   Choose **All servers (/mcp)** or one server's own address. Details for each
+   client are on [Connect a client](/mcp-gateway/get-started/connect-a-client/).
+
+7. Wait for the first call. The page shows *Waiting for the first request…*
+   and changes to **Connected** as soon as the app makes a call.
+
+</Steps>
+
+<Aside type="tip" title="Rules for groups of people">
+Each rule can be limited to **only for people in these groups**. Such a rule
+needs a company token with a person behind it. App keys and client-credentials
+tokens never match it. See [Rules and groups](/mcp-gateway/concepts/rules-and-groups/).
+</Aside>
+
+## The app's page
+
+Open **Apps** and pick the app.
+
+<Screenshot
+	name="app-detail"
+	alt="The support-assistant app's page: chosen tools on tickets, all approved tools on docs, and its limits and details"
+	caption="An app's page: the tools it may use on each server, its limits, and how to connect it."
+/>
+
+| Part | What you can do |
+|---|---|
+| Header | Switch the app on or off, open it in **Try it**, or delete it. A switched-off app gets `401`. |
+| What it may use | Change its rules. Saving replaces all rules of the app at once. |
+| Context budget | See how many tokens the app's tool list takes, and which tools it never calls. See [Context budget](/mcp-gateway/concepts/context-budget/). |
+| Calls | The app's calls over time. |
+| Company tokens | Link client IDs from your company login to this app. See [Apps, keys and company tokens](/mcp-gateway/concepts/apps-and-keys/). |
+| Keys | Each key's first characters, name, expiry and when it was last used. Add a second key or delete one. |
+| Limits and details | Title, owner and calls per minute. |
+| How to connect | The connect settings, with `<your key>` where the key goes. |
+
+An app that came from a file in Git shows its source and can't be changed here.
+Change the file instead. See [GitOps](/mcp-gateway/guides/gitops/).
+
+## Change keys without a gap
+
+An app can have two keys, so you can move to a new key without a moment where
+the app has none.
+
+<Steps>
+
+1. On the app's page, press **Add a second key**. Give it a name that tells you
+   where it is used, such as `ci runner`, and a lifetime.
+
+2. Copy the new key. Like the first, it is shown once.
+
+3. Put the new key in the app's settings and restart it if needed. The **Keys**
+   table shows when each key was last used, so you can see the switch happen.
+
+4. Delete the old key. Apps still using it get `401` within seconds.
+
+</Steps>
+
+The gateway warns you before a key expires. From 14 days before, the key shows
+*Add a new key soon.* on the app's page and appears under **Needs you** on the
+Overview. If you set up [notifications](/mcp-gateway/guides/notifications/), an
+alert goes out once a day too. When a key expires, the app gets `401`.
+
+## Do the same with the API
+
+Changes need a session cookie and the `X-MCPGW-CSRF: 1` header. Log in first as
+shown in [Add your first server](/mcp-gateway/get-started/add-a-server/#do-the-same-with-the-api).
+
+Create an app with two rules and a key that lives 30 days:
+
+```sh title="Terminal"
+curl -s -b cookies.txt -H 'content-type: application/json' -H 'X-MCPGW-CSRF: 1' \
+  http://localhost:8080/api/apps -d '{
+    "name": "support-assistant",
+    "title": "Support assistant",
+    "owner": "support-platform",
+    "key_days": 30,
+    "rules": [
+      {"server": "tickets", "tools": ["search_tickets", "get_ticket"]},
+      {"server": "docs", "tools": "all-approved"}
+    ]
+  }'
+```
+
+The answer has the key, once, and the connect settings. It is sent with
+`Cache-Control: no-store`, so no browser or proxy keeps a copy.
+
+```json title="Response (shortened)"
+{
+  "name": "support-assistant",
+  "key": "mgw_...",
+  "key_prefix": "mgw_C0a0rX",
+  "expires_at": "2027-01-18T06:02:56.837836Z",
+  "connect": {
+    "claude_code": "claude mcp add --transport http gateway http://localhost:8080/mcp --header \"Authorization: Bearer mgw_...\"",
+    "claude_code_project": "...",
+    "cursor": "...",
+    "vscode": "...",
+    "python": "..."
+  },
+  "connect_servers": {"docs": {}, "tickets": {}}
+}
+```
+
+Replace all of an app's rules:
+
+```sh title="Terminal"
+curl -s -b cookies.txt -H 'content-type: application/json' -H 'X-MCPGW-CSRF: 1' \
+  -X PUT http://localhost:8080/api/apps/support-assistant/rules -d '[
+    {"server": "tickets", "tools": ["search_tickets", "get_ticket", "create_ticket"]},
+    {"server": "docs", "tools": "all-approved"}
+  ]'
+```
+
+Add a second key:
+
+```sh title="Terminal"
+curl -s -b cookies.txt -H 'content-type: application/json' -H 'X-MCPGW-CSRF: 1' \
+  http://localhost:8080/api/apps/support-assistant/keys -d '{"days": 90, "name": "ci runner"}'
+```
+
+A third key is refused:
+
+```json title="Response (409)" wrap
+{"detail": "An app can have two keys. Delete the old one first."}
+```
+
+Every field is in the API reference:
+[create an app](/mcp-gateway/reference/api/operations/add_app_api_apps_post/),
+[replace its rules](/mcp-gateway/reference/api/operations/set_rules_api_apps__name__rules_put/),
+[add a key](/mcp-gateway/reference/api/operations/add_key_api_apps__name__keys_post/) and
+[delete a key](/mcp-gateway/reference/api/operations/delete_key_api_apps__name__keys__key_id__delete/).
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Connect a client" description="Put the key into Claude Code, Cursor, VS Code, Codex CLI or your code." href="/mcp-gateway/get-started/connect-a-client/" />
+	<LinkCard title="Approve your first tool" description="Review a new tool and give it to this app." href="/mcp-gateway/get-started/approve-a-tool/" />
+	<LinkCard title="Apps, keys and company tokens" description="How apps prove who they are." href="/mcp-gateway/concepts/apps-and-keys/" />
+	<LinkCard title="Try it" description="Why can or can't this app call this tool?" href="/mcp-gateway/concepts/try-it/" />
+</CardGrid>

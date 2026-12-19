@@ -1,0 +1,308 @@
+---
+title: Backup and restore
+description: Back up mcp-gateway's Postgres database and its encryption key, restore them in the right order, upgrade safely, and change the encryption key without downtime.
+---
+
+import { Tabs, TabItem, Steps, Aside, CardGrid, LinkCard, Badge } from '@astrojs/starlight/components';
+
+mcp-gateway keeps all its state in Postgres. The gateway copies themselves
+hold nothing you need to back up. But the database alone is not enough:
+every stored secret and token in it is encrypted with a key that lives in a
+file, outside the database.
+
+## What to back up
+
+| What | Why | How often |
+|---|---|---|
+| **The Postgres database** | Servers, sign-ins, apps, rules, approvals, the call log, the change log, notification channels | Daily, or as your database team does it |
+| **The encryption key file** | Without it, the encrypted secrets and tokens in the database can't be read, and the gateway refuses to start with that database | Once, and again after every key change |
+| Your settings | Environment variables, the ConfigMap, the Secrets for the database address and company login | When they change. Keep them in Git, without the secret values |
+| Your config files | If you manage servers and apps with `mcpgw apply`, they already live in Git | Already done |
+
+You don't need to back up the metrics token. Make a new one if you lose it,
+and give it to Prometheus too.
+
+<Aside type="caution" title="Keep the key and the backups apart">
+The key is what makes a stolen database backup useless. Store it somewhere
+else than the database backups, such as your password manager or secret
+store.
+</Aside>
+
+### What the database holds
+
+| Data | Stored how |
+|---|---|
+| Sign-in secrets, server tokens, notification channel addresses and secrets | Encrypted with the first key in the key file |
+| App keys, admin keys, console sessions, the admin password | Hashes. They can't be turned back into keys |
+| Servers, tools, approvals, apps, rules, allowed hosts | Plain rows |
+| Call log | Plain rows, one partition per day, kept for `MCPGW_LOG_DAYS` (7) |
+
+## Back up Postgres
+
+Use `pg_dump` in its custom format (`-Fc`). It is compressed, and
+`pg_restore` can restore it into an empty database. Use a `pg_dump` of the
+same major version as the server, or newer.
+
+<Tabs>
+<TabItem label="Compose">
+
+```sh title="Terminal"
+podman compose exec -T postgres pg_dump -U mcpgw -Fc mcpgw > mcpgw-$(date +%F).dump
+```
+
+`-T` turns off the terminal, so the binary dump reaches the file unchanged.
+For the [team server file](/mcp-gateway/guides/deploy-compose/#a-team-server-behind-https),
+add `-f compose.server.yaml` after `compose`.
+
+</TabItem>
+<TabItem label="Your own Postgres">
+
+```sh title="Terminal"
+pg_dump --format=custom --file=mcpgw-$(date +%F).dump \
+  "postgresql://mcpgw@db.example.com:5432/mcpgw"
+```
+
+On Kubernetes and OpenShift you bring your own Postgres. A managed database
+usually has its own backups and point-in-time recovery. Use those, and keep
+a `pg_dump` for moving between servers.
+
+</TabItem>
+</Tabs>
+
+Check a dump without restoring it:
+
+```sh title="Terminal"
+pg_restore --list mcpgw-2026-12-19.dump | head
+```
+
+## Back up the key
+
+<Tabs>
+<TabItem label="Compose">
+
+The `keys` service wrote the key into the `keys` volume at the first start.
+
+```sh title="Terminal"
+podman compose exec -T gateway cat /var/lib/mcpgw/keys/encryption.key > encryption.key
+```
+
+</TabItem>
+<TabItem label="Kubernetes and OpenShift">
+
+You made the key yourself and put it in the `mcp-gateway-key` Secret. If you
+still have that file, store it. If not, read it back from the Secret:
+
+```sh title="Terminal"
+kubectl -n mcp-gateway get secret mcp-gateway-key \
+  -o jsonpath='{.data.encryption\.key}' | base64 -d > encryption.key
+```
+
+</TabItem>
+</Tabs>
+
+Move `encryption.key` to your secret store, then delete the local file.
+
+## Restore
+
+Restore into an empty database, with the same key file the backup was made
+with.
+
+<Steps>
+
+1. **Stop every copy**, gateway and control, so nothing writes while you
+   restore.
+
+   ```sh title="Compose"
+   podman compose stop gateway
+   ```
+
+   ```sh title="Kubernetes"
+   kubectl -n mcp-gateway scale deploy/gateway deploy/control --replicas=0
+   ```
+
+   On Kubernetes, the autoscaler raises `gateway` back to 2. Remove or
+   pause it first if you need it at 0 for longer.
+
+2. **Create an empty database** and restore into it:
+
+   ```sh title="Terminal"
+   createdb -U mcpgw mcpgw_restored
+   pg_restore -U mcpgw -d mcpgw_restored --no-owner --exit-on-error mcpgw-2026-12-19.dump
+   ```
+
+   `--no-owner` lets a different database user own the restored tables. Then
+   point the gateway's database address at `mcpgw_restored`, or rename the
+   databases.
+
+3. **Put the key back.** The key file must hold the key the backup was made
+   with. If you changed the key after the backup, keep the old key in the
+   file too (any line works for reading).
+
+4. **Start the copies.** Each copy runs the migrations first, so a backup
+   from an older version is brought up to date. Use the same version as
+   before, or a newer one.
+
+5. **Check it.** Open the console, then Overview. Each server's health
+   shows within one check (30 s). Server tokens are fetched again as needed.
+
+</Steps>
+
+If the key is wrong, every copy stops at once with this message, so a
+restore with the wrong key can't look healthy:
+
+```text title="Log"
+The encryption key does not match this database. Check MCPGW_ENCRYPTION_KEYS_FILE: during a key change the old key must stay in the file until `mcpgw rotate-key` has finished.
+```
+
+<Aside type="note" title="Notifications may repeat">
+The notification outbox is part of the database. Rows that were due when
+the backup was made are sent again after a restore. Every webhook body
+carries an `id`, so receivers can drop a repeat. See
+[Webhook payloads](/mcp-gateway/reference/webhooks/).
+</Aside>
+
+## Upgrades
+
+Copies of two releases can share one database while you roll out, and the
+database changes only add things. That makes most upgrades a normal rolling
+update. Still:
+
+1. **Back up Postgres** and check you have the key. The migrations only add,
+   but a backup is the way back.
+2. **Read the changelog** for the release. See
+   [Changelog](/mcp-gateway/project/changelog/).
+3. **Roll out.** On Kubernetes, change the image tag and apply. The init
+   container runs `mcpgw migrate` behind a lock, and old and new copies run
+   side by side for a moment.
+
+From 1.1 to 2 there are extra steps and an order to follow. See
+[Upgrade from 1.1 to 2](/mcp-gateway/guides/upgrade-to-2/).
+
+## Change the encryption key
+
+The key file holds one key per line, newest first. The **first** key
+encrypts. **Every** key decrypts. That lets you change the key while the
+gateway keeps running.
+
+<Steps>
+
+1. **Make a new key:**
+
+   ```sh title="Terminal"
+   mcpgw keygen
+   ```
+
+2. **Add the new key at the end of the file** and restart every copy. The
+   old key stays first, so nothing changes yet, but every copy can now read
+   values written with the new key.
+
+   ```text title="encryption.key"
+   OLD-KEY
+   NEW-KEY
+   ```
+
+3. **Move the new key to the top** and restart every copy again. Now new
+   values are encrypted with the new key. Copies that haven't restarted yet
+   can still read them, because they have both keys.
+
+   ```text title="encryption.key"
+   NEW-KEY
+   OLD-KEY
+   ```
+
+4. **Re-encrypt everything stored** with the new key. Run it once, from any
+   one copy:
+
+   ```sh title="Terminal"
+   mcpgw rotate-key
+   ```
+
+   ```text title="Output"
+   Re-encrypted 12 values with the first key. You can now remove the old key from the file and restart all copies.
+   ```
+
+   It re-encrypts sign-in secrets, server tokens, notification channel
+   addresses and secrets, and the value each copy checks at start.
+
+5. **Remove the old key** and restart every copy.
+
+   ```text title="encryption.key"
+   NEW-KEY
+   ```
+
+</Steps>
+
+With one copy, as in compose, steps 2 and 3 can be one step: put the new key
+at the top and restart. With several copies, do both steps. If you put the
+new key at the top in one go, copies that haven't restarted yet can't read
+what the restarted copies write.
+
+<Tabs>
+<TabItem label="Compose">
+
+The gateway mounts the `keys` volume read-only. The `keys` service mounts it
+read-write and runs as the same user, so use it to edit the file. These
+commands keep the file's owner and mode.
+
+```sh title="Terminal"
+# Step 2: add a new key at the end
+podman compose run --rm --no-deps --entrypoint sh keys \
+  -c 'mcpgw keygen >> /var/lib/mcpgw/keys/encryption.key'
+
+# Step 3: move the last key to the top, then restart
+podman compose run --rm --no-deps --entrypoint python keys -c "p='/var/lib/mcpgw/keys/encryption.key'; k=open(p).read().split(); open(p,'w').write('\n'.join([k[-1]] + k[:-1]) + '\n')"
+podman compose restart gateway
+
+# Step 4: re-encrypt
+podman compose exec gateway mcpgw rotate-key
+
+# Step 5: keep only the first key, then restart
+podman compose run --rm --no-deps --entrypoint python keys -c "p='/var/lib/mcpgw/keys/encryption.key'; k=open(p).read().split(); open(p,'w').write(k[0] + '\n')"
+podman compose restart gateway
+```
+
+Then [back up the new key](#back-up-the-key).
+
+</TabItem>
+<TabItem label="Kubernetes and OpenShift">
+
+Write the key file with both keys in the right order, then replace the
+Secret and restart. The program reads the key file only at start, so a
+changed Secret needs a restart.
+
+```sh title="Terminal"
+kubectl -n mcp-gateway create secret generic mcp-gateway-key \
+  --from-file=encryption.key --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n mcp-gateway rollout restart deploy/gateway deploy/control
+kubectl -n mcp-gateway rollout status deploy/gateway deploy/control
+```
+
+After step 3, run the re-encryption in a control pod:
+
+```sh title="Terminal"
+kubectl -n mcp-gateway exec deploy/control -- mcpgw rotate-key
+```
+
+</TabItem>
+</Tabs>
+
+### What else changes with the key
+
+- **People in the call log.** With `MCPGW_LOG_PEOPLE=hash` (the default),
+  people's labels are made with a key derived from the first encryption
+  key. After the change, the same person gets a new label, so Activity can't
+  group their calls from before and after.
+- **Keys, sessions and passwords don't change.** App keys, admin keys,
+  console sessions and the admin password are stored as hashes, not
+  encrypted.
+- **A backup made before the change** needs the old key to restore. Keep it
+  until those backups have expired.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Upgrade from 1.1 to 2" href="/mcp-gateway/guides/upgrade-to-2/" description="The order, the migrations, and what to switch on after." />
+	<LinkCard title="High availability" href="/mcp-gateway/guides/high-availability/" description="Copies, roles, draining, and what fails when." />
+	<LinkCard title="Security model" href="/mcp-gateway/concepts/security-model/" description="Secrets at rest, the threat model and the egress rules." />
+	<LinkCard title="Command line" href="/mcp-gateway/reference/cli/#mcpgw-rotate-key" description="mcpgw rotate-key, keygen, migrate and the rest." />
+</CardGrid>

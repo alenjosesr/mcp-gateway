@@ -1,0 +1,202 @@
+---
+title: Try it
+description: Ask why an app can or can't call a tool and get each step of the decision, then, as an admin, run the tool as that app through the real call path. Covers the confirmation, limits, logging and what Try it will never do.
+---
+
+import { Aside, Card, CardGrid, LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+"Why does the support assistant get *Unknown tool*?" is the most common question an admin has. **Try it** answers it. Pick an app and a tool, and the console explains the gateway's decision step by step, without calling anything.
+
+If the app may call the tool, an admin can then **run** it as that app and see what the server answers. The run takes exactly the path the app's own call would take, so it is a test of the real thing, not a side door.
+
+<Screenshot
+	name="try-it"
+	alt="The Try it page. The app support-assistant and the tool tickets_search_tickets are chosen. The result reads Allowed, with each check of the decision listed as a step with a tick. Below, the tool is run as support-assistant with the text vpn, and its answer is shown with ok and the time it took."
+	caption="support-assistant calling tickets_search_tickets: allowed, then run for real. Each check is a step; when one fails, it shows a cross and the reason."
+/>
+
+## Explain: why can or can't it call this tool?
+
+Explain runs the same rule check as a real call, against the gateway's current snapshot, and reports each step:
+
+<Steps>
+
+1. **The app is switched on** (or switched off or unknown).
+
+2. **The tool exists:** `tickets_search_tickets is search_tickets on the server tickets`. If no tool has that name: `No tool is called … Apps get 'Unknown tool'.`
+
+3. **A rule gives the app this tool.** If not: `No rule gives docs-bot delete_ticket on tickets. Apps get 'Unknown tool', the same as for a tool that doesn't exist.`
+
+4. **The tool is available**, which is one of:
+   - `An approved definition is offered by a working server copy` (the only passing answer);
+   - `The tool is waiting for approval`;
+   - `The tool's definition was rejected or its approval withdrawn`;
+   - `No working copy of tickets`;
+   - `The gateway can't sign in to tickets`;
+   - the reason the server is blocked, such as an address that needs an admin.
+
+</Steps>
+
+Explain stops at the first check that fails, so the last step is the reason. Nothing is sent to any server, and nothing changes, so any logged-in person may use it, viewers too.
+
+<Aside type="note" title="Unknown tool hides on purpose">
+An app gets the same `Unknown tool` answer for a tool that doesn't exist and a tool it may not use, so it can't find hidden tools by guessing names. Try it is where an admin sees the real reason. The call log records it too: `unknown_tool` or `not_allowed` with the detail. See [Activity](/mcp-gateway/concepts/activity/#results-and-refusal-reasons).
+</Aside>
+
+Explain checks the app as it calls with its key, without a person. A rule limited to some groups never matches a call without a person, so for such a rule explain says no rule gives the tool. See [Rules and groups](/mcp-gateway/concepts/rules-and-groups/).
+
+```sh title="Explain with the API"
+curl -s -b cookies.txt \
+  -H 'content-type: application/json' -H 'X-MCPGW-CSRF: 1' \
+  -d '{"app":"support-assistant","tool":"tickets_search_tickets"}' \
+  http://localhost:8080/api/try
+```
+
+```json title="Response"
+{
+  "steps": [
+    { "ok": true, "text": "The app is switched on" },
+    { "ok": true, "text": "tickets_search_tickets is search_tickets on the server tickets" },
+    { "ok": true, "text": "A rule gives support-assistant this tool" },
+    { "ok": true, "text": "An approved definition is offered by a working server copy" }
+  ],
+  "allowed": true,
+  "tool": {
+    "server": "tickets",
+    "name": "search_tickets",
+    "title": "Search Tickets",
+    "description": "Find tickets whose title contains the text.",
+    "input_schema": { "type": "object", "properties": { "text": { "type": "string", "default": "" } }, "additionalProperties": false },
+    "annotations": { "readOnlyHint": true },
+    "timeout_s": 30.0,
+    "cannot_run": null
+  }
+}
+```
+
+`tool` is the definition apps are served, which the page uses to build the arguments form. `cannot_run` says why a run would be refused before anything is sent, or is `null`.
+
+## Run: what does it answer?
+
+When explain says the app may call the tool, admins see **Run it as** the app below the steps.
+
+<Steps>
+
+1. **Fill in the arguments.** The form is built from the tool's input schema. You can switch to a JSON editor instead; the page checks the JSON against the schema before it sends anything, and the server checks the arguments again.
+
+2. **Review.** A confirmation shows exactly what will be sent: the server, the tool, the app and the arguments, with the tool's annotations (`read-only`, `may change data`, `may delete data`).
+
+3. **Confirm.** A tool the server marks read-only needs one click. Any other tool needs its name typed, because it may change or delete data, and "read-only" is only the server's own claim. The button stays off until the name matches.
+
+4. **Read the result.** The page shows what the server answered, the result code, the time it took, and a link to the call's row in Activity. Cancel stops a run that takes too long.
+
+</Steps>
+
+```sh title="Run a tool with the API"
+curl -s -b cookies.txt \
+  -H 'content-type: application/json' -H 'X-MCPGW-CSRF: 1' \
+  -d '{"app":"support-assistant","tool":"tickets_search_tickets","arguments":{"text":"printer"},"confirm":"tickets_search_tickets"}' \
+  http://localhost:8080/api/try/run
+```
+
+```json title="Response"
+{
+  "call_id": "eef3ec08-6bac-4fbe-a847-0a9640fa8d77",
+  "result": "ok",
+  "detail": null,
+  "duration_ms": 9.91,
+  "is_error": false,
+  "content": [{ "type": "text", "text": "[{\"number\":1,\"title\":\"Printer on fire\",\"status\":\"open\"}]" }],
+  "structured_content": { "result": [{ "number": 1, "title": "Printer on fire", "status": "open" }] },
+  "steps": null
+}
+```
+
+The API needs the tool's name back in `confirm` for every tool, read-only or not, so a script can't run one by accident. Without it:
+
+```json title="400: no confirmation"
+{"detail": "To run it, confirm with the tool's name: tickets_search_tickets"}
+```
+
+If the call path refuses the run, `result` holds the refusal code (such as `not_allowed`, `needs_review` or `limited`) and `steps` holds explain's steps, so a refusal reads the same as on the page. A tool that answered with an error has `result: "tool_error"` and `is_error: true`.
+
+## The same path as the app's own call
+
+A run goes through the same FastMCP server that serves `/mcp`, in the same process, with an in-memory MCP client, **as the chosen app**. Everything a real call meets applies:
+
+<CardGrid>
+	<Card title="Rules" icon="approve-check-circle">
+		The same rule check. No rule, no run.
+	</Card>
+	<Card title="Approved definition" icon="document">
+		Only the current approved definition, and only copies that offer it.
+	</Card>
+	<Card title="Limits" icon="setting">
+		The app's calls per minute and the server's in-flight limit count the run.
+	</Card>
+	<Card title="Egress and sign-in" icon="padlock">
+		The same allowed hosts, address checks and server sign-in.
+	</Card>
+	<Card title="Size and time" icon="information">
+		The same result size cap (`MCPGW_MAX_RESULT_BYTES`) and the server's time limit, plus a 5-second guard.
+	</Card>
+	<Card title="Call log" icon="list-format">
+		The same call log row, marked as a Try it run.
+	</Card>
+</CardGrid>
+
+The token the in-process client carries is made inside the process and never leaves it. Nothing on `/mcp` accepts its Try it fields from outside.
+
+## Guard rails
+
+**Admins only.** The run route needs the admin role. Viewers get 403, and so do admin keys (`mgwa_…`), which are for pipelines. Like every change, it needs the `X-MCPGW-CSRF: 1` header and passes the `Origin` check.
+
+**Never another person's account.** Try it runs only tools whose server signs in as the gateway itself: `none`, `fixed`, `basic`, `service_token` and `token_file`, with or without a client certificate. A sign-in type that would act as the calling person is refused before anything is sent:
+
+```json title="403: a per-person sign-in"
+{"detail": "tickets signs in as the person who calls (<type>). Try it never uses another person's account, so it can't run this tool."}
+```
+
+Every sign-in type in release 2 is service-level, so today this refusal only matters for types planned later, such as per-person accounts. A new type is refused until someone lists it as service-level on purpose.
+
+**Its own limit.** Each admin may run [`MCPGW_TRY_IT_RUNS_PER_MINUTE`](/mcp-gateway/reference/settings/#mcpgw_try_it_runs_per_minute) tools per minute, per control copy (10 by default). Over it, the answer is 429 with `Retry-After`:
+
+```json title="429: over the per-admin limit"
+{"detail": "You ran 10 tools in the last minute. Try again in 42 s."}
+```
+
+Set it to `0` to switch running off. Explain still works, and a run answers 403: `Running tools from Try it is switched off on this gateway (MCPGW_TRY_IT_RUNS_PER_MINUTE=0). Explain still works.`
+
+**Cancel ends the call.** Cancel on the page aborts the request. The gateway ends the in-process session, and with it the call to the server, the same as an app hanging up. The call log says `cancelled`, because the server may still have done the work.
+
+## Logged under your name
+
+A run is on record twice:
+
+- **The change log** gets a `run-tool` entry before the call starts: who ran which tool, as which app, and the call ID. Never the arguments.
+- **The call log** row has `via = try_it`, and `person` is the admin who ran it. The admin's name (`admin`, or a company admin's `label (sub)`) is written as [`MCPGW_LOG_PEOPLE`](/mcp-gateway/reference/settings/#mcpgw_log_people) says: a keyed hash by default, the name with `id`, or nothing with `none`.
+
+Try it runs don't count as the app using a tool. The [context budget](/mcp-gateway/concepts/context-budget/) leaves them out when it looks for tools the app never calls.
+
+## Results are untrusted
+
+A tool's result is whatever the server chose to send. The page treats it as data, never as part of the console:
+
+- text is shown as text, never as HTML;
+- images are shown only as PNG, JPEG, GIF or WebP, up to 2 MB, from the result itself (no SVG, which can carry script);
+- links are shown with a copy button, never opened or fetched;
+- audio and binary content is described, not played or decoded;
+- long text is cut at 4,000 characters, with **Show all**.
+
+<Aside type="note" title="Questions mid-call are not answered">
+Some tools ask the app a question while they run (MCP elicitation). Try it doesn't answer: a form question gets the MCP client's "not supported" reply and the tool carries on with that, and other kinds of question are refused as for any app. Answering them in the page is a possible later feature.
+</Aside>
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Activity" description="Find the run's row, and every other call." href="/mcp-gateway/concepts/activity/" />
+	<LinkCard title="Rules and groups" description="What decides step 3." href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Troubleshooting" description="The real error messages and what they mean." href="/mcp-gateway/guides/troubleshooting/" />
+</CardGrid>

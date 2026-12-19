@@ -1,0 +1,393 @@
+---
+title: Connect a client
+description: Point Claude Code, Cursor, VS Code, Codex CLI, or your own Python or TypeScript code at the gateway with an app key. Ready-to-copy settings for each.
+---
+
+import { Tabs, TabItem, Steps, Aside, LinkCard, CardGrid, Badge } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+An app connects to the gateway the same way it connects to any remote MCP server.
+It uses Streamable HTTP and sends its key in the `Authorization` header. This
+page has the settings for six clients, and shows how to check that it worked.
+
+You need two things:
+
+- **The gateway's address.** On your laptop it is `http://localhost:8080`. In
+  production it is your `MCPGW_PUBLIC_URL`, such as `https://mcp.example.com`.
+- **An app key**, which starts with `mgw_`. You get it once, when you create the
+  app or add a key. See [Create an app and key](/mcp-gateway/get-started/create-an-app/).
+  In the demo, the keys are in `.local/demo-keys.json`.
+
+<Aside type="tip" title="The console writes these for you">
+Open **Apps**, pick the app, and open **How to connect**. It shows the same
+settings as this page, for Claude Code, Cursor, VS Code and Python, with your
+gateway's address filled in. Right after you create an app or add a key, the
+settings also have the key filled in.
+</Aside>
+
+## Choose an address
+
+The gateway offers two kinds of address. Both take the same key and apply the
+same rules.
+
+| Address | What the app sees | Tool name in Claude Code |
+|---|---|---|
+| `/mcp` | Every tool the app may use, from every server, behind one entry. Each name starts with the server's name. | `mcp__gateway__tickets_get_ticket` |
+| `/mcp/<server>` | Only that server's tools that the app may use, with their short names. | `mcp__tickets__get_ticket` |
+
+Use `/mcp` when you want one entry for everything. Use `/mcp/<server>` when you
+want short tool names, or want to switch servers on and off one at a time in
+your client. Add one entry per server in that case.
+
+A per-server address can only narrow the rules, never widen them. If the app may
+not use a server, that server's address answers with an empty tool list.
+
+## Settings for each client
+
+The examples use `http://localhost:8080/mcp` and read the key from an
+environment variable called `MCPGW_KEY`, so no key lands in a file you might
+commit. Set it in your shell first:
+
+```sh title="Terminal"
+export MCPGW_KEY=mgw_...
+```
+
+<Tabs syncKey="client">
+<TabItem label="Claude Code">
+
+**For yourself**, add the gateway once. Claude Code keeps the key in your own
+settings.
+
+```sh title="Terminal"
+claude mcp add --transport http gateway http://localhost:8080/mcp \
+  --header "Authorization: Bearer $MCPGW_KEY"
+```
+
+This adds it for the current project only (scope `local`, the default). Add
+`--scope user` to have it in every project.
+
+**For a project**, commit a `.mcp.json` file in the project folder. It holds no
+key. Claude Code fills in `${MCPGW_KEY}` from each person's environment.
+
+```json title=".mcp.json"
+{
+  "mcpServers": {
+    "gateway": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCPGW_KEY}"
+      }
+    }
+  }
+}
+```
+
+For one server's address, name the entry after the server:
+
+```json title=".mcp.json"
+{
+  "mcpServers": {
+    "tickets": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp/tickets",
+      "headers": {
+        "Authorization": "Bearer ${MCPGW_KEY}"
+      }
+    }
+  }
+}
+```
+
+Keep `"type": "http"`. Claude Code reads an entry without a `type` as a local
+(stdio) server. Check the connection with:
+
+```sh title="Terminal"
+claude mcp list
+```
+
+```text title="Output"
+gateway: http://localhost:8080/mcp (HTTP) - ✔ Connected
+```
+
+Source: [Claude Code MCP docs](https://code.claude.com/docs/en/mcp).
+
+</TabItem>
+<TabItem label="Cursor">
+
+Put the gateway in `~/.cursor/mcp.json` for every project, or in
+`.cursor/mcp.json` inside one project. Cursor fills in `${env:MCPGW_KEY}` from
+the environment.
+
+```json title="~/.cursor/mcp.json"
+{
+  "mcpServers": {
+    "gateway": {
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:MCPGW_KEY}"
+      }
+    }
+  }
+}
+```
+
+An entry with a `url` is a remote server; Cursor needs no `type`. `MCPGW_KEY`
+must be set in the environment Cursor runs in.
+
+Source: [Cursor MCP docs](https://cursor.com/docs/context/mcp).
+
+</TabItem>
+<TabItem label="VS Code">
+
+Put the gateway in `.vscode/mcp.json` in your workspace (**MCP: Open Workspace
+Folder MCP Configuration** in the Command Palette opens it). VS Code uses a
+`servers` key, not `mcpServers`. The `inputs` entry makes VS Code ask for the
+key the first time the server starts, and keep it hidden after that, so the
+file holds no key.
+
+```json title=".vscode/mcp.json"
+{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "mcpgw-key",
+      "description": "mcp-gateway app key (mgw_...)",
+      "password": true
+    }
+  ],
+  "servers": {
+    "gateway": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer ${input:mcpgw-key}"
+      }
+    }
+  }
+}
+```
+
+You can put the same `servers` entry in your user profile's `mcp.json` (run
+**MCP: Open User Configuration** from the Command Palette) to have it in every
+workspace.
+
+Source: [VS Code MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+
+</TabItem>
+<TabItem label="Codex CLI">
+
+Add the gateway with `codex mcp add`. `--bearer-token-env-var` tells Codex which
+environment variable holds the key; Codex sends it as `Authorization: Bearer`.
+
+```sh title="Terminal"
+codex mcp add gateway --url http://localhost:8080/mcp --bearer-token-env-var MCPGW_KEY
+```
+
+Or write the same into `~/.codex/config.toml` yourself:
+
+```toml title="~/.codex/config.toml"
+[mcp_servers.gateway]
+url = "http://localhost:8080/mcp"
+bearer_token_env_var = "MCPGW_KEY"
+```
+
+The ChatGPT desktop app and the Codex IDE extension read the same configuration.
+
+Source: [Codex MCP docs](https://developers.openai.com/codex/mcp).
+
+</TabItem>
+<TabItem label="Python">
+
+With the official MCP Python SDK, version 2:
+
+```sh title="Terminal"
+pip install "mcp>=2"
+```
+
+Set the key on your own HTTP client and hand it to the transport. Keep the
+`timeout`: without it, calls that take longer than 5 seconds fail.
+
+```python title="client.py"
+import asyncio
+import os
+
+import httpx2
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+URL = "http://localhost:8080/mcp"
+
+
+async def main() -> None:
+    async with httpx2.AsyncClient(
+        headers={"Authorization": f"Bearer {os.environ['MCPGW_KEY']}"},
+        timeout=httpx2.Timeout(30.0, read=300.0),
+    ) as http:
+        async with Client(streamable_http_client(URL, http_client=http)) as client:
+            tools = await client.list_tools()
+            print([t.name for t in tools.tools])
+
+            result = await client.call_tool("tickets_get_ticket", {"number": 1})
+            print(result.content[0].text)
+
+
+asyncio.run(main())
+```
+
+```text title="Output (the demo, as support-assistant)"
+['docs_get_page', 'docs_search_docs', 'tickets_create_ticket', 'tickets_get_ticket', 'tickets_search_tickets']
+{"number":1,"title":"Printer on fire","status":"open"}
+```
+
+With [FastMCP](https://gofastmcp.com) (`pip install fastmcp`), which the
+console's Python tab uses, it is shorter. A string `auth` is sent as a bearer
+token:
+
+```python title="client_fastmcp.py"
+import asyncio
+import os
+
+from fastmcp import Client
+
+
+async def main() -> None:
+    async with Client("http://localhost:8080/mcp", auth=os.environ["MCPGW_KEY"]) as client:
+        tools = await client.list_tools()
+        print([t.name for t in tools])
+
+
+asyncio.run(main())
+```
+
+Source: [MCP Python SDK, client transports](https://py.sdk.modelcontextprotocol.io/client/transports/).
+
+</TabItem>
+<TabItem label="TypeScript">
+
+With the official MCP TypeScript SDK, version 2. The client ships as its own
+package:
+
+```sh title="Terminal"
+npm install @modelcontextprotocol/client
+```
+
+Pass the key in the transport's `requestInit` headers:
+
+```js title="client.mjs"
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+
+const transport = new StreamableHTTPClientTransport(new URL('http://localhost:8080/mcp'), {
+  requestInit: { headers: { Authorization: `Bearer ${process.env.MCPGW_KEY}` } },
+});
+const client = new Client({ name: 'my-app', version: '1.0.0' });
+
+await client.connect(transport);
+
+const { tools } = await client.listTools();
+console.log(tools.map((t) => t.name));
+
+const result = await client.callTool({ name: 'tickets_get_ticket', arguments: { number: 1 } });
+console.log(result.content[0].text);
+
+await transport.terminateSession();
+await client.close();
+```
+
+```sh title="Terminal"
+node client.mjs
+```
+
+On version 1 (`@modelcontextprotocol/sdk`), the classes are the same; import
+them from `@modelcontextprotocol/sdk/client/index.js` and
+`@modelcontextprotocol/sdk/client/streamableHttp.js` instead.
+
+Source: [MCP TypeScript SDK, connect to a server](https://ts.sdk.modelcontextprotocol.io/v2/).
+
+</TabItem>
+</Tabs>
+
+<Aside type="caution" title="Keep keys out of Git">
+A key in a committed file works for anyone who reads the repository, until it
+expires or you delete it. Use an environment variable or your client's secret
+prompt, as above. If a key leaks, delete it on the app's page; apps using it get
+`401` within seconds.
+</Aside>
+
+## Check that it worked
+
+<Steps>
+
+1. **List the tools.** Your client should show the tools the app may use, and
+   nothing else. A tool waiting for review, a rejected tool, or a tool the app
+   has no rule for is not in the list.
+
+2. **Make a call.** Ask your agent to use a tool, or run the code above.
+
+3. **Look in the console.** The app's page changes from *Not connected yet* to
+   *Connected*, and the call shows up on **Activity** with the app, tool, result
+   and time.
+
+</Steps>
+
+## What the app sees
+
+- **Only its own tools.** The gateway builds each app's tool list from its
+  rules, and serves the tool text a person approved, never the server's live
+  list.
+- **Unknown tools.** Calling a tool the app may not use gets the same answer as
+  a tool that doesn't exist, so an app can't probe for tools:
+
+  ```text title="Tool error"
+  Unknown tool: 'tickets_delete_ticket'
+  ```
+
+- **A bad, expired or deleted key** gets `401`:
+
+  ```http title="Response" wrap
+  HTTP/1.1 401 Unauthorized
+  www-authenticate: Bearer error="invalid_token", error_description="Authentication failed. ..."
+  ```
+
+- **Changes reach it on their own.** When an admin changes the app's rules,
+  clients on the `2026-07-28` protocol are told to list the tools again.
+  Clients on `2025-11-25` see the change the next time they list.
+- **Large results are cut off.** A result is capped at 1 MB
+  ([`MCPGW_MAX_RESULT_BYTES`](/mcp-gateway/reference/settings/#mcpgw_max_result_bytes)),
+  so one call can't flood a model's context.
+- **A call limit per app.** Each app has a calls-per-minute limit per gateway
+  copy, 600 by default. Over it, the app is told to wait.
+
+The [MCP endpoint reference](/mcp-gateway/reference/mcp-endpoint/) has the full
+details: authentication, protocol versions and tool naming.
+
+## Company tokens instead of a key
+
+A service that already gets tokens from your company login, such as Keycloak,
+Entra ID, Okta or Auth0, can send that token instead of an app key. The gateway
+checks it against your login and maps the token's client ID to an app. Rules
+for groups of people need this. Set it up with
+[`MCPGW_OIDC_ISSUER`](/mcp-gateway/reference/settings/#mcpgw_oidc_issuer); the
+details are in [Apps, keys and company tokens](/mcp-gateway/concepts/apps-and-keys/)
+and [Company login](/mcp-gateway/guides/company-login/).
+
+## Problems
+
+| What you see | Why | What to do |
+|---|---|---|
+| `401 Unauthorized` | The key is wrong, expired or deleted, or `${MCPGW_KEY}` wasn't filled in | Check the variable is set where the client runs. Look at the key's expiry on the app's page. |
+| The tool list is empty | The app has no rules, the server is switched off, or none of its tools is approved yet | Open the app's page, then **Try it** to see why. |
+| One tool is missing | It is waiting for review, was rejected, or no rule gives it to this app | **Try it** explains it step by step. |
+| Claude Code reports a configuration error for the entry | An entry with a `url` but no `type` is read as a local (stdio) server | Add `"type": "http"`. |
+| `Connection refused` | Wrong address or port | Open the address in a browser. `/readyz` should answer `200`. |
+
+More in [Troubleshooting](/mcp-gateway/guides/troubleshooting/).
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Add your first server" description="Put your own MCP server behind the gateway." href="/mcp-gateway/get-started/add-a-server/" />
+	<LinkCard title="Create an app and key" description="Rules, the key shown once, and a second key." href="/mcp-gateway/get-started/create-an-app/" />
+	<LinkCard title="MCP endpoint reference" description="/mcp and /mcp/<server> in detail." href="/mcp-gateway/reference/mcp-endpoint/" />
+	<LinkCard title="Rules and groups" description="Who may call which tool." href="/mcp-gateway/concepts/rules-and-groups/" />
+</CardGrid>

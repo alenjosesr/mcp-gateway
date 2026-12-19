@@ -1,0 +1,103 @@
+---
+title: FAQ
+description: Short answers to common questions about mcp-gateway, covering clients, stdio servers, single sign-on, Postgres, what it sees and logs, limits, keys and the licence, each with a link to the full story.
+---
+
+import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+## Using it
+
+### Does it work with Claude Code, Cursor and VS Code?
+
+Yes. Any client that speaks MCP over Streamable HTTP and can send an `Authorization` header works. Each app's page in the console gives ready-to-copy settings for Claude Code (a command and a project `.mcp.json` that reads the key from `MCPGW_KEY`), Cursor, VS Code and Python. Release 1.1 was shaped by connecting real Claude Code. See [Connect a client](/mcp-gateway/get-started/connect-a-client/).
+
+### Can I use local (stdio) MCP servers?
+
+Not inside the gateway. Starting other people's commands next to all the gateway's secrets is a risk the project doesn't take. Run such a server in its own container with an HTTP front, then register its address like any other server. See [what stays out](/mcp-gateway/project/roadmap/#what-stays-out).
+
+### Why can't a cloud-hosted client reach the gateway on my laptop?
+
+Some clients run in their vendor's cloud, not on your computer, such as web chat apps with connectors. They call your gateway from the internet, so `http://localhost:8080/mcp` means nothing to them. Desktop and command-line clients run on your computer and can use `localhost`. For cloud clients, deploy the gateway at a public HTTPS address. See [Deploy with Compose](/mcp-gateway/guides/deploy-compose/) and [Hardening](/mcp-gateway/guides/hardening/).
+
+### Can I run it without Kubernetes?
+
+Yes. One image runs every role, and Postgres is the only other thing it needs. On one machine, run it with Podman or Docker Compose in role `all`. Kubernetes and OpenShift manifests are there when you need several copies. See [Deploy with Compose](/mcp-gateway/guides/deploy-compose/) and [Deploy on Kubernetes](/mcp-gateway/guides/deploy-kubernetes/).
+
+### Can one app use only some servers?
+
+Yes. An app sees only the tools its [rules](/mcp-gateway/concepts/rules-and-groups/) give it. You can also point a client at one server's own address, `/mcp/{server}`, so it shows only that server's tools under their short names. See [The MCP endpoint](/mcp-gateway/reference/mcp-endpoint/#addresses).
+
+## Approval and safety
+
+### What happens when a server changes a tool?
+
+Control reads each server's tools every 5 minutes, and at once on the first check, after an outage and when the server's version changes. The new definition waits in **Approvals** with a word-by-word diff and any hidden characters shown. Apps keep getting the old, approved text while the server still offers it. If the server offers only the changed tool, the tool is hidden from apps until someone approves the new text. Nothing a model reads changes without a person. See [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+### Does it review what tools return?
+
+No. The gateway approves tool descriptions, not answers. It tells each app's model to treat results as data, not as instructions, and it caps result size. A tool that was harmful from day one, or code that changes behind the same description, can't be caught by approval alone. See [known limits](/mcp-gateway/project/design-decisions/#26-known-limits).
+
+### Can a team approve its own tools through Git?
+
+No. Files can't approve tools and can't set `on_change: accept`. Approval stays with a person in the console. A pipeline can send the next version's tools for review early with `mcpgw propose`. See [Config files](/mcp-gateway/reference/config-files/#what-files-cant-do).
+
+### Does the gateway forward my app's key to servers?
+
+Never. The gateway signs in to each server with that server's own sign-in, and never passes on an app's key, token or HTTP headers. See [Security model](/mcp-gateway/concepts/security-model/).
+
+## Identity and access
+
+### Is single sign-on a paid feature?
+
+No. There is no paid tier and no licence key. Company login (Keycloak, Entra ID, Okta, Auth0 or any OIDC provider) works for the console, with admin and viewer roles, and for apps on `/mcp`, with rules for groups. See [Company login](/mcp-gateway/guides/company-login/).
+
+### How do I rotate keys?
+
+| Key | How |
+|---|---|
+| App key | An app can have two keys. Make a new one, give it to the app, then delete the old one. Notifications warn 14 days before a key expires. See [Apps and keys](/mcp-gateway/concepts/apps-and-keys/). |
+| Admin key | Make a new one in **Settings › Admin keys**, update your pipeline's secret, then revoke the old one. |
+| Encryption key | Add the new key at the top of the keys file, restart, run `mcpgw rotate-key`, then remove the old key. See [Change the encryption key](/mcp-gateway/guides/backup-and-restore/#change-the-encryption-key). |
+| Webhook signing secret | Make a new one on the channel. The old one stops working at once. See [Webhooks](/mcp-gateway/reference/webhooks/#checking-the-signature). |
+| A server's secret | Enter it on the sign-in, or update the file your [secret reference](/mcp-gateway/reference/config-files/#secret-references) points to. Control reads references again every minute. |
+
+## Operations
+
+### Why Postgres only? Why no Redis?
+
+One thing to run and back up. Postgres covers storage, locks (so two copies never renew the same token at once) and change notices to every copy (`LISTEN`/`NOTIFY`). Each gateway copy keeps a snapshot of the registry in memory, so a call never waits for the database, and copies keep serving for 5 minutes without it. See [design decision D3](/mcp-gateway/project/design-decisions/#3-decisions-at-a-glance) and [Architecture](/mcp-gateway/concepts/architecture/).
+
+### Are rate limits exact across copies?
+
+No. Limits count per gateway copy. With three copies, an app can make up to three times its `calls_per_minute`. An exact shared limit would put the database in every call. See [limits](/mcp-gateway/reference/mcp-endpoint/#limits).
+
+### What does it log?
+
+One line per tool call: time, app, the person behind a company token (as a keyed hash by default, see [`MCPGW_LOG_PEOPLE`](/mcp-gateway/reference/settings/#mcpgw_log_people)), server, tool, result, duration, gateway copy and trace ID. Never arguments, never results, never secrets. Standard output has every line; Postgres keeps them for the Activity page for [`MCPGW_LOG_DAYS`](/mcp-gateway/reference/settings/#mcpgw_log_days) (7 by default). Every change to the registry is in the change log. See [Activity](/mcp-gateway/concepts/activity/).
+
+### Does it see prompts, or what models cost?
+
+No. The gateway sits between apps and MCP servers, not between apps and models. It never sees prompts, completions or model bills. It sees tool calls. What it can tell you is how much context an app's tool list takes, as an estimate in tokens, on the app's [context budget](/mcp-gateway/concepts/context-budget/).
+
+### How is this different from an API gateway?
+
+An API gateway routes HTTP requests and checks who sends them. It doesn't know what an MCP tool is. mcp-gateway understands MCP: it stores and approves each tool's definition, serves each app only the tools its rules allow, signs in to servers with renewing tokens, writes model-readable refusals, and logs each call by app, server and tool. You can still put it behind your API gateway or ingress. See [Architecture](/mcp-gateway/concepts/architecture/).
+
+### How is it different from other MCP gateways?
+
+Other MCP gateways tend to be either broad platforms with many moving parts, or fast proxies that leave approvals to you. This one is deliberately small: one image, one database, tool approval in the core, and code a newcomer can read. The design record compares the alternatives in its own words. See [design decisions](/mcp-gateway/project/design-decisions/).
+
+## Project
+
+### What licence is it under?
+
+Apache-2.0, written from scratch. You can use it, change it and run it in your company, commercially, without a licence key. See [License](/mcp-gateway/project/license/).
+
+### How do I report a security problem?
+
+Privately, as the [security policy](/mcp-gateway/project/security-policy/) describes. Don't open a public issue for it.
+
+<CardGrid>
+	<LinkCard title="Run the demo" description="See it working in five minutes." href="/mcp-gateway/get-started/demo/" />
+	<LinkCard title="Glossary" description="Every term, in one or two sentences." href="/mcp-gateway/reference/glossary/" />
+</CardGrid>

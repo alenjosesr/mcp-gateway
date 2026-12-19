@@ -1,0 +1,362 @@
+---
+title: Admin API
+description: How the console's HTTP API works. Covers logging in, the CSRF header, admin keys for pipelines, roles, errors and paging, with tested curl examples.
+---
+
+import { Aside, Badge, Card, CardGrid, LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+The console is a React app that calls a JSON API under `/api` on the control role. You can call the same API from scripts. This page covers what every endpoint has in common. The [endpoint pages](/mcp-gateway/reference/api/) list each route's body and answers, generated from the code.
+
+<Aside type="caution" title="This is the console's own API">
+The admin API exists for the console. It is documented and tested, but it can change between releases. Release 2, for example, changed `GET /api/activity/calls` from a list to pages (see the [changelog](/mcp-gateway/project/changelog/#breaking-and-behaviour-changes)). For automation that must keep working, use [`mcpgw apply`](/mcp-gateway/reference/cli/#mcpgw-apply), [`propose`](/mcp-gateway/reference/cli/#mcpgw-propose) and [`export`](/mcp-gateway/reference/cli/#mcpgw-export) with an admin key.
+</Aside>
+
+## At a glance
+
+| | |
+|---|---|
+| Base address | Your `MCPGW_UI_URL` (or `MCPGW_PUBLIC_URL` with role `all`), then `/api/...` |
+| Served by | The `control` and `all` [roles](/mcp-gateway/reference/settings/#mcpgw_role). A `gateway`-only copy has no `/api`. |
+| Format | JSON in, JSON out. Request bodies are limited to 1 MB (larger gives `413`). |
+| Logging in | A session cookie, `mcpgw_session`, from `POST /api/auth/login` or the company login |
+| Changes | Every `POST`, `PUT`, `PATCH` and `DELETE` needs the header `X-MCPGW-CSRF: 1` |
+| Pipelines | An admin key (`mgwa_…`) as `Authorization: Bearer`, on four endpoints only |
+| Who may do what | `viewer`: every read that holds no secret. `admin`: everything. |
+| Machine-readable | [`openapi.json`](https://github.com/alenjosesr/mcp-gateway/blob/main/site/src/generated/openapi.json), generated from the routes |
+
+## How a request is checked
+
+Every endpoint asks for one of three things. The code never asks how you logged in, only what you may do.
+
+<CardGrid>
+	<Card title="Viewer" icon="open-book">
+		Anyone logged in to the console: the local admin, a company admin or a company viewer. Used for reads such as `GET /api/servers`.
+	</Card>
+	<Card title="Editor" icon="pencil">
+		Someone who may change things: the local admin or a company admin. Every `POST`, `PUT`, `PATCH` and `DELETE` asks for this. A test fails for a route that forgets it.
+	</Card>
+	<Card title="Admin key" icon="padlock">
+		A pipeline's `mgwa_…` key, made in **Settings › Admin keys**. Works only on `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami`.
+	</Card>
+</CardGrid>
+
+### The session cookie
+
+`POST /api/auth/login` with the local admin's username and password sets the `mcpgw_session` cookie. The cookie is `HttpOnly` and `SameSite=Strict`. It is `Secure` when `MCPGW_UI_URL` starts with `https`, and it lasts 8 hours. Signing in with the company login sets the same cookie (see [company login](/mcp-gateway/guides/company-login/)).
+
+Failed logins make you wait longer each time, counted per client address. While you wait, the login answers `429` with a `Retry-After` header.
+
+### The CSRF header and the Origin check
+
+A cookie alone can't change anything. Each change also needs:
+
+1. The header `X-MCPGW-CSRF: 1`. A plain HTML form on another website can't send custom headers.
+2. If the browser sends an `Origin`, it must be the console's own scheme, host and port. Another port on the same host is another website, and so is `http` instead of `https`. On a laptop, `localhost`, `127.0.0.1` and `[::1]` count as the same origin.
+
+Together with `SameSite=Strict`, this stops another website from using an admin's browser. A missing header gives `403` with `Missing the X-MCPGW-CSRF header that every change needs.` A wrong origin gives `403` with `This request came from another website.`
+
+<Aside>
+The CSRF header is needed on every `POST`, even on ones that change nothing, such as `POST /api/try` (Try it's explanation).
+</Aside>
+
+### Admin keys
+
+An admin key is for a pipeline, not a person. It has a name, one **source** (the name of the files it may apply), permissions and an expiry date of up to 366 days.
+
+| Permission | What it allows |
+|---|---|
+| `plan` | `mcpgw apply --dry-run`, `mcpgw export`, `whoami`. A viewer that may make dry runs. |
+| `apply` | `mcpgw apply` for its own source |
+| `propose` | `mcpgw propose`: send the next version's tools for review before a rollout |
+
+The gateway reads the `Authorization` header only for a value that starts with `mgwa_`. Anything else there, such as an app key (`mgw_…`) or a company token, is never looked up. Those are for `/mcp`. Admin-key requests need no CSRF header, because a browser never sends that header by itself.
+
+An admin key can't reach the console's routes. On any other endpoint it gets `403`:
+
+```json title="403 on GET /api/servers with an admin key"
+{"detail": "Admin keys work only for mcpgw apply, propose and export (/api/apply, /api/propose, /api/export and /api/whoami)."}
+```
+
+Read [GitOps](/mcp-gateway/guides/gitops/) for how teams use keys in CI, and [Apps and keys](/mcp-gateway/concepts/apps-and-keys/) for how app keys differ.
+
+## Try it with curl
+
+These commands were run against a local gateway. Replace `http://localhost:8080` with your console's address. On a laptop, use the password from your setup.
+
+<Steps>
+
+1. **Log in and keep the cookie.**
+
+   ```bash title="Log in as the local admin"
+   curl -s -c cookies.txt \
+     -H 'Content-Type: application/json' \
+     -H 'X-MCPGW-CSRF: 1' \
+     -d '{"username": "admin", "password": "your-admin-password"}' \
+     http://localhost:8080/api/auth/login
+   ```
+
+   ```json title="Answer"
+   {"setup_needed": false, "user": "admin", "display_name": "admin", "role": "admin", "method": "password", "company_login": null}
+   ```
+
+2. **Read something.** Reads need only the cookie.
+
+   ```bash title="List servers"
+   curl -s -b cookies.txt http://localhost:8080/api/servers
+   ```
+
+   ```json title="Answer (one server shown)"
+   [
+     {
+       "name": "tickets",
+       "title": "Ticket server",
+       "owner": "support-platform",
+       "state": "on",
+       "source": "ui",
+       "url": "http://tickets:9001/mcp",
+       "status": "up",
+       "protocol": "2026-07-28",
+       "sign_in": {"name": "company-token", "type": "service_token"},
+       "timeout_s": 30.0,
+       "max_in_flight": 50,
+       "hide_errors": false,
+       "on_change": "review",
+       "tools_approved": 4,
+       "tools_pending": 2
+     }
+   ]
+   ```
+
+3. **Make a change.** Changes need the cookie and the CSRF header. This creates an app that may use one tool, with a first key that lasts 30 days.
+
+   ```bash title="Create an app"
+   curl -s -b cookies.txt \
+     -H 'Content-Type: application/json' \
+     -H 'X-MCPGW-CSRF: 1' \
+     -d '{
+           "name": "release-bot",
+           "title": "Release bot",
+           "owner": "platform",
+           "calls_per_minute": 60,
+           "rules": [{"server": "tickets", "tools": ["get_ticket"]}],
+           "key_days": 30
+         }' \
+     http://localhost:8080/api/apps
+   ```
+
+   The answer holds the new key once, with `Cache-Control: no-store`, plus ready-made settings for common clients:
+
+   ```json title="Answer (shortened)"
+   {
+     "name": "release-bot",
+     "key": "mgw_...",
+     "key_prefix": "mgw_...",
+     "expires_at": "2027-01-18T05:58:52.649066Z",
+     "connect": {
+       "claude_code": "claude mcp add --transport http gateway http://localhost:8080/mcp --header \"Authorization: Bearer mgw_...\"",
+       "claude_code_project": "{ ... \"Authorization\": \"Bearer ${MCPGW_KEY}\" ... }",
+       "cursor": "{ ... }",
+       "vscode": "{ ... }",
+       "python": "from fastmcp import Client ..."
+     },
+     "connect_servers": {"tickets": {"claude_code": "claude mcp add --transport http tickets http://localhost:8080/mcp/tickets ..."}}
+   }
+   ```
+
+4. **Read the app's context budget.** This shows how many tools the app is served and about how many tokens they take.
+
+   ```bash title="Context budget"
+   curl -s -b cookies.txt http://localhost:8080/api/apps/release-bot/budget
+   ```
+
+   ```json title="Answer (shortened)"
+   {
+     "app": "release-bot",
+     "tool_count": 1,
+     "tokens": 80,
+     "level": "ok",
+     "chars_per_token": 4,
+     "thresholds": {"warn": {"tools": 30, "tokens": 15000}, "high": {"tools": 50, "tokens": 30000}},
+     "tools": [{"name": "tickets_get_ticket", "server": "tickets", "tool": "get_ticket", "tokens": 80, "calls": 0, "unused": true}]
+   }
+   ```
+
+5. **Delete it.**
+
+   ```bash title="Delete the app"
+   curl -s -b cookies.txt -X DELETE -H 'X-MCPGW-CSRF: 1' \
+     http://localhost:8080/api/apps/release-bot
+   ```
+
+</Steps>
+
+### With an admin key
+
+<Steps>
+
+1. **Make a key** while logged in as an admin. `source` is the name your files use. `days` can be 1 to 366.
+
+   ```bash title="Make an admin key"
+   curl -s -b cookies.txt \
+     -H 'Content-Type: application/json' \
+     -H 'X-MCPGW-CSRF: 1' \
+     -d '{"name": "ci-support-platform", "source": "support-platform", "permissions": ["plan", "apply"], "days": 90}' \
+     http://localhost:8080/api/admin-keys
+   ```
+
+   ```json title="Answer (the key is shown only here)"
+   {
+     "key": "mgwa_...",
+     "id": "9bc85c8f-7218-4945-bfb3-2902f2ca79d9",
+     "name": "ci-support-platform",
+     "prefix": "mgwa_Ab12Cd",
+     "source": "support-platform",
+     "permissions": ["apply", "plan"],
+     "servers": [],
+     "expires_at": "2027-03-19T05:59:10.415924Z",
+     "expired": false,
+     "expires_soon": false,
+     "created_at": "2026-12-19T05:59:10.415454Z",
+     "last_used_at": null
+   }
+   ```
+
+2. **Check who the key is.** No cookie and no CSRF header.
+
+   ```bash title="whoami"
+   curl -s -H "Authorization: Bearer $MCPGW_ADMIN_KEY" \
+     http://localhost:8080/api/whoami
+   ```
+
+   ```json title="Answer"
+   {"name": "ci-support-platform", "source": "support-platform", "permissions": ["apply", "plan"], "servers": [], "expires_at": "2027-03-19T05:59:10.415924Z"}
+   ```
+
+3. **Revoke it** by its `id`. The next request with it gets `401`.
+
+   ```bash title="Revoke the key"
+   curl -s -b cookies.txt -X DELETE -H 'X-MCPGW-CSRF: 1' \
+     http://localhost:8080/api/admin-keys/9bc85c8f-7218-4945-bfb3-2902f2ca79d9
+   ```
+
+</Steps>
+
+## Errors
+
+Every error is JSON with a `detail` field. For most errors `detail` is one sentence you can show to a person. It says what is wrong and, where it can, what to do.
+
+```json title="409 Conflict"
+{"detail": "An app called release-bot already exists."}
+```
+
+A body that doesn't match the endpoint's model gets `422`. Then `detail` is a list, one entry per problem, with the field's location:
+
+```json title="422 Unprocessable Content"
+{
+  "detail": [
+    {
+      "type": "value_error",
+      "loc": ["body", "name"],
+      "msg": "Value error, App names use lowercase letters, digits and single '-', up to 40 characters (found 'Bad Name')",
+      "input": "Bad Name"
+    },
+    {
+      "type": "greater_than_equal",
+      "loc": ["body", "calls_per_minute"],
+      "msg": "Input should be greater than or equal to 1",
+      "input": 0
+    }
+  ]
+}
+```
+
+| Code | Meaning | Examples of `detail` |
+|---|---|---|
+| `400` | The request can't be done as asked | `This cursor isn't one the gateway gave out.` · `Enter a host name only, such as tickets.example.com.` · `The gateway may not send to this address: …` |
+| `401` | Not logged in, or the key is wrong | `Please log in.` · `This admin key is unknown or was revoked; …` · `This admin key expired on 2027-03-19. Make a new one in Settings.` |
+| `403` | Logged in, but not allowed | `Viewers can't change this. Ask an admin of this gateway.` · `Missing the X-MCPGW-CSRF header that every change needs.` · `This admin key may not apply; it may: plan.` |
+| `404` | It doesn't exist | `No app is called release-bot.` · `No server is called tickets.` · `No such admin key.` |
+| `409` | It clashes with what is there | `A server called tickets already exists.` · `An app can have two keys. Delete the old one first.` · `Still used by: tickets, docs.` · `Another apply is running. Nothing was changed; try again.` |
+| `413` | The body is larger than 1 MB | `The request is larger than 1024 KB.` |
+| `422` | The body doesn't match the model | A list, as shown above |
+| `429` | Too many failed logins, or Try it runs | The wait, with a `Retry-After` header |
+
+### Entries that come from files
+
+Servers, sign-ins and apps applied from files have a `source` other than `ui`. The console can't edit them, so you get `409` when you try. An admin can always switch such an entry off, and on again from their own off:
+
+```json title="409 when editing a file-managed server"
+{"detail": "This server comes from the files of support-platform; change it there. Admins can still switch it off."}
+```
+
+Read [GitOps](/mcp-gateway/guides/gitops/) for the full rules.
+
+## Paging
+
+`GET /api/activity/calls` returns one page at a time, newest first:
+
+```json title="GET /api/activity/calls?limit=2"
+{
+  "items": [
+    {
+      "ts": "2026-12-19T05:59:13.897239Z",
+      "id": "bd66f553-ae10-458f-a702-defb4909b858",
+      "app": "support-assistant",
+      "person": null,
+      "via": null,
+      "server": "tickets",
+      "tool": "get_ticket",
+      "result": "ok",
+      "detail": null,
+      "duration_ms": 10.17,
+      "gateway_copy": "gateway-1",
+      "trace_id": "62f57283f1667cf9b2be5e9af6ba880b",
+      "trace_url": null
+    }
+  ],
+  "next": "MjAyNi0xMi0xOVQwNTo1OToxMy4wODU2ODkrMDA6MDB8MDQ1NGQ1YTYtNjY3Ni00ZjA2LTlhOTItNTdjZjM0N2ZkNjhj"
+}
+```
+
+- `limit` is 50 by default, at most 200.
+- `next` is an opaque cursor for older calls, or `null` on the last page. Pass it back as `cursor`. Calls that arrive meanwhile don't shift later pages.
+- Filters: `app`, `server`, `tool`, `result`, `call` (one call's ID) and `before` (a time). Keep the same filters with the cursor.
+- A cursor the gateway didn't make gives `400`.
+
+```bash title="Read every refused call, page by page"
+cursor=""
+while :; do
+  page=$(curl -s -b cookies.txt -G http://localhost:8080/api/activity/calls \
+    -d result=not_allowed -d limit=200 --data-urlencode "cursor=$cursor")
+  echo "$page" | jq -c '.items[]'
+  cursor=$(echo "$page" | jq -r '.next // empty')
+  [ -z "$cursor" ] && break
+done
+```
+
+The call log never stores arguments or results. `GET /api/activity/changes` (the change log) returns a plain list, newest first, with `limit` up to 500.
+
+## Endpoints by group
+
+| Group | What it covers | Endpoints |
+|---|---|---|
+| Auth | Logging in and out, first-time setup | [state](/mcp-gateway/reference/api/operations/auth_state_api_auth_state_get/) · [setup](/mcp-gateway/reference/api/operations/setup_api_auth_setup_post/) · [login](/mcp-gateway/reference/api/operations/login_api_auth_login_post/) · [logout](/mcp-gateway/reference/api/operations/logout_api_auth_logout_post/) |
+| Servers | Registering, testing and changing servers | [list](/mcp-gateway/reference/api/operations/list_servers_api_servers_get/) · [add](/mcp-gateway/reference/api/operations/add_server_api_servers_post/) · [detail](/mcp-gateway/reference/api/operations/server_detail_api_servers__name__get/) · [change](/mcp-gateway/reference/api/operations/change_server_api_servers__name__patch/) · [delete](/mcp-gateway/reference/api/operations/delete_server_api_servers__name__delete/) · [test](/mcp-gateway/reference/api/operations/test_server_api_servers__name__test_post/) · [confirm address](/mcp-gateway/reference/api/operations/confirm_address_api_servers__name__confirm_address_post/) |
+| Sign-ins | How the gateway signs in to servers | [types](/mcp-gateway/reference/api/operations/sign_in_types_api_sign_ins_types_get/) · [list](/mcp-gateway/reference/api/operations/list_sign_ins_api_sign_ins_get/) · [add](/mcp-gateway/reference/api/operations/add_sign_in_api_sign_ins_post/) · [change](/mcp-gateway/reference/api/operations/change_sign_in_api_sign_ins__name__patch/) · [delete](/mcp-gateway/reference/api/operations/delete_sign_in_api_sign_ins__name__delete/) · [test](/mcp-gateway/reference/api/operations/test_sign_in_api_sign_ins__name__test_post/) |
+| Approvals | Reviewing tool definitions | [list](/mcp-gateway/reference/api/operations/list_approvals_api_approvals_get/) · [approve](/mcp-gateway/reference/api/operations/approve_api_approvals__definition_id__approve_post/) · [reject](/mcp-gateway/reference/api/operations/reject_api_approvals__definition_id__reject_post/) · [withdraw](/mcp-gateway/reference/api/operations/withdraw_api_tools__definition_id__withdraw_post/) · [tools](/mcp-gateway/reference/api/operations/list_tools_api_tools_get/) |
+| Apps | Apps, rules, keys and company-login client IDs | [list](/mcp-gateway/reference/api/operations/list_apps_api_apps_get/) · [add](/mcp-gateway/reference/api/operations/add_app_api_apps_post/) · [detail](/mcp-gateway/reference/api/operations/app_detail_api_apps__name__get/) · [change](/mcp-gateway/reference/api/operations/change_app_api_apps__name__patch/) · [delete](/mcp-gateway/reference/api/operations/delete_app_api_apps__name__delete/) · [budget](/mcp-gateway/reference/api/operations/app_budget_api_apps__name__budget_get/) · [rules](/mcp-gateway/reference/api/operations/set_rules_api_apps__name__rules_put/) · [add key](/mcp-gateway/reference/api/operations/add_key_api_apps__name__keys_post/) · [delete key](/mcp-gateway/reference/api/operations/delete_key_api_apps__name__keys__key_id__delete/) · [add client](/mcp-gateway/reference/api/operations/add_client_api_apps__name__clients_post/) · [delete client](/mcp-gateway/reference/api/operations/delete_client_api_apps__name__clients__client_row__delete/) · [unknown clients](/mcp-gateway/reference/api/operations/unknown_clients_api_unknown_clients_get/) |
+| Activity | The call log, the change log and traffic numbers | [calls](/mcp-gateway/reference/api/operations/calls_api_activity_calls_get/) · [changes](/mcp-gateway/reference/api/operations/changes_api_activity_changes_get/) · [stats](/mcp-gateway/reference/api/operations/stats_api_activity_stats_get/) · [overview](/mcp-gateway/reference/api/operations/overview_api_overview_get/) |
+| Try it | Explaining a decision, and running a tool as an app | [explain](/mcp-gateway/reference/api/operations/try_it_api_try_post/) · [run](/mcp-gateway/reference/api/operations/run_tool_api_try_run_post/) |
+| Settings | The settings page and allowed hosts | [settings](/mcp-gateway/reference/api/operations/settings_page_api_settings_get/) · [add host](/mcp-gateway/reference/api/operations/add_host_api_settings_hosts_post/) · [remove host](/mcp-gateway/reference/api/operations/remove_host_api_settings_hosts__host__delete/) |
+| Notifications | Slack and webhook channels | [list](/mcp-gateway/reference/api/operations/list_channels_api_notifications_get/) · [add](/mcp-gateway/reference/api/operations/add_channel_api_notifications_post/) · [change](/mcp-gateway/reference/api/operations/change_channel_api_notifications__name__patch/) · [delete](/mcp-gateway/reference/api/operations/delete_channel_api_notifications__name__delete/) · [new secret](/mcp-gateway/reference/api/operations/new_secret_api_notifications__name__secret_post/) · [remove secret](/mcp-gateway/reference/api/operations/remove_secret_api_notifications__name__secret_delete/) · [send test](/mcp-gateway/reference/api/operations/test_channel_api_notifications__name__test_post/) |
+| Admin keys | Keys for pipelines | [list](/mcp-gateway/reference/api/operations/list_admin_keys_api_admin_keys_get/) · [add](/mcp-gateway/reference/api/operations/add_admin_key_api_admin_keys_post/) · [revoke](/mcp-gateway/reference/api/operations/revoke_admin_key_api_admin_keys__key_id__delete/) |
+| Files <Badge text="admin key" variant="tip" /> | What `mcpgw` sends | [whoami](/mcp-gateway/reference/api/operations/whoami_api_whoami_get/) · [apply](/mcp-gateway/reference/api/operations/apply_files_api_apply_post/) · [propose](/mcp-gateway/reference/api/operations/propose_api_propose_post/) · [export](/mcp-gateway/reference/api/operations/export_api_export_get/) |
+
+## Next
+
+<CardGrid>
+	<LinkCard title="All endpoints" description="Every route with its body, answers and who may call it." href="/mcp-gateway/reference/api/" />
+	<LinkCard title="The MCP endpoint" description="What apps call: /mcp, keys, tool names and refusals." href="/mcp-gateway/reference/mcp-endpoint/" />
+	<LinkCard title="Config files" description="The YAML that mcpgw apply sends to /api/apply." href="/mcp-gateway/reference/config-files/" />
+	<LinkCard title="Security model" description="Why the API checks what it checks." href="/mcp-gateway/concepts/security-model/" />
+</CardGrid>

@@ -1,0 +1,230 @@
+---
+title: Hardening checklist
+description: Everything to check before you open mcp-gateway to your company. HTTPS and proxies, secrets at rest, company login and roles, admin keys, outbound rules, network policies, logging of people, and verifying the image signature.
+---
+
+import { Steps, Aside, CardGrid, LinkCard, Badge } from '@astrojs/starlight/components';
+
+mcp-gateway is safe by default where it can be: it refuses plain HTTP,
+encrypts secrets, and blocks cloud metadata addresses. Some choices depend
+on your network and your company, so you make them. Work through this list
+before real apps and real data use the gateway.
+
+Each item links to the setting or guide that covers it. The reasoning behind
+each defence is in the [security model](/mcp-gateway/concepts/security-model/).
+
+## HTTPS and the proxy in front
+
+- [ ] **`MCPGW_PUBLIC_URL` is your `https://` address.** The gateway refuses
+  to start with plain HTTP for anything but `localhost`, so app keys and
+  passwords never travel in plain text. See
+  [`MCPGW_PUBLIC_URL`](/mcp-gateway/reference/settings/#mcpgw_public_url).
+- [ ] **Laptop mode is off.** Leave `MCPGW_LOCAL_SETUP` and `MCPGW_SAMPLES`
+  unset. Laptop mode allows `host.containers.internal`, and lets files set
+  `on_change: accept`, which approves new tools without a review.
+- [ ] **`FORWARDED_ALLOW_IPS` names your proxy's addresses, and only those.**
+  Never `*`. Any client that can reach the gateway could then claim any
+  address, lock others out, or dodge the slow-down for wrong passwords. See
+  [`FORWARDED_ALLOW_IPS`](/mcp-gateway/reference/settings/#forwarded_allow_ips).
+- [ ] **Your proxy lets a request run at least 35 seconds**, and keeps
+  streamed answers open.
+- [ ] **Extra host names are only the ones you need.** `MCPGW_ALLOWED_HOSTS`
+  adds `Host` values the gateway accepts besides its own URLs. The strict
+  `Host` check stops other websites from reaching the gateway through a
+  person's browser.
+- [ ] **Consider an internal address for the console.** Set `MCPGW_UI_URL` to
+  an internal host, and expose only `/mcp` to the networks apps call from.
+  The admin API accepts changes only from the console's own origin.
+
+## Secrets at rest
+
+- [ ] **The encryption key is in a Secret, and backed up somewhere else.**
+  Never in Git, never next to database backups. Without it, a stolen
+  database is useless to the thief, and a lost key makes your own backups
+  useless. See [Backup and restore](/mcp-gateway/guides/backup-and-restore/#what-to-back-up).
+- [ ] **You know how to change the key.** See
+  [Change the encryption key](/mcp-gateway/guides/backup-and-restore/#change-the-encryption-key).
+- [ ] **The database password is in a file, not the environment.** Use
+  `MCPGW_DATABASE_URL_FILE` with a mounted Secret. Crash reports and child
+  processes can see environment variables. The Kubernetes base already does
+  this.
+- [ ] **Other secrets use their file form too:** `MCPGW_UI_OIDC_CLIENT_SECRET_FILE`
+  and `MCPGW_METRICS_TOKEN_FILE`.
+- [ ] **The connection to Postgres uses TLS**, if Postgres isn't on the same
+  host or a private network. Set the database driver's standard variables in
+  the gateway's environment. They apply to every connection, the `LISTEN`
+  one included:
+
+  ```sh title="Gateway environment"
+  PGSSLMODE=verify-full
+  PGSSLROOTCERT=/var/lib/mcpgw/db-ca/ca.crt
+  ```
+
+  Don't add `sslmode=` to the database address itself. One of the two
+  connection pools doesn't accept it there.
+
+## People and roles
+
+- [ ] **People sign in to the console with your company login.** Set
+  `MCPGW_UI_OIDC_CLIENT_ID` and `MCPGW_ADMIN_GROUPS`. There is no default
+  admin group: the gateway doesn't start without one. See
+  [Company login](/mcp-gateway/guides/company-login/).
+- [ ] **People who only look are viewers.** Put them in a group listed in
+  `MCPGW_VIEWER_GROUPS`. Viewers see everything except secrets and change
+  nothing. Everyone else gets no access.
+- [ ] **The local admin password is long and kept safe.** It is the way in
+  when the company login is down. Store it in your password manager. Only
+  someone who can run commands in a gateway container can make a new one
+  with `mcpgw admin-link`.
+- [ ] **Changing a group setting ends company login sessions** made under the
+  old settings. Use that if you remove someone in a hurry.
+
+## Admin keys for pipelines
+
+- [ ] **Each pipeline has its own admin key**, for one source, with only the
+  permissions it needs:
+
+  | Pipeline | Permission |
+  |---|---|
+  | Pull requests, which run code nobody reviewed yet | `plan`: dry runs only |
+  | The main branch, after review | `apply` |
+  | Announcing new tool versions before a rollout | `propose` |
+
+- [ ] **Admin keys expire.** The default is 90 days, the longest 366. The
+  console marks keys that expire within 14 days. Revoke a key you no longer
+  use.
+- [ ] **Admin keys are stored as CI secrets**, and reach the gateway only over
+  HTTPS. `mcpgw apply` refuses to send a key over plain HTTP to anything
+  but `localhost`. See [Manage config from Git](/mcp-gateway/guides/gitops/).
+
+## Servers and outbound calls
+
+- [ ] **Allowed hosts are marked correctly.** A *public* host must resolve to
+  a public address, checked each time the gateway connects. An *internal*
+  host may resolve to a private address. Accept plain HTTP only for hosts
+  that really can't do HTTPS. See [Security model](/mcp-gateway/concepts/security-model/).
+- [ ] **Your company proxy blocks cloud metadata and internal ranges.** With
+  `MCPGW_PROXY`, public hosts are reached through the proxy, and the proxy
+  resolves their names. The gateway can't pin those addresses, so the proxy
+  must refuse `169.254.169.254` and friends itself.
+- [ ] **Your network plugin enforces NetworkPolicy**, and your MCP servers'
+  pods are labelled `mcp-gateway/server: "true"`. Then only the gateway can
+  reach them, so nobody skips its rules, approvals and call log. See
+  [Network rules](/mcp-gateway/guides/deploy-kubernetes/#network-rules).
+- [ ] **Servers accept only the gateway's tokens**, where they can. That is
+  the second lock behind the network rules.
+- [ ] **Servers you don't fully trust have `hide_errors: true`.** Errors from
+  servers are passed on to apps, with the gateway's credentials removed,
+  because models use them to correct themselves. A careless server can
+  still leak its own details that way.
+- [ ] **New and changed tools are reviewed.** Leave `on_change: review`, the
+  default. Files can't set `accept`. Only an admin can, per server, in the
+  console. See [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+## Logs and data
+
+- [ ] **The call log names people the way you are allowed to.**
+  `MCPGW_LOG_PEOPLE=hash` (the default) writes a keyed hash: the same person
+  gets the same label, but it can't be turned back into a name. `none`
+  writes nothing. Use `id` only if your policy allows real user IDs. See
+  [`MCPGW_LOG_PEOPLE`](/mcp-gateway/reference/settings/#mcpgw_log_people).
+- [ ] **The call log is kept only as long as you need.** `MCPGW_LOG_DAYS`
+  defaults to 7.
+- [ ] **`/metrics` has a random token**, at least 16 characters, and only
+  Prometheus has it. See [Monitoring](/mcp-gateway/guides/monitoring/#turn-on-metrics).
+
+Traces need nothing from you here: an allowlist keeps arguments, results,
+credentials, error texts and callers out of every span.
+
+## The platform
+
+- [ ] **Pods meet the "restricted" Pod Security Standard.** The manifests
+  already run as non-root, with a read-only file system, no capabilities, no
+  privilege escalation and the default seccomp profile. Enforce it on the
+  namespace:
+
+  ```sh title="Terminal"
+  kubectl label namespace mcp-gateway pod-security.kubernetes.io/enforce=restricted
+  ```
+
+- [ ] **The gateway has its namespace to itself.** The network rules trust
+  pod labels, and anyone who can create pods there can copy them.
+- [ ] **The image is pinned to an exact version**, and you checked its
+  signature (below). Never `latest` in production.
+- [ ] **At least 2 gateway copies and 2 control copies.** See
+  [High availability](/mcp-gateway/guides/high-availability/#checklist).
+
+## Verify the image
+
+Released images are `ghcr.io/alenjosesr/mcp-gateway` and
+`ghcr.io/alenjosesr/mcp-gateway-samples`, for `linux/amd64` and
+`linux/arm64`. They come only from the repository's image workflow, started
+by a version tag on a commit that is on main. Each one is signed with
+[cosign](https://docs.sigstore.dev/) without a key: the signature is tied to
+that workflow and tag through GitHub's OIDC token, and logged in the public
+Rekor log. You need cosign 3 or later.
+
+<Steps>
+
+1. **Check the signature.** This works for the tag, the digest, and each
+   architecture:
+
+   ```sh title="Terminal"
+   cosign verify ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
+     --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+   ```
+
+   This accepts any release. When you know the version, the exact identity
+   is stricter: `--certificate-identity https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v0.1.0`.
+   Only a version tag publishes, and version tags are protected, so an image
+   signed from a branch fails these checks.
+
+2. **Check the SBOM** (SPDX JSON, made by syft). It is attached to each
+   architecture's image, because the two hold different binaries. Look up
+   the digest for yours, then verify and read it:
+
+   ```sh title="Terminal"
+   digest=$(podman manifest inspect ghcr.io/alenjosesr/mcp-gateway:v0.1.0 |
+     jq -r '.manifests[] | select(.platform.architecture == "amd64") | .digest')
+   # With Docker: docker buildx imagetools inspect --raw ghcr.io/alenjosesr/mcp-gateway:v0.1.0 | jq ...
+
+   cosign verify-attestation --type spdxjson \
+     --certificate-identity-regexp '^https://github\.com/alenjosesr/mcp-gateway/\.github/workflows/images\.yml@refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     "ghcr.io/alenjosesr/mcp-gateway@$digest" | jq -r .payload | base64 -d | jq '.predicate.packages | length'
+   ```
+
+3. **Check the build provenance** (SLSA: which workflow, commit and runner
+   built it). It is a GitHub artifact attestation, also pushed next to the
+   image:
+
+   ```sh title="Terminal"
+   gh attestation verify oci://ghcr.io/alenjosesr/mcp-gateway:v0.1.0 \
+     --repo alenjosesr/mcp-gateway \
+     --cert-identity https://github.com/alenjosesr/mcp-gateway/.github/workflows/images.yml@refs/tags/v0.1.0 \
+     --source-ref refs/tags/v0.1.0 \
+     --deny-self-hosted-runners
+   ```
+
+   `--signer-workflow` would accept the workflow from any branch, so the
+   command checks the full identity (workflow and tag) instead, and that the
+   source was that tag. For `latest`, swap `--cert-identity` for
+   `--cert-identity-regex` with the same pattern as above, and drop
+   `--source-ref`. `gh` reads the attestation from GitHub's API, which needs
+   `gh auth login`. Add `--bundle-from-oci` to read it from the registry
+   instead.
+
+</Steps>
+
+The same commands work for `mcp-gateway-samples`. To build both
+architectures yourself: `make image-multiarch` (Podman, nothing is pushed).
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Security model" href="/mcp-gateway/concepts/security-model/" description="The threats, the defences, and what the gateway never writes down." />
+	<LinkCard title="Company login" href="/mcp-gateway/guides/company-login/" description="Console sign-in and company tokens with Keycloak, Entra ID, Okta, Auth0 or any OIDC login." />
+	<LinkCard title="Security policy" href="/mcp-gateway/project/security-policy/" description="How to report a vulnerability." />
+	<LinkCard title="Troubleshooting" href="/mcp-gateway/guides/troubleshooting/" description="Real error messages, what causes them, and the fix." />
+</CardGrid>

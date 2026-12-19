@@ -1,0 +1,129 @@
+---
+title: Alert rules
+description: The five Prometheus alert rules that come with the gateway. Explains what each one means, what to check and what to do, and shows the rules file exactly as shipped.
+---
+
+import { Aside, Badge, Card, CardGrid, Code, LinkCard, Steps } from '@astrojs/starlight/components';
+import alerts from '../../../../../deploy/monitoring/alerts.yml?raw';
+
+The repository ships five Prometheus alert rules in [`deploy/monitoring/alerts.yml`](https://github.com/alenjosesr/mcp-gateway/blob/main/deploy/monitoring/alerts.yml). They use only the gateway's own [metrics](/mcp-gateway/reference/metrics/), and every label value is a name an admin created: a server, a sign-in, an app or a tool. Load the file into your Prometheus, or copy the rules into your own.
+
+| Alert | Severity | Fires after | In short |
+|---|---|---|---|
+| [`McpServerDown`](#mcpserverdown) | <Badge text="critical" variant="danger" /> | 1 minute | A server is down, can't sign in, or is blocked |
+| [`McpSignInFailing`](#mcpsigninfailing) | <Badge text="warning" variant="caution" /> | 5 minutes | No token fetch worked for a sign-in in 15 minutes |
+| [`McpErrorRateHigh`](#mcperrorratehigh) | <Badge text="warning" variant="caution" /> | 10 minutes | More than 10% of tool calls fail |
+| [`McpSnapshotOld`](#mcpsnapshotold) | <Badge text="critical" variant="danger" /> | 1 minute | A gateway copy can't reach Postgres |
+| [`McpToolsWaitForReview`](#mcptoolswaitforreview) | <Badge text="info" variant="note" /> | 1 hour | Tool definitions wait for an admin |
+
+The gateway can also send its own alerts to Slack or a webhook, without Prometheus. Read [Notifications](/mcp-gateway/concepts/notifications/).
+
+## McpServerDown
+
+```txt title="Expression"
+max by (server, status) (mcpgw_servers{status=~"down|sign_in_failed|blocked"}) == 1
+```
+
+**What it means.** Apps can't use this server's tools. Every gateway copy reports every server, so one copy saying so is enough. The `status` label says why:
+
+| `status` | Meaning | What to do |
+|---|---|---|
+| `down` | Three health checks in a row failed | Open the server's page. Check that the server runs and that its address is right. The last error is shown there and in the server's health history. |
+| `sign_in_failed` | The gateway can't sign in to it | Open **Sign-ins**. Use **Test** to see where it fails: the token service, the secret, or the server refusing the token. |
+| `blocked` | An admin must confirm a changed address or secret | Open the server's page and confirm the new address, or re-enter the secret. |
+
+<Aside>
+If more than half of all servers fail within a minute, the gateway suspects its own network. It marks none of them down until they recover, and raises the `servers_failing_together` alert instead. See [metrics](/mcp-gateway/reference/metrics/#mcpgw_alerts_total).
+</Aside>
+
+## McpSignInFailing
+
+```txt title="Expression"
+sum by (sign_in) (increase(mcpgw_token_renewals_total{result="failed"}[15m])) >= 3
+unless on (sign_in)
+sum by (sign_in) (increase(mcpgw_token_renewals_total{result="ok"}[15m])) > 0
+```
+
+**What it means.** At least three token fetches failed for this sign-in in 15 minutes, and none worked. Calls use the old token until it expires, then fail.
+
+**What to do.**
+
+1. Open **Sign-ins** and press **Test** on the sign-in. The result says which step failed.
+2. If the token service refuses the secret, someone may have changed it there. Enter the new one. For a sign-in from [files](/mcp-gateway/reference/config-files/#secret-references), update the secret your reference points to. Control reads it again within a minute.
+3. If the token service can't be reached, check its address, the [allowed hosts](/mcp-gateway/concepts/security-model/) and, for public hosts, [`MCPGW_PROXY`](/mcp-gateway/reference/settings/#mcpgw_proxy).
+4. Watch `mcpgw_token_expires_in_seconds` for the sign-in to see how long the current token lasts.
+
+## McpErrorRateHigh
+
+```txt title="Expression"
+(
+  sum(rate(mcpgw_calls_total{result=~"tool_error|server_down|sign_in_failed|timeout|upstream_error|blocked|stale|too_large|bad_encoding"}[5m]))
+  / sum(rate(mcpgw_calls_total[5m]))
+) > 0.10
+and sum(rate(mcpgw_calls_total[5m])) > 0.05
+```
+
+**What it means.** More than 10% of tool calls failed over 5 minutes, while there was real traffic (more than one call every 20 seconds). These are the same results the Activity page counts as errors. Refusals such as `not_allowed`, `unknown_tool`, `needs_review` and `limited` don't count: they mean the gateway did its job.
+
+**What to do.**
+
+1. Open **Activity** in the console and filter by result.
+2. Find which server and tool fail:
+
+   ```txt title="Failing calls by server, tool and result"
+   sum by (server, tool, result) (rate(mcpgw_calls_total{result!~"ok|not_allowed|unknown_tool|needs_review|limited|cancelled"}[5m]))
+   ```
+
+3. `tool_error` means the tool ran and reported an error. Ask the server's owner. `timeout` means the server was slow; raise its `timeout_s` only if the tool really needs longer.
+
+## McpSnapshotOld
+
+```txt title="Expression"
+mcpgw_snapshot_age_seconds > 60
+```
+
+**What it means.** This gateway copy hasn't loaded its settings for more than a minute. Reloads normally come every 10 seconds ([`MCPGW_RELOAD_INTERVAL`](/mcp-gateway/reference/settings/#mcpgw_reload_interval)), so it can't reach Postgres. It keeps serving from its last snapshot. After [`MCPGW_MAX_STALE`](/mcp-gateway/reference/settings/#mcpgw_max_stale) (5 minutes by default) it refuses every call with `The gateway is not available right now`.
+
+**What to do.** Check Postgres and the network between the copy and Postgres. The copy stays ready on purpose (`/readyz` says `"stale": true`), so apps get a clear message instead of a load balancer error. The gateway also logs a `stale_snapshot` alert.
+
+## McpToolsWaitForReview
+
+```txt title="Expression"
+max by (server) (mcpgw_tools_pending_review) > 0
+```
+
+**What it means.** New or changed tools of this server have waited for review for an hour. They aren't offered until an admin approves them. A changed tool is hidden from apps meanwhile, so an app may have lost a tool it used.
+
+**What to do.** Open **Approvals** in the console, compare the definitions and approve or reject. Read [Tool approval](/mcp-gateway/concepts/tool-approval/).
+
+## The file
+
+This is the file as shipped, read straight from the repository when the docs are built:
+
+<Code code={alerts} lang="yaml" title="deploy/monitoring/alerts.yml" />
+
+Check it with `promtool`:
+
+```bash title="Check the rules"
+promtool check rules deploy/monitoring/alerts.yml
+```
+
+## Loading the rules
+
+<Steps>
+
+1. **Local setup.** The compose file's `monitoring` profile runs Prometheus with these rules and a Grafana dashboard. Read [Monitoring](/mcp-gateway/guides/monitoring/).
+
+2. **Prometheus you run yourself.** Add the file under `rule_files:` in your Prometheus configuration.
+
+3. **Prometheus Operator.** Wrap the `groups:` in a `PrometheusRule` resource. The scrape side is in `deploy/monitoring/kubernetes/` (see [the deploy folder](/mcp-gateway/reference/deploy-folder/#metrics-prometheus)).
+
+</Steps>
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Metrics" description="Every metric, its labels and example queries." href="/mcp-gateway/reference/metrics/" />
+	<LinkCard title="Monitoring guide" description="Prometheus, Grafana and traces, step by step." href="/mcp-gateway/guides/monitoring/" />
+	<LinkCard title="Troubleshooting" description="What to check when something is wrong." href="/mcp-gateway/guides/troubleshooting/" />
+</CardGrid>

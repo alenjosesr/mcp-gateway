@@ -1,0 +1,72 @@
+---
+title: License
+description: mcp-gateway is Apache-2.0, written from scratch. What that lets you do, what it asks of you, what it means for companies, and the licences of the fonts the console and these docs bundle.
+---
+
+import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+mcp-gateway is licensed under the [Apache License, Version 2.0](https://github.com/alenjosesr/mcp-gateway/blob/main/LICENSE). There is no licence key, no paid tier and no feature held back for a commercial edition. Company login, roles, configuration in Git, notifications and monitoring are all in the open source code.
+
+<Aside title="Not legal advice">
+This page summarises the licence in plain words. The [LICENSE](https://github.com/alenjosesr/mcp-gateway/blob/main/LICENSE) file is what counts. Ask your own lawyers if you need certainty.
+</Aside>
+
+## What Apache-2.0 lets you do
+
+<CardGrid>
+	<Card title="Use it" icon="approve-check">
+		Run it anywhere, for any purpose, including inside a company and in commercial products.
+	</Card>
+	<Card title="Change it" icon="pencil">
+		Modify the code. The licence never requires you to publish your changes.
+	</Card>
+	<Card title="Share it" icon="external">
+		Give copies to others, changed or not, as source or as images.
+	</Card>
+	<Card title="Patents" icon="seti:lock">
+		Contributors grant you a licence to any of their patents the code needs. It ends for anyone who sues claiming the code infringes a patent.
+	</Card>
+</CardGrid>
+
+## What it asks of you
+
+If you give copies to others:
+
+- Include a copy of the licence.
+- Keep the copyright and licence notices in the files.
+- Mark files you changed as changed.
+- If the project ever ships a `NOTICE` file, pass its contents on. It doesn't have one today.
+
+You don't get rights to the project's name or logo as a trademark. The software comes **without warranty**: you run it at your own risk.
+
+## What it means for companies
+
+Design decision D14 chose Apache-2.0 and a from-scratch codebase so that companies can adopt it safely:
+
+- **Permissive.** No copyleft. Running a changed copy inside your company asks nothing of you. You may keep internal patches internal.
+- **Written from scratch.** The code holds no code, names or internal details from any employer.
+- **Auditable.** One image, one database, and code small enough that one person can know all of it. The release images are signed and come with an SPDX software bill of materials per architecture and build provenance. See [Verifying images on GitHub](https://github.com/alenjosesr/mcp-gateway#verifying-images).
+- **Contributions** come in under the same licence. See [Contributing](/mcp-gateway/project/contributing/).
+
+Read D14 and the other decisions in the [design record](/mcp-gateway/project/design-decisions/#3-decisions-at-a-glance).
+
+## Third-party parts
+
+The gateway is built on open source libraries, among them FastMCP, FastAPI, SQLAlchemy and OpenTelemetry for the server, and React for the console. Each keeps its own licence. The exact versions are pinned in the repository's `uv.lock` and `ui/package-lock.json`, and each release image's SBOM lists every package in it.
+
+The console and these docs bundle three typefaces, through the Fontsource packages:
+
+| Typeface | Used for | Licence |
+|---|---|---|
+| Archivo | Headings | SIL Open Font License 1.1 |
+| Inter | Body text | SIL Open Font License 1.1 |
+| JetBrains Mono | Code | SIL Open Font License 1.1 |
+
+The OFL lets you use, bundle and share the fonts freely, including commercially, as long as you don't sell the fonts on their own.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Contributing" description="How to set up, test and send a change." href="/mcp-gateway/project/contributing/" />
+	<LinkCard title="Security policy" description="How to report a problem privately." href="/mcp-gateway/project/security-policy/" />
+</CardGrid>

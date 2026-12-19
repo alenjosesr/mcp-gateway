@@ -1,0 +1,330 @@
+---
+title: Servers
+description: What a server is in mcp-gateway, how you add one, the states draft, on, off and pruned, the settings that limit calls, and how health checks decide which servers get calls.
+---
+
+import { Aside, CardGrid, LinkCard, Tabs, TabItem, Badge } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+A **server** is an MCP server that offers tools, such as a ticket system or a
+documentation search. You register it once in the gateway. From then on the
+gateway signs in to it, checks it, and passes calls from apps to it. This page
+explains what you can set on a server, the states it can be in, and how health
+checks decide whether it gets calls.
+
+<Screenshot
+	name="servers"
+	alt="The Servers page: each server with its status, address, sign-in, tool counts, owner and the time of its last check. A row menu is open with Open, Test, Switch off and Delete."
+	caption="Servers: health, sign-in and tool counts per server."
+/>
+
+## Three ways to add a server
+
+Every way ends in the same table, and every tool goes through
+[tool approval](/mcp-gateway/concepts/tool-approval/) before an app sees it.
+
+| Way | For | How | Release |
+|---|---|---|---|
+| The console | Trying things, third-party servers | Servers › **Add server**, a five-step form | 1 |
+| A file in Git | Teams that keep configuration in Git | `mcpgw apply -f servers.yaml` from your pipeline | 2 |
+| Self-registration | Your own servers with many copies | The server registers itself and sends heartbeats | <Badge text="Planned for release 3" variant="caution" /> |
+
+<Tabs syncKey="add-server">
+<TabItem label="Console">
+
+The **Add server** form has five steps: *Address*, *Sign-in*, *Test*, *Tools*
+and *Apps*. **Save draft and test** stores the server as a draft. The test
+then shows each step it took:
+
+```text title="A test result in the console"
+✓ Found tickets.example.com
+✓ Got a token from login.example.com, 59 min left
+✓ Server speaks MCP 2025-06-18, version 2.4.1
+✓ Listed 6 tools
+```
+
+A draft is invisible to apps. You switch it on when the test passes and you
+have reviewed its tools. Until then you can close the page and continue later
+from the server list.
+
+</TabItem>
+<TabItem label="File">
+
+```yaml title="servers/wiki.yaml"
+source: docs-team
+sign_ins:
+  - name: wiki-key
+    type: fixed
+    settings:
+      header: X-Api-Key
+      prefix: ""
+    secrets:
+      value: ${env:MCPGW_SECRET_DOCS_TEAM__WIKI_KEY}
+servers:
+  - name: wiki
+    title: Team wiki
+    description: Search and read pages of the team wiki.
+    owner: docs-team
+    url: https://wiki.example.com/mcp
+    sign_in: wiki-key
+    timeout_s: 60
+```
+
+```sh title="Show the plan, then apply it"
+export MCPGW_URL=https://mcp.example.com MCPGW_ADMIN_KEY=mgwa_...
+mcpgw apply -f servers/ --dry-run
+mcpgw apply -f servers/
+```
+
+A server from a file starts **on**, but its tools still wait for review. See
+[GitOps](/mcp-gateway/guides/gitops/) for the full workflow.
+
+</TabItem>
+<TabItem label="API">
+
+```sh title="Save a server as a draft"
+curl -X POST http://localhost:8080/api/servers \
+  -b "mcpgw_session=$SESSION" -H "X-MCPGW-CSRF: 1" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "wiki",
+    "url": "https://wiki.example.com/mcp",
+    "title": "Team wiki",
+    "owner": "docs-team",
+    "host_kind": "public",
+    "sign_in": {"mode": "none"}
+  }'
+```
+
+See [Add server](/mcp-gateway/reference/api/operations/add_server_api_servers_post/)
+in the API reference.
+
+</TabItem>
+</Tabs>
+
+## What you can set
+
+| Setting | Default | What it does |
+|---|---|---|
+| `name` | required | Lowercase letters, digits and single `-`, up to 40 characters. No `_`. It is the first part of every tool name, such as `wiki_search` |
+| `url` | required | The full MCP address, such as `https://wiki.example.com/mcp`. A user name or password in the address is refused: use a sign-in |
+| `title`, `description` | the name, empty | What people see in the console |
+| `owner` | empty | The team that answers for the server. Shown in the console |
+| `sign_in` | none | How the gateway proves who it is to the server. See [sign-ins](/mcp-gateway/concepts/sign-ins/) |
+| `host_kind` | `internal` | Whether the host is on your network (`internal`) or on the internet (`public`). A public host must resolve to public addresses |
+| `allow_http` | `false` | Accept plain HTTP for this host. Otherwise HTTPS is required |
+| `timeout_s` | `30` | How long a call may take, from 1 to 600 seconds |
+| `max_in_flight` | `50` | Calls in progress per server copy, per gateway copy, from 1 to 10,000. Set it in the console or the API |
+| `hide_errors` | `false` | Hide the server's own error text from apps |
+| `on_change` | `review` | `review` holds new and changed tools for a person. `accept` approves them automatically |
+
+### Time limit
+
+Each call has a time limit, 30 seconds by default. When a server doesn't answer
+in time, the app gets this text:
+
+```text title="What the app sees after a timeout"
+tickets did not answer in time. The action may have happened. Check before repeating it.
+```
+
+The gateway never retries a timeout, because the server may have done the
+work. Repeating "create ticket" could create two tickets.
+
+<Aside type="caution" title="Long time limits and rollouts">
+On shutdown, running calls get 35 seconds to finish. If you set a time limit
+above 30 seconds, a rollout of the gateway can cut those calls off. The console
+warns you about this.
+</Aside>
+
+### Calls in progress
+
+`max_in_flight` caps the calls in progress to one server copy, on each gateway
+copy. One slow server can't use up every connection. Over the limit, the app
+gets a message such as *Too many calls, try again in 5 s*, and the call log
+says `limited`.
+
+### Hiding errors
+
+By default the gateway passes a server's error text on to the app, with every
+credential replaced by `***`. Models use those errors to correct themselves.
+
+A careless server can leak its own internals this way, such as stack traces
+or internal host names. For servers you don't trust, set `hide_errors: true`.
+The app then sees only this:
+
+```text title="What the app sees with hide_errors"
+wiki returned an error
+```
+
+The call log still records the kind of error, so you can find out what went
+wrong.
+
+### Accepting tool changes automatically
+
+`on_change: accept` approves new and changed tools without a person. Use it
+only on a laptop or a test server. The console marks such servers clearly.
+
+- A file can't choose `accept`, outside the local setup. Otherwise a team could
+  approve its own tools. An admin chooses it in the console.
+- `accept` holds for one address and one sign-in. If either changes, the server
+  switches back to `review`, unless the same change chooses `accept` again.
+
+## Allowed hosts
+
+The gateway connects only to **allowed hosts**. When an admin saves a server in
+the console, the server's host and its token service's host join the list. Each
+host is marked *public* or *internal*, and each lists the sources whose files
+may use it.
+
+Files can widen this list only where it is safe. `mcpgw apply` adds a host by
+itself only if all of these are true:
+
+- it is a DNS name, not an IP address in any form (`2130706433` and `0x7f.1`
+  count as addresses);
+- it is marked public and uses HTTPS;
+- every address it resolves to at that moment is public.
+
+Anything else needs an admin to allow the host for that source first, in
+Settings. Otherwise the whole file is refused:
+
+```text title="A refused file"
+servers/wiki.yaml:12: An admin must allow internal host wiki.corp.example.com for source docs-team in Settings
+```
+
+The [security model](/mcp-gateway/concepts/security-model/#where-the-gateway-may-connect)
+explains the address checks in full.
+
+## States
+
+A server is always in one of four states.
+
+| State | Apps see its tools | Health checks run | How it gets there |
+|---|---|---|---|
+| `draft` | No | Yes | Every server saved in the console starts here |
+| `on` | Yes, the approved ones | Yes | An admin switches it on. Servers from files start on |
+| `off` | No | No | An admin switches it off |
+| `pruned` | No | No | `mcpgw apply --prune` removed it from its files |
+
+**Files and the console don't fight.** Entries from a file are read-only in the
+console, with one exception: an admin can switch any server **off**. `apply`
+never switches it back on, so there is always a fast off switch. The admin can
+switch it on again.
+
+`pruned` is off, but not the admin's off. If the server returns to its file,
+`apply` switches it on again, so undoing a bad commit works. An admin can't
+switch a pruned server on, but can delete it.
+
+### Deleting a server
+
+The console first lists the apps that use the server. Deleting it removes its
+rules and its tool approvals. A new server with the same name starts from
+nothing, and its tools go through review again.
+
+A server that is still in a source's files can't be deleted in the console,
+because the next `apply` would create it again. Switch it off, or remove it from
+the files and run `apply --prune`.
+
+### Changing the address
+
+A new address must be checked again. The copy's status goes back to `new`, and
+the gateway checks it at once. Secrets are tied to the addresses they may be
+sent to, so a sign-in may also ask for something:
+
+- a sign-in that sends its secret as it is (`fixed`, `basic`, secret headers)
+  needs the secret again;
+- a sign-in that fetches a token needs an admin to confirm the new address.
+
+Only the moved server waits. Other servers on the same sign-in keep working.
+See [secrets are tied to destinations](/mcp-gateway/concepts/sign-ins/#secrets-are-tied-to-destinations).
+
+## Health checks
+
+`control` checks every server every 30 seconds
+([`MCPGW_HEALTH_INTERVAL`](/mcp-gateway/reference/settings/#mcpgw_health_interval)).
+It lists the tools every 5 minutes, and also at once on the first good check,
+after an outage, and when the server's version changes.
+
+<Screenshot
+	name="server-detail"
+	alt="A server's page: its status with the time of the last check, the on switch, its tools with their review state, the connection details, and the sign-in with the time left on its token."
+	caption="A server's page: health, tools, connection and sign-in."
+/>
+
+The rules:
+
+- **3 failures in a row** mark a copy `down`. Its tools leave the list. A copy
+  that never passed a check is marked down at its first failure.
+- **1 success** brings it back. A new copy must pass once, and have its tools
+  read, before it gets calls.
+- If the sign-in fails 3 times in a row, the tools leave the list too. The
+  console says *can't sign in* (`sign_in_failed`), not *down*.
+- If no token can be had, the check connects without one. An answer, even a
+  refusal, means the problem is the sign-in. No answer means the server can't
+  be reached.
+- Every result is stored with its time, so the console can always say how old
+  its knowledge is.
+
+| Status | Means |
+|---|---|
+| `new` | Not checked yet, or the address or sign-in just changed |
+| `up` | The last check passed and the tools were read |
+| `down` | 3 failed checks in a row |
+| `sign_in_failed` | The server answered, but the sign-in failed 3 times in a row |
+| `blocked` | The server can't be used until an admin acts, for example to confirm a new address |
+
+### Silence changes nothing
+
+If `control` or Postgres is away, nobody checks, so every status stays as it
+was. Only a failed check takes a server out of use.
+
+### If many fail together, the gateway suspects itself
+
+If more than half of all servers, and at least 3, fail within the same minute,
+none of them is marked down. The console raises an alert and waits for them to
+recover, or for an admin to decide. The rule counts servers, not copies, so one
+large server that really fails doesn't trigger it. Sign-in failures don't count
+either, because then the server did answer.
+
+### The gateway learns from real calls
+
+Each gateway copy also watches its own calls. It skips a server copy for 30
+seconds after one failed connection, or after three timeouts in a row. It never
+skips the last remaining copy.
+
+The gateway retries a call only when the request was certainly not carried out:
+
+- the connection was never made: it tries once more, on another copy if there
+  is one;
+- the server answered `401`: it gets a new token and tries once more, at most
+  once a minute per token.
+
+## Server copies
+
+In releases 1 and 2, each server has **one address**. If a Kubernetes Service
+puts several pods behind that address, the gateway sees one copy and Kubernetes
+spreads the calls. This works for servers that keep no sessions. It has two
+limits:
+
+- During a rollout, old and new pods answer in turn. A tool with a changed
+  description can appear and disappear until the rollout ends. Approve the new
+  definition before the rollout with `mcpgw propose` to avoid this.
+- A server that keeps sessions may fail when the requests of one call reach
+  different pods.
+
+<Aside type="note" title="Planned for release 3: several copies and heartbeats">
+Release 3 plans to let a server have several copies, each with its own
+address, registered by the server itself. The gateway would spread calls over
+the working ones. Each copy would send a heartbeat every 30 seconds, and a copy
+that reports a problem would stop getting calls. A lost heartbeat alone would
+never hide a server. None of this exists yet. See the
+[design decisions](/mcp-gateway/project/design-decisions/#several-copies-and-heartbeats-release-3).
+</Aside>
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Sign-ins" description="Every way the gateway can prove who it is to a server." href="/mcp-gateway/concepts/sign-ins/" />
+	<LinkCard title="Tool approval" description="How new and changed tools wait for a person." href="/mcp-gateway/concepts/tool-approval/" />
+	<LinkCard title="Add a server" description="Step by step, with the sample ticket server." href="/mcp-gateway/get-started/add-a-server/" />
+	<LinkCard title="GitOps" description="Keep servers, sign-ins and apps in Git, and apply them from a pipeline." href="/mcp-gateway/guides/gitops/" />
+</CardGrid>

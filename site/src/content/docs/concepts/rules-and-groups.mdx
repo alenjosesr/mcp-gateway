@@ -1,0 +1,200 @@
+---
+title: Rules and groups
+description: The one kind of rule in mcp-gateway. An app may use these tools on that server, optionally only for people in some groups. Covers all-approved, group rules, rate limits, and how rules stay safe during upgrades.
+---
+
+import { Aside, CardGrid, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+Rules decide which tools each app may use. There is one kind of rule, so you
+can always answer "who can call this?" by reading a short list. This page
+explains the rule, `all-approved`, group rules for people, rate limits, and
+how rules stay safe while you upgrade.
+
+## One kind of rule
+
+> **App** X may use **these tools** on **server** Y, *optionally* only for
+> people in **these groups**.
+
+```yaml title="Three rules for one app"
+source: support-platform
+apps:
+  - name: support-assistant
+    owner: support-platform
+    rules:
+      - server: tickets
+        tools: [search_tickets, get_ticket]
+      - server: docs
+        tools: all-approved
+      - server: tickets
+        tools: [delete_ticket]
+        groups: ["4f0c2a1e-7b9d-4c1e-9a55-2d1f0c8e6b13"]   # only for support leads
+```
+
+- **Nothing is allowed unless a rule allows it.** There are no deny rules, so
+  the order of rules never matters.
+- **Rules name the server's own tool names**, such as `get_ticket`, not the
+  name apps see (`tickets_get_ticket`).
+- **An app's rules are replaced as a whole.** In a file, deleting a rule
+  removes the access at the next `apply`. The API works the same way:
+  [set rules](/mcp-gateway/reference/api/operations/set_rules_api_apps__name__rules_put/)
+  replaces the full list.
+- **A rule only opens approved tools.** A tool that is new, changed or rejected
+  stays hidden, whatever the rules say. See
+  [tool approval](/mcp-gateway/concepts/tool-approval/).
+
+<Tabs syncKey="rules-how">
+<TabItem label="Console">
+
+On the app's page, choose the server, then tick the tools or choose **All
+approved tools**. To limit a rule to people, add group IDs.
+
+</TabItem>
+<TabItem label="API">
+
+```sh title="Replace an app's rules"
+curl -X PUT http://localhost:8080/api/apps/support-assistant/rules \
+  -b "mcpgw_session=$SESSION" -H "X-MCPGW-CSRF: 1" \
+  -H "Content-Type: application/json" \
+  -d '[
+    {"server": "tickets", "tools": ["search_tickets", "get_ticket"]},
+    {"server": "docs", "tools": "all-approved"}
+  ]'
+```
+
+</TabItem>
+<TabItem label="File">
+
+```sh title="Apply the rules from Git"
+mcpgw apply -f gateway/ --dry-run
+```
+
+```text title="The plan"
+Source support-platform: dry run, nothing was changed
+  + app      support-assistant  create
+      rule + docs: all-approved
+      rule + tickets: get_ticket, search_tickets
+Plan: 1 to create, 0 to change, 0 to switch off, 0 unchanged.
+```
+
+</TabItem>
+</Tabs>
+
+## `all-approved`
+
+`tools: all-approved` gives the app every approved tool of the server, **including
+tools approved later**. That is convenient for read-only servers you trust,
+such as documentation search.
+
+Because of this, the approval screen lists every app that will get a tool the
+moment you approve it. Use explicit tool lists for servers that can change or
+delete things.
+
+## A hidden tool can't be called
+
+The same function filters the tool list and checks every call, so the two can
+never disagree. An app that guesses the name of a tool it may not use gets the
+same answer as for a tool that doesn't exist:
+
+```json title="What the app gets for a tool it may not use"
+{"content": [{"type": "text", "text": "Unknown tool: 'docs_get_page'"}], "isError": true}
+```
+
+The call log tells you the difference:
+
+| The app called | The app sees | The call log says |
+|---|---|---|
+| A tool that doesn't exist | `Unknown tool` | `unknown_tool` |
+| A tool its rules don't allow | `Unknown tool`, the same text | `not_allowed`, such as *no rule gives docs-bot get_page on docs* |
+
+Otherwise an app could find hidden tools by guessing names. Use the console's
+[Try it](/mcp-gateway/concepts/try-it/) page to see, step by step, why an app
+may or may not use a tool. The **Tools** page answers the reverse question: for each
+tool, which apps can call it.
+
+<Screenshot name="tools" alt="The Tools page: every tool as apps see it, with its server, its state (available or waiting for review), the apps that can call it, and its description. tickets_delete_ticket waits for review and no app can call it." caption="Tools: who can call what, from the same rules and approvals the gateway uses." />
+
+## Groups
+
+A rule with `groups` matches only calls made **for a person in one of those
+groups**.
+
+- **Groups need company tokens.** Only a [company token](/mcp-gateway/concepts/apps-and-keys/#company-tokens)
+  can carry a person, and only when your preset's test says the token is for a
+  person.
+- **A group rule never matches an app key**, and never matches a
+  client-credentials token. Those calls have no person.
+- **Groups are matched by ID**, the value your login sends in the groups
+  claim, not by display name. People can often rename groups.
+- A rule can name up to 50 groups, each up to 200 characters. An empty list is
+  refused, so it can't quietly mean "everyone":
+
+```text title="What apply says about an empty group list"
+gateway/apps.yaml:9: name at least one group, or leave groups out for everyone
+```
+
+A person's groups go into the same check when the app lists tools and when it
+calls one. So two people using the same app can see different tool lists. The
+list-change notice and the cache hint are worked out per app and per group
+set, and lists are never cached across callers.
+
+<Aside type="tip" title="Combine a broad rule with a narrow one">
+Give the app its everyday tools with a plain rule, and add the risky ones with
+a group rule. A support assistant can then search tickets for everyone, but
+delete a ticket only when a support lead is the one asking.
+</Aside>
+
+## Rate limits
+
+Each app has `calls_per_minute`, 600 by default. The limit is counted **per
+gateway copy**, in memory. With three gateway copies, an app can make up to
+three times its limit in total.
+
+This is on purpose. An exact shared limit would put a database query in every
+call. The limit is a token bucket: an idle app can spend a full minute's calls
+at once, then it gets about one call every `60 / calls_per_minute` seconds.
+
+Over the limit, the call is refused with a hint, such as *Too many calls, try
+again in 5 s*, and the call log says `limited`.
+
+Servers have their own limit, `max_in_flight`, for calls in progress. See
+[servers](/mcp-gateway/concepts/servers/#calls-in-progress).
+
+## Rules in files
+
+A file's rules may name only the servers of the same source, plus servers an
+admin added to that source's admin key. Without this, one team could give its
+own app access to another team's server.
+
+```text title="A rule that names another team's server"
+gateway/apps.yaml:5: rules may name only servers of support-platform; the server billing was added in the UI. An admin can add it to this key's servers
+```
+
+## Rules during upgrades
+
+Release 1 code doesn't know groups. If a release 1 copy read a group rule, it
+would ignore the groups and give the tool to everyone.
+
+So every server, sign-in, app and rule stores the lowest format number that can
+read it correctly (`min_format`). A rule with groups is stored with format 3. A
+copy whose code is older than an entry's format leaves that entry out of its
+snapshot. During a rolling upgrade, an old copy gives a group rule's tools to
+**nobody**, never to everyone.
+
+See [upgrade to release 2](/mcp-gateway/guides/upgrade-to-2/) for the full
+upgrade steps.
+
+## No policy engine
+
+There is no Casbin or OPA. A policy language would add something to learn and
+review for one small function. The whole check fits in a few lines of
+`src/mcpgw/rules.py`.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Tool approval" description="Rules open approved tools only. See how a tool gets approved." href="/mcp-gateway/concepts/tool-approval/" />
+	<LinkCard title="Apps and keys" description="App keys, company tokens and the person behind a call." href="/mcp-gateway/concepts/apps-and-keys/" />
+	<LinkCard title="Try it" description="See why an app may or may not use a tool, and run it." href="/mcp-gateway/concepts/try-it/" />
+	<LinkCard title="Company login" description="Set up the login that gives tokens a person and groups." href="/mcp-gateway/guides/company-login/" />
+</CardGrid>

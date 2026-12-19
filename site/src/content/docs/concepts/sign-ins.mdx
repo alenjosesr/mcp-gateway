@@ -1,0 +1,520 @@
+---
+title: Sign-ins
+description: How the gateway proves who it is to each MCP server. Covers every sign-in type (none, fixed, basic, service_token, token_file), extra headers, certificates and mTLS, the company proxy, token renewal and how secrets are stored.
+---
+
+import { Aside, CardGrid, LinkCard, Tabs, TabItem, Badge } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+import Diagram from '../../../components/Diagram.astro';
+
+A **sign-in** is how the gateway proves who it is to a server. Apps never send
+their own credentials on to a server: they prove who they are to the gateway,
+and the gateway signs in to the server for them. This page covers every
+sign-in type and its settings, how tokens stay fresh, and how secrets are
+protected.
+
+<Screenshot
+	name="sign-ins"
+	alt="The Sign-ins page: each sign-in with its type, the servers that use it, and for token types the time left on the current token."
+	caption="Sign-ins: one list for every way the gateway signs in, with the time left on each token."
+/>
+
+## Sign-ins are separate from servers
+
+A sign-in has a name, a type, settings and secrets. **One sign-in can serve
+several servers.** Companies often use one client ID for many internal
+services. Then you change the secret in one place.
+
+In the console you don't have to think about this. The *Add server* form
+creates a sign-in for you, or offers **Use an existing one**.
+
+Each sign-in lists the servers that may use it (`used_by`). An admin can
+extend that list in the console. A sign-in from a file changes only in that
+file.
+
+<Aside type="caution" title="A token that opens several servers">
+If one token opens several servers, each of those servers could use it against
+the others. The console warns you when a sign-in has more than one server:
+*This sign-in opens several servers. Each of them could use it against the
+others.*
+</Aside>
+
+## Types
+
+| Type | You give | What the gateway sends | Secret |
+|---|---|---|---|
+| `none` | Nothing | No credential. For servers on a private network. The console shows a warning | none |
+| `fixed` | A header name, a prefix and a value | The value as it is, such as an API key or a long-lived token | `value` |
+| `basic` | A user name and a password | HTTP Basic | `password` |
+| `service_token` | A token URL, a client ID and a client secret | A token it fetches, and renews before it expires | `client_secret`, or `private_key` |
+| `token_file` | A file name | A token your platform keeps in a file and replaces, read again when it changes | none |
+
+All examples below use the file format of
+[`mcpgw apply`](/mcp-gateway/reference/cli/#mcpgw-apply). The console and the
+[admin API](/mcp-gateway/reference/api/operations/add_sign_in_api_sign_ins_post/)
+take the same settings. In files, secrets are always references, never values.
+See [secrets in files](#secrets-in-files).
+
+### `none`
+
+```yaml title="No sign-in"
+sign_ins:
+  - name: lab-open
+    type: none
+```
+
+Use `none` only for servers that are reachable from the gateway alone, such as
+a server in the same Kubernetes namespace with a network policy.
+
+### `fixed`
+
+Sends one header with a fixed value. It covers API keys and long-lived tokens.
+
+| Setting | Default | What |
+|---|---|---|
+| `header` | `Authorization` | The header name |
+| `prefix` | `Bearer ` | Text before the value. Can be empty |
+
+```yaml title="An API key in its own header"
+sign_ins:
+  - name: wiki-key
+    type: fixed
+    settings:
+      header: X-Api-Key
+      prefix: ""
+    secrets:
+      value: ${env:MCPGW_SECRET_DOCS_TEAM__WIKI_KEY}
+```
+
+### `basic`
+
+```yaml title="HTTP Basic"
+sign_ins:
+  - name: reports-basic
+    type: basic
+    settings:
+      username: mcp-gateway
+    secrets:
+      password: ${file:docs-team/reports-password}
+```
+
+### `service_token`
+
+The gateway fetches a token from a token service and renews it before it
+expires. This covers standard OAuth client credentials. It also covers in-house
+token services, often called *service access tokens* (SAT), that use their own
+field names. The differences are settings, not code.
+
+For standard OAuth client credentials, three values are enough:
+
+```yaml title="Standard OAuth client credentials"
+sign_ins:
+  - name: tickets-oauth
+    type: service_token
+    settings:
+      token_url: https://login.example.com/oauth2/token
+      client_id: mcp-gateway
+      extra_fields:
+        scope: tickets.read tickets.write
+    secrets:
+      client_secret: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TICKETS_SECRET}
+```
+
+An in-house service with its own names needs a few more. This is the shape of
+the demo's `company-token` sign-in:
+
+```yaml title="An in-house token service"
+sign_ins:
+  - name: company-token
+    type: service_token
+    settings:
+      token_url: https://tokens.example.com/oauth/token
+      client_id: support-platform
+      send_credentials: headers
+      credential_names: {id: X-Client-Id, secret: X-Client-Secret}
+      response: {token: serviceAccessToken, expires_in: expires_in}
+    secrets:
+      client_secret: ${file:support-platform/token-secret}
+```
+
+Every setting:
+
+| Setting | Default | What it covers |
+|---|---|---|
+| `token_url` | required | Where to ask for a token |
+| `client_id` | required | The gateway's client ID at the token service |
+| `send_credentials` | `basic` | Where the ID and secret go: `basic` (HTTP Basic), `form`, `json`, `headers`, `query`, or `private_key_jwt` |
+| `credential_names` | `{id: client_id, secret: client_secret}` | The field or header names for the ID and secret |
+| `method` | `POST` | `GET` for services that want one. Fields then go in the URL |
+| `grant_type` | `client_credentials` | Empty for services without OAuth grant types |
+| `extra_fields` | none | Other fields to send, such as `scope` or `audience` |
+| `send_resource` | `true` | Send the `resource` field (RFC 8707) that the MCP specification asks for |
+| `response.token` | `access_token` | Where the token is in the answer. A dotted path such as `data.token` works |
+| `response.expires_in` | `expires_in` | The lifetime in seconds |
+| `response.expires_in_ms` | none | The lifetime in milliseconds |
+| `response.expires_at` | none | The expiry time as a date |
+| `default_lifetime_s` | `300` | Used when the answer gives no lifetime and the token isn't a JWT with `exp`. From 10 to 86,400 |
+| `attach` | `{header: Authorization, prefix: "Bearer "}` | How the token is sent to the server |
+| `new_token_cancels_old` | `false` | Set it when each fetch cancels the previous token at the service |
+| `signing_alg` | `RS256` | `private_key_jwt` only: `RS256` for RSA keys, `ES256` for EC keys |
+| `key_id` | none | `private_key_jwt` only: the key ID (`kid`), if the service wants one |
+
+Some details:
+
+- **`query`** puts the secret in the URL. It works, but URLs end up in logs, so
+  the console warns you. A token URL with plain HTTP gets a warning too.
+- **No token in the answer counts as an error**, even with status 200. The
+  console shows the service's message, with the secret replaced by `***`.
+- **The `resource` field** is set to the gateway's own audience
+  ([`MCPGW_AUDIENCE`](/mcp-gateway/reference/settings/#mcpgw_audience)). Set
+  `send_resource: false` for token services that refuse unknown fields.
+- The gateway waits at most 10 seconds for the token service, and reads at most
+  64 KB of its answer.
+
+#### `private_key_jwt`: no shared secret
+
+With `send_credentials: private_key_jwt` (RFC 7523), no shared secret travels.
+For each fetch, the gateway signs a short assertion with its private key. The
+token service checks it with the public key you registered there.
+
+The assertion names the client ID as issuer and subject, and the token URL as
+audience. It is valid for 60 seconds and has a new `jti` each time, so the
+service can refuse a replay. It is always sent with `POST`.
+
+```yaml title="A signed assertion instead of a client secret"
+sign_ins:
+  - name: tickets-signed
+    type: service_token
+    settings:
+      token_url: https://login.example.com/oauth2/token
+      client_id: mcp-gateway
+      send_credentials: private_key_jwt
+      signing_alg: ES256
+      key_id: gateway-2026
+    secrets:
+      private_key: ${file:support-platform/signing-key.pem}
+```
+
+The private key is checked when you save: it must be an unencrypted PEM key of
+the right kind for `signing_alg`.
+
+#### `new_token_cancels_old`
+
+Some services cancel the previous token each time they give out a new one.
+With `new_token_cancels_old: true`, every server and health check shares one
+stored token, and it is renewed only under the Postgres lock. The cost: while
+Postgres is down, these tokens can't be renewed. See
+[keeping tokens fresh](#keeping-tokens-fresh).
+
+### `token_file`
+
+Reads a token your platform keeps in a file and replaces regularly, such as a
+Kubernetes projected service account token. No secret is stored in the
+gateway. The file is read again whenever it changes, and its contents are sent
+like a `fixed` token.
+
+| Setting | Default | What |
+|---|---|---|
+| `path` | required | A file in the secrets folder, such as `tickets/token` |
+| `header` | `Authorization` | The header name |
+| `prefix` | `Bearer ` | Text before the token. Can be empty |
+
+```yaml title="A projected service account token"
+sign_ins:
+  - name: tickets-sa
+    type: token_file
+    settings:
+      path: support-platform/tickets-token
+```
+
+See [the secrets folder](#the-secrets-folder) for where files must live.
+
+## Settings for every type
+
+### Extra headers
+
+Some servers want an API key *and* a token. Extra headers are sent with every
+request. A header can be secret: then its value is stored encrypted and never
+shown again.
+
+```yaml title="A token plus a tenant header and a secret key header"
+sign_ins:
+  - name: tickets-oauth
+    type: service_token
+    settings:
+      token_url: https://login.example.com/oauth2/token
+      client_id: mcp-gateway
+      extra_headers:
+        - name: X-Tenant
+          value: support
+        - name: X-Tenant-Key
+          secret: true
+    secrets:
+      client_secret: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TICKETS_SECRET}
+      "header:X-Tenant-Key": ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TENANT_KEY}
+```
+
+The secret of a secret header is named `header:` plus the header name.
+
+Some header names can't be set, because they belong to the HTTP connection
+itself: `Host`, `Cookie`, `Connection`, `Keep-Alive`, `Transfer-Encoding`, `TE`,
+`Trailer`, `Upgrade`, `Expect`, `Authorization-Info`, and any name that starts
+with `Content-`, `Proxy-` or `Mcp-`. No header value may contain a line break
+or another control character.
+
+```text title="What apply says about a forbidden header"
+servers/tickets.yaml:6: the header 'Cookie' can't be set: Host, Cookie, Connection, Keep-Alive, Transfer-Encoding, TE, Trailer, Upgrade, Expect, Content-*, Proxy-* and Mcp-* belong to the HTTP connection itself
+```
+
+### Company certificate authority
+
+For servers with certificates from your company's own authority, paste the
+authority's certificate as PEM text in `ca_pem`. The gateway trusts it **in
+addition** to the usual public authorities.
+
+```yaml title="Trust a company certificate authority"
+settings:
+  ca_pem: |
+    -----BEGIN CERTIFICATE-----
+    MIIBszCCAVmgAwIBAgIUQ2...
+    -----END CERTIFICATE-----
+```
+
+### Client certificates (mTLS)
+
+For servers that check who connects, give the gateway a client certificate.
+There are two ways. Use one, not both.
+
+<Tabs syncKey="mtls">
+<TabItem label="Pasted">
+
+Paste the certificate in `client_cert_pem`. The key is a secret, `client_key`,
+stored encrypted. On save, the gateway checks that the key belongs to the
+certificate.
+
+```yaml title="A pasted client certificate"
+sign_ins:
+  - name: payments-mtls
+    type: none
+    settings:
+      client_cert_pem: |
+        -----BEGIN CERTIFICATE-----
+        MIIC2jCCAcKgAwIBAgIU...
+        -----END CERTIFICATE-----
+    secrets:
+      client_key: ${file:payments/tls.key}
+```
+
+</TabItem>
+<TabItem label="Files">
+
+Name two files in the secrets folder. The platform keeps them up to date, for
+example with cert-manager, and the gateway reads them again when they change.
+
+```yaml title="Certificate files the platform renews"
+sign_ins:
+  - name: payments-mtls
+    type: none
+    settings:
+      client_cert_file: payments/tls.crt
+      client_key_file: payments/tls.key
+```
+
+</TabItem>
+</Tabs>
+
+A client certificate works with every type. `type: none` plus a certificate is
+common for servers that trust the certificate alone. Never paste a private key
+into `ca_pem` or `client_cert_pem`: settings are shown back in the console, so
+the gateway refuses certificate text that contains a key.
+
+### The company proxy
+
+Set [`MCPGW_PROXY`](/mcp-gateway/reference/settings/#mcpgw_proxy) when the
+gateway must reach the internet through a company proxy. Hosts marked
+**public** go through it, token services included. Hosts marked **internal**
+are always reached directly.
+
+```sh title="Send public hosts through the company proxy"
+MCPGW_PROXY=http://proxy.example.com:3128
+```
+
+The gateway ignores `HTTPS_PROXY` and the other usual proxy variables. They
+would send internal hosts through the proxy too.
+
+<Aside type="caution" title="The proxy must block internal ranges">
+Behind a proxy, the proxy looks up the host name, not the gateway. The gateway
+still applies every host rule, and refuses a name its own DNS resolves to an
+internal or metadata address. But the proxy may resolve the name differently.
+Your proxy must block cloud metadata and internal ranges itself.
+</Aside>
+
+## Keeping tokens fresh
+
+Every token that expires goes through one renewal function, whatever its type.
+
+<Diagram name="token-renewal" caption="One renewal at a time across all gateway copies, under a Postgres lock, started before the token expires." />
+
+| Situation | What the gateway does |
+|---|---|
+| The token is fresh | Uses it from memory |
+| The token is in the last 20% of its life | Uses it, and renews it in the background, so no call waits |
+| The token expired, or there is none | Callers wait for one shared renewal |
+| The server refuses a token that should be valid (`401`) | Renews once and retries once. If refused again, stops and shows *sign-in refused* |
+| The server answers `403` | Doesn't renew. The token is fine, the permission isn't |
+| The token service is slow or down | Keeps using the old token while it is valid. Tries again after 1, 2, 4 … 60 seconds, with some randomness |
+| Wrong client ID or secret | After 3 refusals, tries only every 15 minutes and raises an alert, so the account doesn't get locked |
+| Postgres is down | `service_token` renews in memory, separately in each gateway copy. Tokens with `new_token_cancels_old` wait for Postgres |
+| Clocks differ slightly | Treats a token as expired 30 seconds early, or 10% early if it lives under 5 minutes |
+
+### Why renewals take a Postgres lock
+
+Some services cancel the previous token each time they give out a new one. If
+two gateway copies renewed at once, one would store a cancelled token. So each
+renewal locks the token's row in Postgres, and first checks whether another
+copy already renewed it. In the project's test, 16 requests in two processes
+caused 16 renewals without the lock, and 1 with it.
+
+- Waiting for the lock may take up to 15 seconds. It never counts as "Postgres
+  is down".
+- Renewals have their own small pool of database connections, so a slow token
+  service can't block other work.
+- The number of failures and the time of the next attempt are stored with the
+  token, so all gateway copies count together.
+
+### Throttling after a `401`
+
+A token that a server accepted before and now refuses was probably revoked. The
+gateway renews it at once, up to 5 times a minute per sign-in in each process.
+A token refused on its first use points to a server that always says `401`.
+Those renewals happen at most once a minute, so the token service isn't
+flooded.
+
+### Saving a sign-in throws away its token
+
+When you save a sign-in, its current token is dropped. Otherwise **Test again**
+would keep using a token without the scope you just added. A renewal that
+started before the save isn't stored.
+
+### Changing a secret safely
+
+For a `service_token` sign-in, a new client secret or private key is tested
+against the token service before it replaces the old one. If the test fails,
+nothing changes: *The new secret didn't work, so the old one stays*. Secrets of
+every type are trimmed and checked on save, because a line break at the end of
+a pasted key is the most common mistake.
+
+## Secrets are tied to destinations
+
+Each secret is encrypted together with the places it may be sent to. When a
+destination changes, the gateway doesn't just follow:
+
+| What changes | `fixed`, `basic`, secret headers | `service_token`, `token_file` |
+|---|---|---|
+| The token URL | Doesn't apply | Enter the secret again |
+| A server's address, or another server joins the sign-in | Enter the secret again | An admin confirms the new address |
+
+Only the server that changed stops until this is done, with a message such as
+*The server address changed. An admin must confirm the new address.* Other
+servers on the same sign-in keep working. If one file owns both the sign-in and
+the server, applying it counts as both.
+
+Without this rule, anyone who can edit a server's address could send its secret
+to a host they control.
+
+## Secrets in files
+
+Files live in Git, so a secret in a file is always a **reference**, never a
+value. `control` reads it, stores it encrypted, and reads it again every minute
+([`MCPGW_SECRET_REFRESH`](/mcp-gateway/reference/settings/#mcpgw_secret_refresh)).
+A secret your platform replaces is picked up without another `apply`.
+
+| Reference | Reads |
+|---|---|
+| `${env:NAME}` | An environment variable of the control copy |
+| `${file:path}` | A file in the secrets folder |
+
+**One team can't read another team's secrets.** The source is fixed in the
+admin key, and every reference must start with that source's name:
+
+```yaml title="References for the source support-platform"
+source: support-platform
+sign_ins:
+  - name: tickets-oauth
+    type: service_token
+    settings:
+      token_url: https://login.example.com/oauth2/token
+      client_id: mcp-gateway
+    secrets:
+      # The variable starts with MCPGW_SECRET_, the source in capitals, then __
+      client_secret: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TICKETS_SECRET}
+      # or a file whose first folder is the source:
+      # client_secret: ${file:support-platform/tickets-secret}
+```
+
+A reference is the whole value, and it works only under `secrets:`. Anything
+else is refused:
+
+```text title="What apply says about references"
+servers/tickets.yaml:8: the variable 'MCPGW_SECRET_BILLING__KEY' must start with MCPGW_SECRET_SUPPORT_PLATFORM__ (the source in capitals), such as MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN
+servers/tickets.yaml:13: references work only under secrets:
+```
+
+If a reference can't be read later, the stored secret stays and the problem is
+logged once.
+
+### The secrets folder
+
+`${file:…}` references, token files and certificate files are all read from
+one folder, [`MCPGW_SECRETS_DIR`](/mcp-gateway/reference/settings/#mcpgw_secrets_dir)
+(`/run/secrets/mcpgw` by default).
+
+- A name is relative to the folder. `..` is refused.
+- After following every link, the real file must still be inside the folder.
+  Kubernetes mounts secrets through links inside the folder, and that works. A
+  link that leads out of the folder doesn't.
+- In files, the first folder of every name must be the source:
+  `support-platform/tickets-token`.
+- A file can be at most 64 KB.
+- Files are read again only when they change.
+
+```text title="A secrets folder for two teams"
+/run/secrets/mcpgw/
+├── support-platform/
+│   ├── tickets-secret
+│   ├── tickets-token
+│   └── signing-key.pem
+└── payments/
+    ├── tls.crt
+    └── tls.key
+```
+
+## Where the secrets go
+
+- **Encrypted at rest.** Secrets and tokens are encrypted before they reach
+  Postgres, with a key that lives in a file. See the
+  [security model](/mcp-gateway/concepts/security-model/#secrets-at-rest).
+- **Never shown again.** The console and the API return settings, never
+  secrets.
+- **Masked everywhere.** Every credential the gateway sent is replaced with
+  `***` in tool results, errors, console messages and logs.
+- **Never mixed with the app's credential.** The app's key or token never
+  reaches a server, and no header from the app is passed on.
+
+<Aside type="note" title="Planned for later releases">
+These types are designed but don't exist yet: `gateway_signed`, a 5-minute token
+the gateway signs for one server, naming the app and the person (release 3);
+`token_exchange`, which swaps the person's token for one made for the server
+(release 4); and `user_account`, where each person connects their own account
+(release 4). See the
+[design decisions](/mcp-gateway/project/design-decisions/#types).
+</Aside>
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Servers" description="Attach a sign-in to a server, and see how health checks use it." href="/mcp-gateway/concepts/servers/" />
+	<LinkCard title="Security model" description="Allowed hosts, address checks and secrets at rest." href="/mcp-gateway/concepts/security-model/" />
+	<LinkCard title="GitOps" description="Keep sign-ins in Git with secret references." href="/mcp-gateway/guides/gitops/" />
+	<LinkCard title="Config files" description="The full file format for mcpgw apply." href="/mcp-gateway/reference/config-files/" />
+</CardGrid>

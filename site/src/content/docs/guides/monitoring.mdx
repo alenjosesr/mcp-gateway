@@ -1,0 +1,344 @@
+---
+title: Monitoring
+description: Scrape mcp-gateway with Prometheus, load the Grafana dashboard and five alert rules, and send OpenTelemetry traces to your tracing tool. Covers the metrics token, compose, the Prometheus Operator and plain Prometheus.
+---
+
+import { Tabs, TabItem, Steps, Aside, CardGrid, LinkCard, FileTree, Badge } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+import Diagram from '../../../components/Diagram.astro';
+
+The gateway sees every tool call, so it is the best place to answer "what
+are our AI apps doing?". It speaks OpenTelemetry and Prometheus, and leaves
+storage, dashboards and alerting to your own tools.
+
+| Signal | Where | Off by default? |
+|---|---|---|
+| **Metrics** | `/metrics` on every copy, in Prometheus format | Yes. `404` until you set a bearer token |
+| **Metrics and traces over OTLP** | Sent to `OTEL_EXPORTER_OTLP_ENDPOINT` | Yes. Nothing is sent without the address |
+| **Call log** | The Activity page in the console | No. See [Activity and the call log](/mcp-gateway/concepts/activity/) |
+
+<Diagram name="observability" caption="Traces over OpenTelemetry, the call log on standard output, metrics for Prometheus." />
+
+Monitoring never breaks a call. If the collector is down, spans are dropped
+and calls go on.
+
+<FileTree>
+- deploy/monitoring/
+  - prometheus.yml scrape config for the compose setup
+  - alerts.yml five alert rules
+  - otel-collector.yaml a collector that prints what it gets
+  - grafana/
+    - dashboards/
+      - mcp-gateway.json the dashboard
+    - provisioning/ data source and dashboard loading
+  - kubernetes/
+    - metrics-token-secret.yaml a Secret template, never with a real token
+    - servicemonitor.yaml for the Prometheus Operator
+    - prometheus-scrape.yaml a scrape job for plain Prometheus
+</FileTree>
+
+## Turn on /metrics
+
+`/metrics` answers only requests with `Authorization: Bearer <token>`. The
+metrics hold no secrets and no people, but they do name apps, servers and
+tools, and show traffic. So without a token, `/metrics` is off (`404`).
+
+Set one of these two on every gateway and control copy:
+
+| Setting | What |
+|---|---|
+| `MCPGW_METRICS_TOKEN` | The token, at least 16 characters. A shorter one stops the program at start |
+| `MCPGW_METRICS_TOKEN_FILE` | A file holding the token, such as a mounted Secret |
+
+Make a token with either of these:
+
+```sh title="Terminal"
+openssl rand -base64 32
+mcpgw keygen --token
+```
+
+The compose setup makes one at the first start, in a volume that the gateway
+and Prometheus both mount. Read it and scrape by hand:
+
+```sh title="Terminal"
+TOKEN=$(podman compose exec gateway cat /var/lib/mcpgw/metrics/token)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/metrics
+```
+
+```text title="Output (shortened)"
+# TYPE mcpgw_calls_total counter
+mcpgw_calls_total{app="support-assistant",result="ok",server="tickets",tool="get_ticket"} 462.0
+mcpgw_calls_total{app="docs-bot",result="not_allowed",server="tickets",tool="get_ticket"} 162.0
+mcpgw_calls_total{app="support-assistant",result="needs_review",server="tickets",tool="get_ticket"} 86.0
+# TYPE mcpgw_snapshot_age_seconds gauge
+mcpgw_snapshot_age_seconds 1.635
+# TYPE mcpgw_servers gauge
+mcpgw_servers{server="tickets",status="up"} 1.0
+mcpgw_servers{server="docs",status="up"} 1.0
+# TYPE mcpgw_tools_pending_review gauge
+mcpgw_tools_pending_review{server="tickets"} 2.0
+# TYPE mcpgw_token_expires_in_seconds gauge
+mcpgw_token_expires_in_seconds{sign_in="company-token"} 104.5
+```
+
+| Answer | Meaning |
+|---|---|
+| `200` | The metrics |
+| `401 The metrics token is missing or wrong` | The header is missing, or the token doesn't match |
+| `404 Not found` | No token is set on this copy, so `/metrics` is off |
+| `400 Unknown Host header` | The `Host` is neither one of the gateway's names nor an IP address. Prometheus scrapes by pod IP, which is accepted |
+
+Every metric, label and value is on the [metrics reference](/mcp-gateway/reference/metrics/).
+These are the ones you will use most:
+
+| Metric | Type | Labels |
+|---|---|---|
+| `mcpgw_calls_total` | counter | `app`, `server`, `tool`, `result` |
+| `mcpgw_call_duration_seconds` | histogram | `app`, `server`, `tool`, `result` |
+| `mcpgw_gateway_overhead_seconds` | histogram | None. The gateway's own time per call |
+| `mcpgw_calls_in_progress` | gauge | None |
+| `mcpgw_servers` | gauge | `server`, `status` |
+| `mcpgw_server_copies` | gauge | `server`, `status` |
+| `mcpgw_tools_pending_review` | gauge | `server` |
+| `mcpgw_token_renewals_total` | counter | `sign_in`, `result` |
+| `mcpgw_token_expires_in_seconds` | gauge | `sign_in` |
+| `mcpgw_snapshot_age_seconds` | gauge | None |
+| `mcpgw_call_log_dropped_total` | counter | None |
+
+Label values are only names an admin created. Anything a caller chose, such
+as an unknown tool name, becomes an empty label.
+
+## Try it locally
+
+The compose file has a `monitoring` profile with Prometheus, Grafana and an
+OpenTelemetry collector, each pinned by digest and listening on `127.0.0.1`.
+
+```sh title="Terminal"
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 podman compose --profile monitoring up -d
+```
+
+| What | Address |
+|---|---|
+| Grafana, with the dashboard as home page | `http://localhost:3000` (`GRAFANA_PORT`) |
+| Prometheus, with the alert rules loaded | `http://localhost:9090` (`PROMETHEUS_PORT`) |
+| The collector's logs, one line per batch | `podman compose logs otel-collector` |
+
+Without the `OTEL_` variable, only Prometheus scraping runs. Anyone on your
+computer may look at Grafana. Changes need Grafana's admin login, which
+starts as `admin`/`admin` and asks you to change it.
+
+Prometheus finds both gateway copies by DNS, so the second one
+(`--profile ha`) is scraped when it runs:
+
+```yaml title="deploy/monitoring/prometheus.yml"
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: mcp-gateway
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/token
+    dns_sd_configs:
+      - names: [gateway, gateway-2]
+        type: A
+        port: 8080
+        refresh_interval: 15s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        target_label: instance
+```
+
+Check that the target is up and the rules are loaded:
+
+```sh title="Terminal"
+curl -s http://localhost:9090/api/v1/targets | jq -r '.data.activeTargets[] | "\(.labels.instance) \(.health)"'
+curl -s http://localhost:9090/api/v1/rules | jq -r '.data.groups[].rules[] | "\(.name) \(.state)"'
+```
+
+```text title="Output"
+gateway up
+McpServerDown inactive
+McpSignInFailing inactive
+McpErrorRateHigh inactive
+McpSnapshotOld inactive
+McpToolsWaitForReview pending
+```
+
+## Prometheus on Kubernetes
+
+First create the `mcp-gateway-metrics` Secret and give it to every gateway
+and control container. See [Metrics](/mcp-gateway/guides/deploy-kubernetes/#metrics)
+on the Kubernetes page. Then label Prometheus's namespace
+`mcp-gateway/client=true`, or the network rules keep it out.
+
+<Tabs>
+<TabItem label="Prometheus Operator">
+
+Apply `servicemonitor.yaml` in the gateway's namespace. It selects the
+Services labelled `app.kubernetes.io/name: mcp-gateway` (both `gateway` and
+`control`) on their `http` port, and sends the token from the Secret.
+
+```yaml title="deploy/monitoring/kubernetes/servicemonitor.yaml"
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: mcp-gateway
+  labels:
+    app.kubernetes.io/name: mcp-gateway
+spec:
+  namespaceSelector:
+    matchNames: [mcpgw]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-gateway
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      authorization:
+        type: Bearer
+        credentials:
+          name: mcp-gateway-metrics
+          key: token
+```
+
+Change `mcpgw` in `namespaceSelector` to your namespace, such as
+`mcp-gateway`. It looks only there, so the token is never sent to a
+look-alike Service elsewhere. Your Prometheus must pick up ServiceMonitors
+from that namespace (its `serviceMonitorNamespaceSelector` and
+`serviceMonitorSelector`).
+
+</TabItem>
+<TabItem label="Plain Prometheus">
+
+Add this job to `prometheus.yml`, and mount the `mcp-gateway-metrics` Secret
+into the Prometheus pod at `/etc/prometheus/secrets/mcp-gateway-metrics`.
+
+```yaml title="deploy/monitoring/kubernetes/prometheus-scrape.yaml"
+scrape_configs:
+  - job_name: mcp-gateway
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/mcp-gateway-metrics/token
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [mcpgw]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_namespace]
+        regex: mcpgw
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: mcp-gateway
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_container_port_number]
+        regex: "8080"
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: instance
+```
+
+Change `mcpgw` in both places to your namespace. Prometheus sends the token
+to every pod it keeps, so a pod elsewhere that copies the gateway's label
+must not receive it.
+
+</TabItem>
+</Tabs>
+
+## The Grafana dashboard
+
+`deploy/monitoring/grafana/dashboards/mcp-gateway.json` works with any
+Prometheus data source. Import it in Grafana (Dashboards › New › Import), or
+provision it from a file as the compose setup does.
+
+| Row | Panels |
+|---|---|
+| Now | Calls per second, error rate, p95 call time, the gateway's own time (p95), servers not working, tools waiting for review |
+| Traffic | Calls per second by app, calls by result, p95 call time by server, the gateway's own time, errors by server and tool, calls in progress |
+| Servers and sign-ins | A server table, token expires in, token renewals |
+| The gateway itself | Snapshot age, dropped call log rows, alerts |
+
+## Alerts
+
+`deploy/monitoring/alerts.yml` has five rules. Load it as a rule file in
+Prometheus, or as a PrometheusRule with the Operator. Check it with
+`promtool check rules alerts.yml`.
+
+| Alert | Fires when | For | Severity |
+|---|---|---|---|
+| `McpServerDown` | A server is `down`, `sign_in_failed` or `blocked` | 1 min | critical |
+| `McpSignInFailing` | 3 or more failed token fetches in 15 min, and none worked | 5 min | warning |
+| `McpErrorRateHigh` | More than 10% of calls fail, with at least a little traffic | 10 min | warning |
+| `McpSnapshotOld` | A copy's snapshot is older than 60 s, so it can't reach Postgres | 1 min | critical |
+| `McpToolsWaitForReview` | Tool definitions wait for review | 1 h | info |
+
+The full rules, with what to do for each one, are on the
+[alert rules reference](/mcp-gateway/reference/alerts/). The gateway can also
+send its own alerts to Slack or a webhook. See
+[Slack and webhooks](/mcp-gateway/guides/notifications/).
+
+## Traces
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` and every call is traced over OTLP/HTTP.
+The same metrics are sent along. Tracing costs about 1 to 2 ms per call
+(p50).
+
+```sh title="Gateway environment"
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+OTEL_SERVICE_NAME=mcp-gateway
+```
+
+The other standard `OTEL_` variables work as usual, such as
+`OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`. The collector in
+`deploy/monitoring/otel-collector.yaml` only prints a line per batch. For
+real use, replace its `debug` exporter with one for your tool, such as
+`otlphttp` to Grafana Tempo or Elastic APM, or use your vendor's collector.
+
+### What leaves, and what never does
+
+Spans pass through an allowlist. Only these fields leave. Every other field
+is dropped, including fields a later library version adds.
+
+| Field | What |
+|---|---|
+| `mcp.method.name`, `mcp.protocol.version` | The MCP method and version |
+| `gen_ai.operation.name` | The kind of operation |
+| `network.transport`, `network.protocol.name`, `network.protocol.version` | How the request came in |
+| `error.type` | A JSON-RPC code, `tool_error` or an exception class name. Never the error text |
+| `rpc.response.status_code` | The response code |
+| `http.request.method`, `http.route`, `http.response.status_code`, `url.scheme` | The HTTP request. The route is a pattern such as `/api/servers/{name}`, never the path a caller sent |
+| `fastmcp.server.name`, `fastmcp.component.type`, `fastmcp.provider.type`, `fastmcp.span.seam` | Where in the gateway the span comes from |
+| `mcpgw.app`, `mcpgw.server`, `mcpgw.tool`, `mcpgw.result`, `mcpgw.upstream_ms` | The gateway's own fields, from names an admin created |
+
+Never sent: tool arguments, results, credentials, error texts, the caller's
+identity (`enduser.*`), session and request IDs, or the tool name the caller
+typed. Span events keep only their name and `exception.type`.
+
+### Link Activity to your tracing tool
+
+Set `MCPGW_TRACE_LINK` to the address of a trace in your tool, with
+`{trace_id}` in it. Each call's trace ID on the Activity page then becomes a
+link.
+
+```sh title="Gateway environment"
+MCPGW_TRACE_LINK=https://tracing.example.com/trace/{trace_id}
+```
+
+It must be an `http` or `https` address, and contain `{trace_id}`.
+Otherwise the gateway doesn't start.
+
+<Screenshot name="activity" alt="The Activity page: a table of tool calls with time, app, tool, result and duration, and filters at the top." caption="Activity. With MCPGW_TRACE_LINK set, each call's trace ID links to your tracing tool." />
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Metrics reference" href="/mcp-gateway/reference/metrics/" description="Every metric, label and value." />
+	<LinkCard title="Alert rules" href="/mcp-gateway/reference/alerts/" description="The five rules, and what to do when each fires." />
+	<LinkCard title="Slack and webhooks" href="/mcp-gateway/guides/notifications/" description="The gateway's own alerts, sent to a channel." />
+	<LinkCard title="Troubleshooting" href="/mcp-gateway/guides/troubleshooting/" description="Real error messages, what causes them, and the fix." />
+</CardGrid>

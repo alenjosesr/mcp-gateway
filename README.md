@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/alenjosesr/mcp-gateway/actions/workflows/ci.yml"><img src="https://github.com/alenjosesr/mcp-gateway/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="https://alenjosesr.github.io/mcp-gateway/"><img src="https://img.shields.io/badge/docs-alenjosesr.github.io%2Fmcp--gateway-b6ff4a" alt="Documentation"></a>
 </p>
 
 mcp-gateway is an open source MCP registry and gateway that you run yourself.

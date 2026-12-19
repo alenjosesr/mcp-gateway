@@ -1,0 +1,279 @@
+---
+title: Security model
+description: What mcp-gateway checks on every call and every change, the risks it defends against, where it may connect, how it stores secrets, and what it never logs. Also what tool approval can't catch.
+---
+
+import { Aside, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import Diagram from '../../../components/Diagram.astro';
+
+A gateway holds every server's secrets and sits between your models and your
+systems. That makes it a target. This page explains what the gateway checks,
+which risks each check answers, and the limits you still have to cover
+yourself. The [design decisions](/mcp-gateway/project/design-decisions/#21-security)
+hold the full reasoning.
+
+## What is checked on every call
+
+<Diagram
+	name="request-path"
+	caption="One tool call, step by step: who is calling, the rules, the approved definition, the limits, the server's sign-in, the call itself, and the call log."
+/>
+
+1. **Who is calling.** An app key (`mgw_…`) is looked up by its hash. Any other
+   credential is checked as a company token: signature, issuer, audience and
+   expiry. An unknown or expired credential gets `401`.
+2. **The rules.** The app must be on, and a rule must give it this tool, for
+   this person's groups if the rule names groups.
+3. **The approved definition.** The tool must have an approved definition that
+   a working server copy offers.
+4. **The limits.** The app's calls per minute, and the server copy's calls in
+   progress.
+5. **The server's sign-in.** A fresh token from memory, or one shared renewal.
+6. **The call.** Only to an allowed host, with a time limit, no redirects, and
+   a cap on the size of the result.
+7. **The call log.** Who, what, the result and the time. Never the arguments or
+   the result itself.
+
+Steps 2 and 3 run when the app lists tools too, through the same function. A
+tool the app may not use looks exactly like a tool that doesn't exist:
+`Unknown tool`.
+
+## What is checked on every change
+
+The console and the admin API run on the control role. Every request there
+passes these checks:
+
+- **A console session or an admin key, nothing else.** The session cookie
+  `mcpgw_session` is `HttpOnly`, `SameSite=Strict`, and `Secure` when the
+  console uses HTTPS. Sessions last 8 hours, are stored as hashes, and can be
+  ended from the console. Admin keys (`mgwa_…`) work only on the four pipeline
+  endpoints. Nothing made for `/mcp` works here.
+- **A required header on every change.** Every `POST`, `PUT`, `PATCH` and
+  `DELETE` from a browser needs `X-MCPGW-CSRF: 1`. A form on another website
+  can't set it.
+- **A matching `Origin`.** If the browser sends an `Origin`, it must be the
+  console's own scheme, host and port. Otherwise: *This request came from
+  another website.*
+- **A known `Host`.** Requests with a `Host` header that isn't the public URL,
+  the console URL or one of
+  [`MCPGW_ALLOWED_HOSTS`](/mcp-gateway/reference/settings/#mcpgw_allowed_hosts)
+  get `400 Unknown Host header`. This stops DNS rebinding against a gateway on
+  your laptop. The same check covers `/mcp`.
+- **The right role.** Reads need a viewer. Every change needs an editor. A
+  test walks every route and fails the build for a change without the editor
+  check.
+
+```sh title="A change without the CSRF header is refused"
+curl -X PATCH http://localhost:8080/api/apps/docs-bot \
+  -b "mcpgw_session=$SESSION" \
+  -H "Content-Type: application/json" -d '{"state": "off"}'
+# 403 Missing the X-MCPGW-CSRF header that every change needs.
+```
+
+The local admin's password is hashed with scrypt, and failed logins are
+limited per client address, so a stranger's guesses never lock the admin out.
+`mcpgw admin-link` always works as the way back in.
+
+## Risks and defences
+
+| Risk | Defence |
+|---|---|
+| An app calls a tool it can't see | The rule is checked on every call, not only in the list |
+| A server receives a credential that works at the gateway | App keys and tokens are never forwarded, and no header from the app is passed on |
+| A tool's description turns harmful | Only approved text is served. Invisible characters are shown to the reviewer |
+| A tricked AI app changes the rules | The admin API accepts only console sessions and admin keys, never anything made for `/mcp` |
+| A person is mistaken for an app | App and person are read separately, each with its issuer. The client ID never falls back to `sub` |
+| One team's file uses another team's secret or server | Secret references must start with the file's source, which is fixed in its admin key. Rules may name only servers the key allows. An address can't be registered twice by different sources |
+| A secret is sent to a new address | Secrets are tied to their destinations. A new address needs the secret again, or an admin's confirmation |
+| The gateway is tricked into calling an internal address | Only allowed hosts. Public hosts must resolve to public addresses, checked right before connecting. Metadata addresses are always blocked |
+| A redirect carries a key to another site | Redirects are never followed |
+| Someone skips the gateway | Network rules that let only the gateway reach your servers, and servers that accept only the gateway's credentials |
+| Another website uses an admin's browser | `Host` and `Origin` checks, `SameSite=Strict` cookies, a required header on every change |
+| Someone slips their own company login into an admin's browser | The login's `state` and `nonce` are bound to a short-lived cookie, with PKCE. A used code or a redirect naming another issuer is refused |
+| A viewer changes something | Every changing endpoint needs the editor role |
+| The database is stolen | Secrets and tokens are encrypted, and the key isn't in the database. Keys and sessions are stored as hashes |
+| A secret appears in an error or a log | Every credential the gateway sent is replaced with `***` in results, errors, console messages and logs |
+| A server uses the app's model, or sends the user a link | Both are refused. Form questions are passed on with the server's name in front |
+| Try it becomes a way around the rules | A run takes the app's own call path, with the same rules, limits and log. Admins only, limited per admin, logged under the admin's name |
+| A tool result attacks the admin's browser | Results are shown as text. Images only as checked `data:` URLs, never SVG. Links are never opened |
+| An older copy misreads a newer rule during an upgrade | It leaves out entries it is too old for |
+
+## Where the gateway may connect
+
+The gateway talks only to **allowed hosts**. Each one is marked *public* or
+*internal*. Before every connection, the gateway checks the address:
+
+| Check | Rule |
+|---|---|
+| Allowed host | The host must be on the list. Otherwise: *wiki.example.com is not an allowed host. An admin can add it under Settings.* |
+| HTTPS | Required, unless an admin accepted plain HTTP for that host |
+| Public hosts | Every address the name resolves to must be public. A public host that resolves to `10.0.0.5` is refused: *Mark it internal if that is expected.* |
+| Metadata and link-local | Always blocked, for public and internal hosts alike |
+| Redirects | Never followed |
+| Proxy variables | `HTTPS_PROXY` and the like are ignored. Only `MCPGW_PROXY` counts |
+
+**Always blocked**, whatever the host's kind:
+
+- every link-local address (`169.254.0.0/16`, `fe80::/10`), which includes the
+  usual cloud metadata address `169.254.169.254`;
+- cloud metadata services outside link-local space: `fd00:ec2::254` (AWS IPv6),
+  `fd20:ce::254` (Google Cloud IPv6) and `100.100.100.200` (Alibaba Cloud);
+- any of those hidden inside an IPv6 address: IPv4-mapped (`::ffff:169.254.169.254`),
+  NAT64 (`64:ff9b::a9fe:a9fe`), 6to4, Teredo and IPv4-compatible forms.
+
+The one exception is the local setup
+([`MCPGW_LOCAL_SETUP`](/mcp-gateway/reference/settings/#mcpgw_local_setup)),
+where `host.containers.internal` and `host.docker.internal` may reach your own
+computer.
+
+### The address checked is the address used
+
+A DNS server could answer with a safe address for the check and an internal one
+a moment later for the connection. So the gateway **pins** the addresses it
+approved: the connection goes to exactly those addresses, never to a fresh DNS
+answer. TLS and the certificate check still use the host name. Approved answers
+are reused for 30 seconds, and every use applies the current rules again.
+
+### Addresses in disguise
+
+`2130706433`, `0x7f.1`, `0177.0.0.1` and `127.1` all mean `127.0.0.1` to many
+programs. The gateway treats any host made only of numbers as an address:
+
+- `mcpgw apply` never adds such a host by itself. An admin must allow it.
+- Behind the company proxy, such a host is refused: *looks like an address in
+  an unusual form; write it plainly.*
+
+An address with a user name or password in it (`https://user:pw@host/mcp`) is
+refused everywhere. `@` is a classic way to hide the real host, and credentials
+belong in a sign-in.
+
+### Behind a company proxy
+
+With [`MCPGW_PROXY`](/mcp-gateway/reference/settings/#mcpgw_proxy), public hosts
+go through the proxy and internal hosts are reached directly. For a proxied
+host, the proxy resolves the name, so the gateway can't pin an address. It
+still applies every host rule, and refuses the host if its own DNS resolves the
+name to a private, loopback, link-local or metadata address.
+
+<Aside type="caution">
+The proxy may resolve a name differently from the gateway, or the gateway may
+not resolve it at all. **Your proxy must block cloud metadata and internal
+ranges itself.**
+</Aside>
+
+## Secrets at rest
+
+- **Encrypted.** Every secret and token is encrypted before it reaches
+  Postgres, with `MultiFernet` from the `cryptography` library.
+- **The key is a file.**
+  [`MCPGW_ENCRYPTION_KEYS_FILE`](/mcp-gateway/reference/settings/#mcpgw_encryption_keys_file)
+  holds one or more keys. The first one encrypts, every one decrypts. The key
+  is never stored in the database.
+- **A wrong key stops the copy at start.** Each copy decrypts a known value
+  first, and stops with a clear message if that fails.
+- **Hashes, not values,** for everything a caller presents:
+
+| What | Stored as |
+|---|---|
+| App keys and admin keys | SHA-256 of the key. Keys are 32 random bytes, so they can't be guessed |
+| Console sessions | HMAC-SHA256 of the cookie value |
+| The local admin's password | scrypt with a random salt |
+| People in the call log | A keyed HMAC of `sub` by default |
+
+```sh title="Make a new encryption key"
+mcpgw keygen
+```
+
+To change the key: add the new key at the end of the file and restart every
+copy, move it to the front and restart again, run
+[`mcpgw rotate-key`](/mcp-gateway/reference/cli/#mcpgw-rotate-key), then remove
+the old key. See
+[change the encryption key](/mcp-gateway/guides/backup-and-restore/#change-the-encryption-key).
+
+<Aside type="danger" title="Back up the key file">
+Without the key file, a database backup is useless: every secret and token in
+it is encrypted. Keep the key file in your secret store, apart from the
+database backups.
+</Aside>
+
+## What the gateway sends to servers
+
+- **Only the sign-in's credential.** None of the app's HTTP headers are passed
+  on, and the app's key or token never reaches a server.
+- **Only some `_meta` fields.** From the request's `_meta`, only progress and
+  tracing fields (`progressToken`, `traceparent`, `tracestate`) go on, plus the
+  protocol fields the MCP library needs. Otherwise an app could write
+  `user: ceo@example.com` there, and a server might believe it.
+- **No forbidden headers.** An admin can't set `Host`, `Cookie`, `Connection`,
+  `Keep-Alive`, `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`, `Expect`,
+  `Authorization-Info`, or any `Content-*`, `Proxy-*` or `Mcp-*` header. No
+  header value may contain a line break.
+
+**What a server may ask back.** Some servers ask the user a question in the
+middle of a call. The gateway passes on simple form questions, with the
+server's name in front, such as `[tickets] Which project?`. It refuses requests
+to use the app's model (sampling), to read the app's folders (roots), and to
+open a web address. These would let a server put unapproved text in front of a
+model, or an unapproved link in front of a person.
+
+**What comes back.** Results are capped at
+[`MCPGW_MAX_RESULT_BYTES`](/mcp-gateway/reference/settings/#mcpgw_max_result_bytes)
+(1 MB by default), counted while reading. Compressed answers are refused,
+because their size can't be known before unpacking. Every credential the
+gateway sent is replaced with `***` in the result, including its Base64 form.
+
+## What logs, metrics and traces never contain
+
+| | Contains | Never contains |
+|---|---|---|
+| Call log (a JSON line on standard output, and the Activity page) | App, server, tool, result, duration, the person (hashed by default) | Arguments, results, credentials |
+| Other log lines | Events and errors, with secrets masked | Arguments, results, credentials, people |
+| Metrics | Names an admin created (apps, servers, tools, sign-ins) and counts | People, arguments, results, credentials |
+| Traces | A fixed list of span attributes | Anything outside that list |
+
+Traces pass through an allowlist in `src/mcpgw/telemetry.py`: MCP method and
+protocol version, the HTTP route pattern (never the path a caller sent), status
+codes, error types, and the app, server, tool and result names. Every other
+attribute is dropped before export. A test searches all output for known
+secrets, and only the call log may name a person.
+
+Errors from servers are passed on to the app, with credentials removed, because
+models use them to correct themselves. A careless server can still leak its own
+internals this way. Set [`hide_errors: true`](/mcp-gateway/concepts/servers/#hiding-errors)
+on servers you don't trust.
+
+## What tool approval can't catch
+
+Approval guarantees that **the text a model reads** is text a person approved.
+It can't guarantee what a server **does**:
+
+- **A tool that was harmful from the first day.** Review new tools with care,
+  and prefer servers you or your vendors maintain.
+- **Code that changes behind the same description.** Pin server versions.
+  `mcpgw propose` lets you review definitions before a rollout.
+- **Harmful text inside a tool's answer.** The gateway passes results on, with
+  credentials masked. Apps must treat tool results as data, as they would
+  without a gateway.
+
+## Your part
+
+The gateway covers the path through it. You still need to:
+
+- **Put HTTPS in front.** The gateway refuses to start with a plain-HTTP public
+  or console URL, unless the host is `localhost`.
+- **Close the back door.** Use network rules so only the gateway can reach your
+  MCP servers. The Kubernetes overlay ships them.
+- **Keep the console internal.** Run the control role on an internal address.
+- **Protect the key file and the database backups**, separately.
+- **Block metadata and internal ranges in your proxy**, if you use one.
+
+The [hardening guide](/mcp-gateway/guides/hardening/) has the full checklist.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Hardening" description="A checklist for running the gateway in production." href="/mcp-gateway/guides/hardening/" />
+	<LinkCard title="Tool approval" description="How approved definitions protect what models read." href="/mcp-gateway/concepts/tool-approval/" />
+	<LinkCard title="Sign-ins" description="Secrets tied to destinations, and the secrets folder." href="/mcp-gateway/concepts/sign-ins/" />
+	<LinkCard title="Security policy" description="How to report a vulnerability." href="/mcp-gateway/project/security-policy/" />
+</CardGrid>

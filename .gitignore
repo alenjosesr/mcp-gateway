@@ -7,6 +7,9 @@ __pycache__/
 
 # Node and the built UI (the image builds it)
 node_modules/
+# The docs site's build output and Astro's cache
+site/dist/
+site/.astro/
 ui/dist/
 src/mcpgw/ui_dist/
 

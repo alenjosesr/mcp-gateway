@@ -1,0 +1,152 @@
+<svg class="mg-diagram" data-diagram="why" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 592" role="img" aria-labelledby="why-title"><title id="why-title">Without a gateway, every app connects to every MCP server and holds every key, tool text reaches models unreviewed, and nobody sees the calls. With mcp-gateway, each app has one key to one gateway, which holds the server keys, applies rules, serves only approved tool text and logs every call.</title><defs><pattern id="why-grid" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M28 0H0V28" fill="none" stroke="var(--mg-grid)" stroke-opacity="1"/></pattern><radialGradient id="why-glow-a" cx="0.12" cy="0.1" r="0.6"><stop offset="0" stop-color="var(--mg-glow-a)" stop-opacity="1"/><stop offset="1" stop-color="var(--mg-glow-a)" stop-opacity="0"/></radialGradient><radialGradient id="why-glow-b" cx="0.92" cy="0.95" r="0.6"><stop offset="0" stop-color="var(--mg-glow-b)" stop-opacity="1"/><stop offset="1" stop-color="var(--mg-glow-b)" stop-opacity="0"/></radialGradient><linearGradient id="why-edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--mg-glass-edge)" stop-opacity="1"/><stop offset="0.38" stop-color="var(--mg-glass-edge)" stop-opacity="0"/></linearGradient><marker id="why-arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="why-arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="why-arrow-faint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-faint)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="why-arrow-bad" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-bad)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="why-arrow-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-warn)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="why-arrow-rule_strong" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-rule-strong)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs><rect width="880" height="592" rx="16" fill="var(--mg-bg)"/><rect width="880" height="592" rx="16" fill="url(#why-grid)"/><rect width="880" height="592" rx="16" fill="url(#why-glow-a)"/><rect width="880" height="592" rx="16" fill="url(#why-glow-b)"/>
+<rect x="12" y="12" width="856" height="262" rx="16" fill="var(--mg-surface)"/>
+<rect x="12" y="12" width="856" height="262" rx="16" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="12.5" y="12.5" width="855" height="261" rx="16" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(32.0 33.0) scale(0.800)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-bad)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="56.0" y="46.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-bad)" letter-spacing="1.2">WITHOUT A GATEWAY</text>
+<text x="232.0" y="46.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="var(--mg-muted)">every app wired to every server, by hand</text>
+<rect x="32" y="76" width="178" height="52" rx="12" fill="var(--mg-surface)"/>
+<rect x="32" y="76" width="178" height="52" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="32.5" y="76.5" width="177" height="51" rx="12" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(46.0 85.0) scale(0.800)" d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="98.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="var(--mg-ink)">Claude Code</text>
+<path transform="translate(46.0 106.0) scale(0.750)" d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" fill="none" stroke="var(--mg-warn)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="118.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-warn)">4 server keys</text>
+<rect x="32" y="138" width="178" height="52" rx="12" fill="var(--mg-surface)"/>
+<rect x="32" y="138" width="178" height="52" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="32.5" y="138.5" width="177" height="51" rx="12" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(46.0 147.0) scale(0.800)" d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="160.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="var(--mg-ink)">Cursor</text>
+<path transform="translate(46.0 168.0) scale(0.750)" d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" fill="none" stroke="var(--mg-warn)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="180.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-warn)">4 server keys</text>
+<rect x="32" y="200" width="178" height="52" rx="12" fill="var(--mg-surface)"/>
+<rect x="32" y="200" width="178" height="52" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="32.5" y="200.5" width="177" height="51" rx="12" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(46.0 209.0) scale(0.800)" d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="222.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="var(--mg-ink)">Your agent</text>
+<path transform="translate(46.0 230.0) scale(0.750)" d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" fill="none" stroke="var(--mg-warn)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="242.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-warn)">4 server keys</text>
+<rect x="670" y="76" width="178" height="38" rx="10" fill="var(--mg-surface)"/>
+<rect x="670" y="76" width="178" height="38" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="670.5" y="76.5" width="177" height="37" rx="10" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(684.0 86.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="712.0" y="100.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="500" fill="var(--mg-ink)">tickets</text>
+<rect x="670" y="122" width="178" height="38" rx="10" fill="var(--mg-surface)"/>
+<rect x="670" y="122" width="178" height="38" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="670.5" y="122.5" width="177" height="37" rx="10" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(684.0 132.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="712.0" y="146.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="500" fill="var(--mg-ink)">docs</text>
+<rect x="670" y="168" width="178" height="38" rx="10" fill="var(--mg-surface)"/>
+<rect x="670" y="168" width="178" height="38" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="670.5" y="168.5" width="177" height="37" rx="10" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(684.0 178.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="712.0" y="192.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="500" fill="var(--mg-ink)">git</text>
+<rect x="670" y="214" width="178" height="38" rx="10" fill="var(--mg-surface)"/>
+<rect x="670" y="214" width="178" height="38" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="670.5" y="214.5" width="177" height="37" rx="10" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(684.0 224.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="712.0" y="238.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="500" fill="var(--mg-ink)">crm</text>
+<path d="M210 102 C 440 102, 440 95, 670 95" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 102 C 440 102, 440 141, 670 141" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 102 C 440 102, 440 187, 670 187" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 102 C 440 102, 440 233, 670 233" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 164 C 440 164, 440 95, 670 95" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 164 C 440 164, 440 141, 670 141" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 164 C 440 164, 440 187, 670 187" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 164 C 440 164, 440 233, 670 233" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 226 C 440 226, 440 95, 670 95" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 226 C 440 226, 440 141, 670 141" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 226 C 440 226, 440 187, 670 187" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<path d="M210 226 C 440 226, 440 233, 670 233" fill="none" stroke="var(--mg-faint)" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>
+<rect x="298.24" y="98" width="283.5" height="24" rx="7" fill="var(--mg-bg)"/>
+<rect x="298.24" y="98" width="283.5" height="24" rx="7" fill="var(--mg-bad)" fill-opacity="0.140" stroke="var(--mg-bad)" stroke-opacity="0.4"/>
+<path transform="translate(305.2 103.0) scale(0.700)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-bad)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="326.2" y="114.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="var(--mg-bad)">Keys copied into every config file</text>
+<rect x="294.6" y="156" width="290.8" height="24" rx="7" fill="var(--mg-bg)"/>
+<rect x="294.6" y="156" width="290.8" height="24" rx="7" fill="var(--mg-bad)" fill-opacity="0.140" stroke="var(--mg-bad)" stroke-opacity="0.4"/>
+<path transform="translate(301.6 161.0) scale(0.700)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-bad)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="322.6" y="172.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="var(--mg-bad)">Tool text reaches models unreviewed</text>
+<rect x="320.08" y="214" width="239.8" height="24" rx="7" fill="var(--mg-bg)"/>
+<rect x="320.08" y="214" width="239.8" height="24" rx="7" fill="var(--mg-bad)" fill-opacity="0.140" stroke="var(--mg-bad)" stroke-opacity="0.4"/>
+<path transform="translate(327.1 219.0) scale(0.700)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-bad)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="348.1" y="230.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="var(--mg-bad)">No record of who called what</text>
+<rect x="12" y="288" width="856" height="290" rx="16" fill="var(--mg-surface)"/>
+<rect x="12" y="288" width="856" height="290" rx="16" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="12.5" y="288.5" width="855" height="289" rx="16" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(32.0 309.0) scale(0.800)" d="M4 10.5 8 14l8-9" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="56.0" y="322.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-accent)" letter-spacing="1.2">WITH MCP-GATEWAY</text>
+<text x="218.0" y="322.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="var(--mg-muted)">one address, one key per app, approved tools only</text>
+<rect x="32" y="352" width="178" height="52" rx="12" fill="var(--mg-surface)"/>
+<rect x="32" y="352" width="178" height="52" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="32.5" y="352.5" width="177" height="51" rx="12" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(46.0 361.0) scale(0.800)" d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="374.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="var(--mg-ink)">Claude Code</text>
+<path transform="translate(46.0 382.0) scale(0.750)" d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" fill="none" stroke="var(--mg-ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="394.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-ok)">1 app key</text>
+<rect x="32" y="414" width="178" height="52" rx="12" fill="var(--mg-surface)"/>
+<rect x="32" y="414" width="178" height="52" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="32.5" y="414.5" width="177" height="51" rx="12" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(46.0 423.0) scale(0.800)" d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="436.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="var(--mg-ink)">Cursor</text>
+<path transform="translate(46.0 444.0) scale(0.750)" d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" fill="none" stroke="var(--mg-ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="456.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-ok)">1 app key</text>
+<rect x="32" y="476" width="178" height="52" rx="12" fill="var(--mg-surface)"/>
+<rect x="32" y="476" width="178" height="52" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="32.5" y="476.5" width="177" height="51" rx="12" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(46.0 485.0) scale(0.800)" d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="498.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="var(--mg-ink)">Your agent</text>
+<path transform="translate(46.0 506.0) scale(0.750)" d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" fill="none" stroke="var(--mg-ok)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="70.0" y="518.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-ok)">1 app key</text>
+<rect x="670" y="352" width="178" height="38" rx="10" fill="var(--mg-surface)"/>
+<rect x="670" y="352" width="178" height="38" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="670.5" y="352.5" width="177" height="37" rx="10" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(684.0 362.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="712.0" y="376.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="500" fill="var(--mg-ink)">tickets</text>
+<rect x="670" y="398" width="178" height="38" rx="10" fill="var(--mg-surface)"/>
+<rect x="670" y="398" width="178" height="38" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="670.5" y="398.5" width="177" height="37" rx="10" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(684.0 408.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="712.0" y="422.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="500" fill="var(--mg-ink)">docs</text>
+<rect x="670" y="444" width="178" height="38" rx="10" fill="var(--mg-surface)"/>
+<rect x="670" y="444" width="178" height="38" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="670.5" y="444.5" width="177" height="37" rx="10" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(684.0 454.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="712.0" y="468.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="500" fill="var(--mg-ink)">git</text>
+<rect x="670" y="490" width="178" height="38" rx="10" fill="var(--mg-surface)"/>
+<rect x="670" y="490" width="178" height="38" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="670.5" y="490.5" width="177" height="37" rx="10" fill="none" stroke="url(#why-edge)"/>
+<path transform="translate(684.0 500.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="712.0" y="514.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="14" font-weight="500" fill="var(--mg-ink)">crm</text>
+<path d="M210 378 C 255 378, 255 432, 300 432" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.8" stroke-linecap="round"/>
+<circle cx="300" cy="432" r="3" fill="var(--mg-accent)"/>
+<path d="M210 440 C 255 440, 255 462, 300 462" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.8" stroke-linecap="round"/>
+<circle cx="300" cy="462" r="3" fill="var(--mg-accent)"/>
+<path d="M210 502 C 255 502, 255 492, 300 492" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.8" stroke-linecap="round"/>
+<circle cx="300" cy="492" r="3" fill="var(--mg-accent)"/>
+<path d="M580 420 C 625 420, 625 371, 670 371" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.8" stroke-linecap="round"/>
+<circle cx="670" cy="371" r="3" fill="var(--mg-accent)"/>
+<path d="M580 444 C 625 444, 625 417, 670 417" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.8" stroke-linecap="round"/>
+<circle cx="670" cy="417" r="3" fill="var(--mg-accent)"/>
+<path d="M580 468 C 625 468, 625 463, 670 463" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.8" stroke-linecap="round"/>
+<circle cx="670" cy="463" r="3" fill="var(--mg-accent)"/>
+<path d="M580 492 C 625 492, 625 509, 670 509" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.8" stroke-linecap="round"/>
+<circle cx="670" cy="509" r="3" fill="var(--mg-accent)"/>
+<rect x="300" y="344" width="280" height="218" rx="14" fill="var(--mg-surface)"/>
+<rect x="300" y="344" width="280" height="218" rx="14" fill="var(--mg-accent)" fill-opacity="0.060" stroke="var(--mg-accent)" stroke-opacity="0.55" stroke-width="1.25"/>
+<rect x="300.5" y="344.5" width="279" height="217" rx="14" fill="none" stroke="url(#why-edge)"/>
+<rect x="320" y="360" width="9.3" height="28" rx="4.7" fill="none" stroke="var(--mg-accent)" stroke-width="2.4"/>
+<rect x="322.7" y="366.7" width="4" height="14.6" rx="2" fill="var(--mg-accent)"/>
+<text x="346.0" y="381.0" font-family="Archivo, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="18" font-weight="800" fill="var(--mg-ink)" letter-spacing="-0.3">mcp-gateway</text>
+<rect x="314" y="406" width="252" height="30" rx="8" fill="var(--mg-bg)" fill-opacity="0.55" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<path transform="translate(324.0 412.0) scale(0.900)" d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="352.0" y="426.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="var(--mg-text)">Server keys stay here</text>
+<rect x="314" y="444" width="252" height="30" rx="8" fill="var(--mg-bg)" fill-opacity="0.55" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<path transform="translate(324.0 450.0) scale(0.900)" d="M7 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 17a5 5 0 0 1 10 0M13 4a3 3 0 0 1 0 5M15 12a5 5 0 0 1 3 5" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="352.0" y="464.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="var(--mg-text)">Rules per app and group</text>
+<rect x="314" y="482" width="252" height="30" rx="8" fill="var(--mg-bg)" fill-opacity="0.55" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<path transform="translate(324.0 488.0) scale(0.900)" d="M4 10.5 8 14l8-9M3 3h7" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="352.0" y="502.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="var(--mg-text)">Only approved tool text</text>
+<rect x="314" y="520" width="252" height="30" rx="8" fill="var(--mg-bg)" fill-opacity="0.55" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<path transform="translate(324.0 526.0) scale(0.900)" d="M2 10h3l2-5 3 10 2-5h6" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="352.0" y="540.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="500" fill="var(--mg-text)">Every call in the log</text>
+</svg>

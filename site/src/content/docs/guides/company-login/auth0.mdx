@@ -1,0 +1,150 @@
+---
+title: Auth0
+description: Set up Auth0 for mcp-gateway. Register the gateway as an API whose identifier is the audience, give services a machine-to-machine app, and add groups to tokens with a Post Login Action.
+---
+
+import { Aside, Steps, Tabs, TabItem, LinkCard, CardGrid } from '@astrojs/starlight/components';
+
+The `auth0` preset reads the client ID from `azp` (Auth0 token profile) or `client_id`
+(RFC 9068 profile), and counts a token as a person's when its `sub` is a user ID, such as
+`auth0|507f1f77`, and `gty` isn't `client-credentials`. This page uses the tenant
+`acme.eu.auth0.com` and the gateway at `https://mcp.example.com`.
+
+| Value | In this example |
+|---|---|
+| Issuer | `https://acme.eu.auth0.com/` (with the trailing slash) |
+| Audience for `/mcp` | the API's **Identifier**, here `https://mcp.example.com/mcp` |
+| Preset | `auth0` |
+| Client ID claim | `azp`, or `client_id` with the RFC 9068 profile |
+| Groups | a namespaced claim you add, here `https://mcp.example.com/groups` |
+
+<Aside type="caution" title="The issuer ends with a slash">
+	Auth0's issuer is `https://<tenant>/`, with a trailing slash, and the gateway compares it
+	exactly with the discovery document. With a custom domain, the issuer is that domain.
+	Read the value from the document:
+
+	```sh title="Read your tenant's issuer"
+	curl -sS https://acme.eu.auth0.com/.well-known/openid-configuration | jq -r .issuer
+	```
+</Aside>
+
+## Part 1: tokens for apps on /mcp
+
+<Steps>
+
+1. **Register the gateway as an API.** Open **Applications** › **APIs** › **Create API**.
+
+   | Field | Value |
+   |---|---|
+   | Name | `mcp-gateway` |
+   | Identifier | `https://mcp.example.com/mcp` |
+   | JWT Profile | `Auth0` or `RFC 9068`. Both work with the preset. |
+   | JWT Signing Algorithm | `RS256` or `PS256`, never `HS256` |
+
+   The identifier becomes the `aud` of tokens for this API and can't be changed later.
+   Trailing slashes count: `https://mcp.example.com/mcp/` is a different identifier. The
+   gateway refuses `HS256` tokens, which are signed with a shared secret.
+
+2. **Create the service's app.** Open **Applications** › **Applications** ›
+   **Create Application**, choose **Machine to Machine Applications**, and authorize it for
+   the `mcp-gateway` API. You can also do this later on the API's
+   **Machine to Machine Applications** tab. Copy the **Client ID** and **Client Secret**.
+
+   Its tokens carry `gty` `client-credentials` and a `sub` of `<client-id>@clients`, so
+   they never count as a person.
+
+3. **Optional: groups for people.** Auth0 has no groups claim of its own. A Post Login
+   Action can copy a user's roles into a namespaced claim. Open **Actions** › **Library**
+   › **Build Custom**, pick the **Login / Post Login** trigger, and deploy:
+
+   ```js title="Post Login Action: roles as groups"
+   exports.onExecutePostLogin = async (event, api) => {
+     const claim = 'https://mcp.example.com/groups';
+     const roles = event.authorization?.roles ?? [];
+     api.idToken.setCustomClaim(claim, roles);
+     api.accessToken.setCustomClaim(claim, roles);
+   };
+   ```
+
+   Then add it to the **Login** flow. Assign roles under **User Management** › **Roles**.
+
+4. **Configure the gateway** and restart every copy:
+
+   ```sh title="Environment: company tokens from Auth0"
+   MCPGW_OIDC_ISSUER=https://acme.eu.auth0.com/
+   MCPGW_OIDC_PRESET=auth0
+   MCPGW_OIDC_AUDIENCE=https://mcp.example.com/mcp
+   MCPGW_OIDC_GROUPS_CLAIM=https://mcp.example.com/groups
+   ```
+
+5. **Add the client ID to an app** on the gateway's **Apps** page under
+   **Company tokens**.
+
+6. **Get a token and call the gateway.**
+
+   ```sh title="Client credentials token from Auth0"
+   curl -sS https://acme.eu.auth0.com/oauth/token \
+     -H 'Content-Type: application/json' \
+     -d "{\"grant_type\": \"client_credentials\", \"client_id\": \"$SERVICE_CLIENT_ID\",
+          \"client_secret\": \"$SERVICE_CLIENT_SECRET\", \"audience\": \"https://mcp.example.com/mcp\"}"
+   ```
+
+   Send the `access_token` to `https://mcp.example.com/mcp` as
+   `Authorization: Bearer <token>`.
+
+</Steps>
+
+## Part 2: the console
+
+<Steps>
+
+1. **Create the console's app.** Open **Applications** › **Applications** ›
+   **Create Application** and choose **Regular Web Applications**.
+
+2. **Fill in its settings.**
+
+   | Field | Value |
+   |---|---|
+   | Allowed Callback URLs | `https://mcp.example.com/api/auth/oidc/callback` |
+   | Allowed Logout URLs | `https://mcp.example.com/login` |
+
+   Copy the **Client ID** and put the **Client Secret** in a file the gateway can read,
+   such as `/run/secrets/mcpgw/console-client-secret`.
+
+3. **Groups in the ID token** come from the same Action as above
+   (`api.idToken.setCustomClaim`).
+
+4. **Configure the gateway** and restart every control copy:
+
+   ```sh title="Environment: console login with Auth0"
+   MCPGW_OIDC_ISSUER=https://acme.eu.auth0.com/
+   MCPGW_OIDC_PRESET=auth0
+   MCPGW_OIDC_GROUPS_CLAIM=https://mcp.example.com/groups
+   MCPGW_UI_OIDC_CLIENT_ID=Xy7ZaBcDeFgHiJkLmNoPqRsTuVwXyZ01
+   MCPGW_UI_OIDC_CLIENT_SECRET_FILE=/run/secrets/mcpgw/console-client-secret
+   MCPGW_UI_OIDC_NAME=Auth0
+   MCPGW_ADMIN_GROUPS=mcp-console-admin
+   MCPGW_VIEWER_GROUPS=mcp-console-viewer
+   ```
+
+   The groups are role names, as the Action sends them.
+
+</Steps>
+
+## Check it
+
+| Symptom | Likely cause |
+|---|---|
+| Every company token gets `401` | The issuer lacks its trailing slash, the API uses `HS256`, or the identifier differs from `MCPGW_OIDC_AUDIENCE` (a trailing slash counts). |
+| The client shows under **Unknown apps** | The token is fine; add the client ID to an app. |
+| A group rule never matches | The token is a machine-to-machine token (no person), the Action isn't in the Login flow, or `MCPGW_OIDC_GROUPS_CLAIM` differs from the claim name in the Action. |
+| "You don't have access to this console yet" | The person has none of the roles in `MCPGW_ADMIN_GROUPS` or `MCPGW_VIEWER_GROUPS`. |
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Company login overview" href="/mcp-gateway/guides/company-login/" />
+	<LinkCard title="Any OIDC login" href="/mcp-gateway/guides/company-login/generic/" />
+	<LinkCard title="Rules and groups" href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Security model" href="/mcp-gateway/concepts/security-model/" />
+</CardGrid>

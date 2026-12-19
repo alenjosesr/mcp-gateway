@@ -1,0 +1,89 @@
+<svg class="mg-diagram" data-diagram="request-path" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 470" role="img" aria-labelledby="request-path-title"><title id="request-path-title">The path of one tool call through the gateway. 1: who is calling, an app key or a company token. 2: rules, the app is on and a rule allows this tool, for this person&#x27;s groups. 3: the approved definition, offered by a working server copy. 4: limits, calls per minute and calls in progress. 5: the server&#x27;s sign-in, a fresh token from memory or one renewal. 6: the call, with a time limit and a 1 MB result cap. 7: the call log. A refused tool looks exactly like a tool that doesn&#x27;t exist.</title><defs><pattern id="request-path-grid" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M28 0H0V28" fill="none" stroke="var(--mg-grid)" stroke-opacity="1"/></pattern><radialGradient id="request-path-glow-a" cx="0.12" cy="0.1" r="0.6"><stop offset="0" stop-color="var(--mg-glow-a)" stop-opacity="1"/><stop offset="1" stop-color="var(--mg-glow-a)" stop-opacity="0"/></radialGradient><radialGradient id="request-path-glow-b" cx="0.92" cy="0.95" r="0.6"><stop offset="0" stop-color="var(--mg-glow-b)" stop-opacity="1"/><stop offset="1" stop-color="var(--mg-glow-b)" stop-opacity="0"/></radialGradient><linearGradient id="request-path-edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--mg-glass-edge)" stop-opacity="1"/><stop offset="0.38" stop-color="var(--mg-glass-edge)" stop-opacity="0"/></linearGradient><marker id="request-path-arrow-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="request-path-arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="request-path-arrow-faint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-faint)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="request-path-arrow-bad" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-bad)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="request-path-arrow-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-warn)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="request-path-arrow-rule_strong" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none" stroke="var(--mg-rule-strong)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs><rect width="880" height="470" rx="16" fill="var(--mg-bg)"/><rect width="880" height="470" rx="16" fill="url(#request-path-grid)"/><rect width="880" height="470" rx="16" fill="url(#request-path-glow-a)"/><rect width="880" height="470" rx="16" fill="url(#request-path-glow-b)"/>
+<rect x="20" y="20" width="840" height="36" rx="10" fill="var(--mg-surface)"/>
+<rect x="20" y="20" width="840" height="36" rx="10" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="20.5" y="20.5" width="839" height="35" rx="10" fill="none" stroke="url(#request-path-edge)"/>
+<path transform="translate(34.0 29.0) scale(0.900)" d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z" fill="none" stroke="var(--mg-info)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60.0" y="43.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="var(--mg-ink)">App sends tools/call</text>
+<text x="212.0" y="43.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="var(--mg-muted)">tickets_get_ticket</text>
+<text x="846.0" y="43.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-muted)" text-anchor="end">every check runs on every call</text>
+<rect x="20" y="70" width="152" height="150" rx="12" fill="var(--mg-surface)"/>
+<rect x="20" y="70" width="152" height="150" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="20.5" y="70.5" width="151" height="149" rx="12" fill="none" stroke="url(#request-path-edge)"/>
+<rect x="32" y="82" width="30" height="30" rx="9" fill="var(--mg-accent)" fill-opacity="0.140" stroke="var(--mg-accent)" stroke-opacity="0.35"/>
+<path transform="translate(38.0 88.0) scale(0.900)" d="M7 11a3 3 0 1 1 2.8-4H17v3h-2v2h-2v-2H9.8A3 3 0 0 1 7 11z" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="72.0" y="102.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-faint)" letter-spacing="1.2">STEP 1</text>
+<text x="32.0" y="140.0" font-family="Archivo, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="var(--mg-ink)">Who is calling</text>
+<text x="32.0" y="162.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">App key mgw_…</text>
+<text x="32.0" y="180.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">or company token</text>
+<rect x="32" y="186" width="57.8" height="24" rx="7" fill="var(--mg-bad)" fill-opacity="0.140" stroke="var(--mg-bad)" stroke-opacity="0.4"/>
+<path transform="translate(39.0 191.0) scale(0.700)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-bad)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="60.0" y="202.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="var(--mg-bad)">401</text>
+<path d="M174 145 H 186" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.9" stroke-linecap="round" marker-end="url(#request-path-arrow-accent)"/>
+<rect x="188" y="70" width="152" height="150" rx="12" fill="var(--mg-surface)"/>
+<rect x="188" y="70" width="152" height="150" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="188.5" y="70.5" width="151" height="149" rx="12" fill="none" stroke="url(#request-path-edge)"/>
+<rect x="200" y="82" width="30" height="30" rx="9" fill="var(--mg-accent)" fill-opacity="0.140" stroke="var(--mg-accent)" stroke-opacity="0.35"/>
+<path transform="translate(206.0 88.0) scale(0.900)" d="M7 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 17a5 5 0 0 1 10 0M13 4a3 3 0 0 1 0 5M15 12a5 5 0 0 1 3 5" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="240.0" y="102.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-faint)" letter-spacing="1.2">STEP 2</text>
+<text x="200.0" y="140.0" font-family="Archivo, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="var(--mg-ink)">Rules</text>
+<text x="200.0" y="162.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">App on, rule allows</text>
+<text x="200.0" y="180.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">tool, groups match</text>
+<rect x="200" y="186" width="123.4" height="24" rx="7" fill="var(--mg-bad)" fill-opacity="0.140" stroke="var(--mg-bad)" stroke-opacity="0.4"/>
+<path transform="translate(207.0 191.0) scale(0.700)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-bad)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="228.0" y="202.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="var(--mg-bad)">Unknown tool</text>
+<path d="M342 145 H 354" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.9" stroke-linecap="round" marker-end="url(#request-path-arrow-accent)"/>
+<rect x="356" y="70" width="152" height="150" rx="12" fill="var(--mg-surface)"/>
+<rect x="356" y="70" width="152" height="150" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="356.5" y="70.5" width="151" height="149" rx="12" fill="none" stroke="url(#request-path-edge)"/>
+<rect x="368" y="82" width="30" height="30" rx="9" fill="var(--mg-accent)" fill-opacity="0.140" stroke="var(--mg-accent)" stroke-opacity="0.35"/>
+<path transform="translate(374.0 88.0) scale(0.900)" d="M4 10.5 8 14l8-9M3 3h7" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="408.0" y="102.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-faint)" letter-spacing="1.2">STEP 3</text>
+<text x="368.0" y="140.0" font-family="Archivo, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="var(--mg-ink)">Approved</text>
+<text x="368.0" y="162.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">Stored definition,</text>
+<text x="368.0" y="180.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">working copy</text>
+<rect x="368" y="186" width="130.6" height="24" rx="7" fill="var(--mg-warn)" fill-opacity="0.140" stroke="var(--mg-warn)" stroke-opacity="0.4"/>
+<path transform="translate(375.0 191.0) scale(0.700)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-warn)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="396.0" y="202.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="var(--mg-warn)">not available</text>
+<path d="M510 145 H 522" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.9" stroke-linecap="round" marker-end="url(#request-path-arrow-accent)"/>
+<rect x="524" y="70" width="152" height="150" rx="12" fill="var(--mg-surface)"/>
+<rect x="524" y="70" width="152" height="150" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="524.5" y="70.5" width="151" height="149" rx="12" fill="none" stroke="url(#request-path-edge)"/>
+<rect x="536" y="82" width="30" height="30" rx="9" fill="var(--mg-accent)" fill-opacity="0.140" stroke="var(--mg-accent)" stroke-opacity="0.35"/>
+<path transform="translate(542.0 88.0) scale(0.900)" d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0zM10 6v4l2.5 2" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="576.0" y="102.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-faint)" letter-spacing="1.2">STEP 4</text>
+<text x="536.0" y="140.0" font-family="Archivo, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="var(--mg-ink)">Limits</text>
+<text x="536.0" y="162.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">Calls per minute,</text>
+<text x="536.0" y="180.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">calls in progress</text>
+<rect x="536" y="186" width="137.9" height="24" rx="7" fill="var(--mg-warn)" fill-opacity="0.140" stroke="var(--mg-warn)" stroke-opacity="0.4"/>
+<path transform="translate(543.0 191.0) scale(0.700)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-warn)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="564.0" y="202.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="var(--mg-warn)">Too many calls</text>
+<path d="M678 145 H 690" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.9" stroke-linecap="round" marker-end="url(#request-path-arrow-accent)"/>
+<rect x="692" y="70" width="152" height="150" rx="12" fill="var(--mg-surface)"/>
+<rect x="692" y="70" width="152" height="150" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="692.5" y="70.5" width="151" height="149" rx="12" fill="none" stroke="url(#request-path-edge)"/>
+<rect x="704" y="82" width="30" height="30" rx="9" fill="var(--mg-accent)" fill-opacity="0.140" stroke="var(--mg-accent)" stroke-opacity="0.35"/>
+<path transform="translate(710.0 88.0) scale(0.900)" d="M5 9h10v8H5zM7 9V6.5a3 3 0 0 1 6 0V9" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="744.0" y="102.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-faint)" letter-spacing="1.2">STEP 5</text>
+<text x="704.0" y="140.0" font-family="Archivo, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="var(--mg-ink)">Sign-in</text>
+<text x="704.0" y="162.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">Token from memory</text>
+<text x="704.0" y="180.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="var(--mg-muted)">or one renewal</text>
+<rect x="704" y="186" width="130.6" height="24" rx="7" fill="var(--mg-warn)" fill-opacity="0.140" stroke="var(--mg-warn)" stroke-opacity="0.4"/>
+<path transform="translate(711.0 191.0) scale(0.700)" d="M5 5l10 10M15 5 5 15" fill="none" stroke="var(--mg-warn)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="732.0" y="202.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="500" fill="var(--mg-warn)">not available</text>
+<path d="M768.0 220 V 256" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-opacity="0.9" stroke-linecap="round" marker-end="url(#request-path-arrow-accent)"/>
+<rect x="20" y="260" width="840" height="110" rx="12" fill="var(--mg-surface)"/>
+<rect x="20" y="260" width="840" height="110" rx="12" fill="var(--mg-accent)" fill-opacity="0.060" stroke="var(--mg-accent)" stroke-opacity="0.55" stroke-width="1.25"/>
+<rect x="20.5" y="260.5" width="839" height="109" rx="12" fill="none" stroke="url(#request-path-edge)"/>
+<rect x="36" y="276" width="30" height="30" rx="9" fill="var(--mg-accent)" fill-opacity="0.140" stroke="var(--mg-accent)" stroke-opacity="0.35"/>
+<path transform="translate(42.0 282.0) scale(0.900)" d="M3 4h14v4H3zM3 12h14v4H3zM6 6h.01M6 14h.01" fill="none" stroke="var(--mg-accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="76.0" y="296.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-faint)" letter-spacing="1.2">STEP 6 · THE CALL</text>
+<text x="36.0" y="332.0" font-family="Archivo, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="var(--mg-ink)">Gateway → tickets server, with the server&#x27;s own token</text>
+<text x="36.0" y="354.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-muted)">Never the app&#x27;s key. Time limit 30 s by default. Results over 1 MB refused. Secrets removed from errors.</text>
+<rect x="20" y="384" width="840" height="58" rx="12" fill="var(--mg-surface)"/>
+<rect x="20" y="384" width="840" height="58" rx="12" fill="none" stroke="var(--mg-glass-border)" stroke-opacity="1"/>
+<rect x="20.5" y="384.5" width="839" height="57" rx="12" fill="none" stroke="url(#request-path-edge)"/>
+<rect x="36" y="398" width="30" height="30" rx="9" fill="var(--mg-info)" fill-opacity="0.140" stroke="var(--mg-info)" stroke-opacity="0.35"/>
+<path transform="translate(42.0 404.0) scale(0.900)" d="M2 10h3l2-5 3 10 2-5h6" fill="none" stroke="var(--mg-info)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="76.0" y="418.0" font-family="'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="13" font-weight="500" fill="var(--mg-faint)" letter-spacing="1.2">STEP 7 · THE CALL LOG</text>
+<text x="283.0" y="418.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="var(--mg-muted)">app, server, tool, result, time; never arguments or results</text>
+</svg>

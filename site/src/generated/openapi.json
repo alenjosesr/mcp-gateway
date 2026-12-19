@@ -1,0 +1,4427 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Admin API",
+    "version": "0.1.0",
+    "description": "The admin API is what the console uses. Everything the console shows or changes goes\nthrough it, under `/api` on the **control** role. The pages below are generated from\nthe code, so they list every endpoint, parameter and schema exactly.\n\n**Who may call what.** Each endpoint names what it needs, never how it was proven:\n\n| Needs | Who | How |\n|---|---|---|\n| **Viewer** | Anyone logged in to the console: the local admin, a company admin or a company viewer | The `mcpgw_session` cookie |\n| **Editor** | The local admin or a company admin, never a viewer | The cookie |\n| **Admin key** | A pipeline | `Authorization: Bearer mgwa_…`, only on `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami` |\n| **Public** | Anyone | The login endpoints only |\n\nEvery change made with the cookie (POST, PUT, PATCH, DELETE, logging in and out\nincluded) also needs the header `X-MCPGW-CSRF: 1`, and a browser's `Origin`, when\nsent, must be the console's.\n\nApp keys (`mgw_…`) and company tokens made for `/mcp` never work here, and the\nsession cookie never works on `/mcp`.\n\nErrors come back as JSON with a `detail` field: a sentence for a person, or, for\n422, a list of problems with the field each one is about.\n"
+  },
+  "paths": {
+    "/api/auth/state": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Auth State",
+        "description": "Whether the admin password is set, who is logged in, and whether company login is on.\n\n**Needs:** no login; this is how you get or end a session.",
+        "operationId": "auth_state_api_auth_state_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthState"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/auth/setup": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Setup",
+        "description": "Use the one-time link to set the password, and log in.\n\n**Needs:** no login; this is how you get or end a session. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "setup_api_auth_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Login",
+        "description": "Log in with the local admin's password: the way in when the company login is down.\n\n**Needs:** no login; this is how you get or end a session. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "login_api_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Logout",
+        "description": "End this UI session; for a company login, also say where to end the login's session.\n\n**Needs:** no login; this is how you get or end a session. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "logout_api_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/servers": {
+      "get": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "List Servers",
+        "description": "Every server with its status and tool counts.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "list_servers_api_servers_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Servers Api Servers Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "Add Server",
+        "description": "Save a new server as a draft, with its sign-in and allowed hosts.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "add_server_api_servers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Server Api Servers Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/servers/{name}": {
+      "get": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "Server Detail",
+        "description": "Copies, tools, sign-in state with time to expiry, and the apps that use it.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "server_detail_api_servers__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Server Detail Api Servers  Name  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "Change Server",
+        "description": "Change a server. A new address must be confirmed or needs the secret again.\n\n``on_change: accept`` was chosen for one address and sign-in: changing either\nswitches it back to ``review`` (outside the local setup), unless the same\nrequest chooses ``accept`` again.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "change_server_api_servers__name__patch",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Change Server Api Servers  Name  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "Delete Server",
+        "description": "Delete a server with its rules and approvals. A new one with this name starts fresh.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "delete_server_api_servers__name__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Server Api Servers  Name  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/servers/{name}/test": {
+      "post": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "Test Server",
+        "description": "Check the server now, step by step, and store the result like a regular check.\n\nA sign-in that may not be used at this address is reported without\ncontacting the server, so Test never sends a token to an unconfirmed address.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "test_server_api_servers__name__test_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/servers/{name}/confirm-address": {
+      "post": {
+        "tags": [
+          "servers"
+        ],
+        "summary": "Confirm Address",
+        "description": "Let a fetched-token sign-in send its token to this server's new address.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "confirm_address_api_servers__name__confirm_address_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Confirm Address Api Servers  Name  Confirm Address Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/sign-ins/types": {
+      "get": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Sign In Types",
+        "description": "The settings form of each type, generated from its settings model.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "sign_in_types_api_sign_ins_types_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Sign In Types Api Sign Ins Types Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/sign-ins": {
+      "get": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "List Sign Ins",
+        "description": "Every sign-in, without secrets, with its token state.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "list_sign_ins_api_sign_ins_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Sign Ins Api Sign Ins Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Add Sign In",
+        "description": "Create a sign-in.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "add_sign_in_api_sign_ins_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Sign In Api Sign Ins Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/sign-ins/{name}": {
+      "patch": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Change Sign In",
+        "description": "Change settings or secrets. Saving throws away the current token.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "change_sign_in_api_sign_ins__name__patch",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Change Sign In Api Sign Ins  Name  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Delete Sign In",
+        "description": "Delete a sign-in that no server uses.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "delete_sign_in_api_sign_ins__name__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Sign In Api Sign Ins  Name  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/sign-ins/{name}/test": {
+      "post": {
+        "tags": [
+          "sign-ins"
+        ],
+        "summary": "Test Sign In",
+        "description": "Fetch a token now (token sign-ins only), without storing it.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "test_sign_in_api_sign_ins__name__test_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Test Sign In Api Sign Ins  Name  Test Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/approvals": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "List Approvals",
+        "description": "Pending definitions, each with the approved one it would replace.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "list_approvals_api_approvals_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Approvals Api Approvals Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/approvals/{definition_id}/approve": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Approve",
+        "description": "Approve a definition. Apps whose rules cover the tool get it at once.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "approve_api_approvals__definition_id__approve_post",
+        "parameters": [
+          {
+            "name": "definition_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Definition Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Decision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Approve Api Approvals  Definition Id  Approve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/approvals/{definition_id}/reject": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Reject",
+        "description": "Keep a definition hidden.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "reject_api_approvals__definition_id__reject_post",
+        "parameters": [
+          {
+            "name": "definition_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Definition Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Reject Api Approvals  Definition Id  Reject Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/tools/{definition_id}/withdraw": {
+      "post": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Withdraw",
+        "description": "Withdraw an approval. Apps lose the tool unless another approved definition is offered.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "withdraw_api_tools__definition_id__withdraw_post",
+        "parameters": [
+          {
+            "name": "definition_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Definition Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Withdraw Api Tools  Definition Id  Withdraw Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/tools": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "List Tools",
+        "description": "Every tool apps might see, and which apps can call it (\"who can call delete_ticket?\").\n\nA tool waiting for review has no approved definition yet; it shows the pending one,\nso its description and \"may change data\" marks are there before anyone approves it.\nA ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "list_tools_api_tools_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Tools Api Tools Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/apps": {
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "List Apps",
+        "description": "Every app with its rules, when it last connected, and its context budget.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "list_apps_api_apps_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Apps Api Apps Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Add App",
+        "description": "Create an app with its rules. The key is shown once, with ready-to-copy settings.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "add_app_api_apps_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add App Api Apps Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/apps/{name}": {
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "App Detail",
+        "description": "Rules, keys (never the key itself), limits and whether it has connected.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "app_detail_api_apps__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response App Detail Api Apps  Name  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Change App",
+        "description": "Change an app, or switch it off.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "change_app_api_apps__name__patch",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Change App Api Apps  Name  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Delete App",
+        "description": "Delete an app, its rules and keys.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "delete_app_api_apps__name__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete App Api Apps  Name  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/apps/{name}/budget": {
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "App Budget",
+        "description": "How much of a model's context this app's tool list takes, and which tools go unused.\n\nThe tools are exactly what ``tools/list`` on ``/mcp`` gives the app (for\na person in every group its rules name, so the longest list); the\ntokens are an estimate (``mcpgw.budget``). Calls come from the per-minute\ncounts, which are kept for ``MCPGW_LOG_DAYS``, so the window is the shorter\nof that and 30 days. \"Unused\" is only claimed when the app is older than\nthe window; otherwise ``unused_known`` is false and the UI says so.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "app_budget_api_apps__name__budget_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response App Budget Api Apps  Name  Budget Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/apps/{name}/rules": {
+      "put": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Set Rules",
+        "description": "Replace all rules of an app.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "set_rules_api_apps__name__rules_put",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RuleIn"
+                },
+                "title": "Rules"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Set Rules Api Apps  Name  Rules Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/apps/{name}/keys": {
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Add Key",
+        "description": "A second key, so keys can be changed without a gap. At most two per app.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "add_key_api_apps__name__keys_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeyIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Add Key Api Apps  Name  Keys Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/apps/{name}/keys/{key_id}": {
+      "delete": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Delete Key",
+        "description": "Delete a key. Apps using it get 401 within seconds.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "delete_key_api_apps__name__keys__key_id__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Key Api Apps  Name  Keys  Key Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/apps/{name}/clients": {
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Add Client",
+        "description": "Let this app call ``/mcp`` with company tokens issued to this client ID.\n\nA client that was refused before (listed under unknown apps) is taken over.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "add_client_api_apps__name__clients_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Add Client Api Apps  Name  Clients Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/apps/{name}/clients/{client_row}": {
+      "delete": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Delete Client",
+        "description": "Stop accepting this client ID's company tokens for the app. Takes seconds.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "delete_client_api_apps__name__clients__client_row__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "client_row",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Client Row"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Client Api Apps  Name  Clients  Client Row  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/activity/calls": {
+      "get": {
+        "tags": [
+          "activity"
+        ],
+        "summary": "Calls",
+        "description": "The newest calls, with filters, one page at a time. Arguments and results are never stored.\n\n``call`` is one call's ID, for Try it's link to the row of the run it made.\nPages run newest first, ordered by time and then ID, so calls logged in the\nsame instant keep a fixed order. ``next`` is the cursor for the following\npage, or null on the last one. A cursor points just past the last row\nshown (keyset paging), so calls arriving meanwhile don't shift later pages.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "calls_api_activity_calls_get",
+        "parameters": [
+          {
+            "name": "app",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "App"
+            }
+          },
+          {
+            "name": "server",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Server"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tool"
+            }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result"
+            }
+          },
+          {
+            "name": "call",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Call"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Calls Api Activity Calls Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/activity/changes": {
+      "get": {
+        "tags": [
+          "activity"
+        ],
+        "summary": "Changes",
+        "description": "Who changed which setting. Never secrets.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "changes_api_activity_changes_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {},
+                  "title": "Response Changes Api Activity Changes Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/activity/stats": {
+      "get": {
+        "tags": [
+          "activity"
+        ],
+        "summary": "Stats",
+        "description": "Totals and a time series for charts, from the per-minute counts.\n\n``app`` and ``server`` narrow every figure to one app or one server, for the\ntraffic panels on their pages. Nothing here reads the raw call log.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "stats_api_activity_stats_get",
+        "parameters": [
+          {
+            "name": "window",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1h",
+                "24h",
+                "7d"
+              ],
+              "type": "string",
+              "default": "1h",
+              "title": "Window"
+            }
+          },
+          {
+            "name": "app",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "App"
+            }
+          },
+          {
+            "name": "server",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Server"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Stats Api Activity Stats Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/overview": {
+      "get": {
+        "tags": [
+          "activity"
+        ],
+        "summary": "Overview",
+        "description": "What needs a person first, then the numbers.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "overview_api_overview_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Overview Api Overview Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/try": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Try It",
+        "description": "Explain the decision step by step, without calling anything.\n\n**Needs:** a console session (viewer or admin). Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "try_it_api_try_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Try It Api Try Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Settings Page",
+        "description": "Allowed hosts, our own copies, and how this installation runs.\n\nNever a secret: the metrics token and the proxy address (which may carry a\npassword) are reported only as on or off.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "settings_page_api_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Settings Page Api Settings Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/settings/hosts": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Add Host",
+        "description": "Allow the gateway to connect to a host.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "add_host_api_settings_hosts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Host Api Settings Hosts Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/settings/hosts/{host}": {
+      "delete": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Remove Host",
+        "description": "Stop allowing a host. Servers on it stop working at once.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "remove_host_api_settings_hosts__host__delete",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Host"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Remove Host Api Settings Hosts  Host  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/notifications": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "List Channels",
+        "description": "Every channel with its latest delivery, counts for the last day, and recent messages.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "list_channels_api_notifications_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response List Channels Api Notifications Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Add Channel",
+        "description": "Save a channel. Its host becomes an allowed host, after the egress check.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "add_channel_api_notifications_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Channel Api Notifications Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/notifications/{name}": {
+      "patch": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Change Channel",
+        "description": "Change which events a channel gets, switch it on or off, or give it a new address.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "change_channel_api_notifications__name__patch",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Change Channel Api Notifications  Name  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Delete Channel",
+        "description": "Delete a channel and its queued messages. Its host stays allowed.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "delete_channel_api_notifications__name__delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Channel Api Notifications  Name  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/notifications/{name}/secret": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "New Secret",
+        "description": "Sign a webhook channel's messages with a new secret. The old one stops working at once.\n\nReturns the secret the gateway made, this once (``None`` if you sent your own).\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "new_secret_api_notifications__name__secret_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SecretIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response New Secret Api Notifications  Name  Secret Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Remove Secret",
+        "description": "Stop signing a channel's messages.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "remove_secret_api_notifications__name__secret_delete",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Remove Secret Api Notifications  Name  Secret Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/notifications/{name}/test": {
+      "post": {
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Test Channel",
+        "description": "Send a test message now and say what happened. Works on a switched-off channel too.\n\nNo database connection is held while the receiver answers (``send_now``).\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "test_channel_api_notifications__name__test_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/admin-keys": {
+      "get": {
+        "tags": [
+          "admin keys"
+        ],
+        "summary": "List Admin Keys",
+        "description": "Every admin key, never the key itself.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "list_admin_keys_api_admin_keys_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Admin Keys Api Admin Keys Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin keys"
+        ],
+        "summary": "Add Admin Key",
+        "description": "Make an admin key. The answer holds the key once; it is never shown again.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "add_admin_key_api_admin_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminKeyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Add Admin Key Api Admin Keys Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/admin-keys/{key_id}": {
+      "delete": {
+        "tags": [
+          "admin keys"
+        ],
+        "summary": "Revoke Admin Key",
+        "description": "Revoke an admin key. The next request with it is refused.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "revoke_admin_key_api_admin_keys__key_id__delete",
+        "parameters": [
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Revoke Admin Key Api Admin Keys  Key Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/whoami": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Whoami",
+        "description": "The key's name, source, permissions and expiry, so a pipeline can check its setup.\n\n**Needs:** an admin key (`Authorization: Bearer mgwa_…`). Console sessions, app keys and company tokens are refused.",
+        "operationId": "whoami_api_whoami_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Whoami Api Whoami Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/api/apply": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Apply Files",
+        "description": "Make the source's entries match the files. ``dry_run`` shows the plan, changes nothing.\n\nProblems come back as 422 with a location per problem, and nothing changes.\nA ``plan`` key may only make dry runs: a pull request's pipeline runs code\nnobody reviewed yet, so the key it holds must not be able to change anything.\n\n**Needs:** an admin key (`Authorization: Bearer mgwa_…`). Console sessions, app keys and company tokens are refused.",
+        "operationId": "apply_files_api_apply_post",
+        "parameters": [
+          {
+            "name": "prune",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Prune"
+            }
+          },
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Dry Run"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Document"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/api/propose": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Propose",
+        "description": "Put definitions up for review before the rollout, through the normal approval queue.\n\nThe pipeline reads the tools from its test address itself, so ``control``\nnever connects there and never sends a secret to it. A definition that is\nalready known keeps its state; a new one is ``pending`` like a changed\ntool, and is approved on the Approvals page.\n\n**Needs:** an admin key (`Authorization: Bearer mgwa_…`). Console sessions, app keys and company tokens are refused.",
+        "operationId": "propose_api_propose_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Propose Api Propose Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/api/export": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Export",
+        "description": "The approved definitions of the source's servers, for ``mcpgw export`` (the lockfile).\n\nEach holds only the fields its fingerprint covers. Sorted by server, tool\nand fingerprint, so the same approvals always give the same file.\n\n**Needs:** an admin key (`Authorization: Bearer mgwa_…`). Console sessions, app keys and company tokens are refused.",
+        "operationId": "export_api_export_get",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Export Api Export Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "adminKey": []
+          }
+        ]
+      }
+    },
+    "/api/try/run": {
+      "post": {
+        "tags": [
+          "try it"
+        ],
+        "summary": "Run Tool",
+        "description": "Run one tool as the chosen app, after the admin confirmed, and return what it answered.\n\n**Needs:** a console session with the admin role. Viewers get 403. Being a change, it also needs the header `X-MCPGW-CSRF: 1`.",
+        "operationId": "run_tool_api_try_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Run Tool Api Try Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          },
+          "403": {
+            "description": "Logged in, but not allowed: a viewer, a missing CSRF header, another website's Origin, or a key without the permission or source."
+          }
+        },
+        "security": [
+          {
+            "session": [],
+            "csrf": []
+          }
+        ]
+      }
+    },
+    "/api/unknown-clients": {
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "summary": "Unknown Clients",
+        "description": "Client IDs whose valid company tokens were refused because no app has them.\n\nOnly the current company login's, newest first. Gateway copies keep at\nmost ``calllog.MAX_UNKNOWN_CLIENTS``.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "unknown_clients_api_unknown_clients_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Unknown Clients Api Unknown Clients Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AdminKeyIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "permissions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "plan",
+                "apply",
+                "propose"
+              ]
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Permissions"
+          },
+          "days": {
+            "type": "integer",
+            "maximum": 366.0,
+            "minimum": 1.0,
+            "title": "Days",
+            "default": 90
+          },
+          "servers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Servers",
+            "description": "Servers of other sources that this key's rules may name too"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "source",
+          "permissions"
+        ],
+        "title": "AdminKeyIn",
+        "description": "A new admin key: who it is for, its source, what it may do, how long it lives."
+      },
+      "AppIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "owner": {
+            "type": "string",
+            "title": "Owner",
+            "default": ""
+          },
+          "calls_per_minute": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Calls Per Minute",
+            "default": 600
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/RuleIn"
+            },
+            "type": "array",
+            "title": "Rules"
+          },
+          "key_days": {
+            "type": "integer",
+            "maximum": 366.0,
+            "minimum": 1.0,
+            "title": "Key Days",
+            "default": 90
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "AppIn",
+        "description": "A new app, its rules and the lifetime of its first key."
+      },
+      "AppPatch": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "on",
+                  "off"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "calls_per_minute": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calls Per Minute"
+          }
+        },
+        "type": "object",
+        "title": "AppPatch",
+        "description": "Changes to an app."
+      },
+      "AuthState": {
+        "properties": {
+          "setup_needed": {
+            "type": "boolean",
+            "title": "Setup Needed"
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "admin",
+                  "viewer"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "password",
+                  "oidc"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "company_login": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company Login"
+          }
+        },
+        "type": "object",
+        "required": [
+          "setup_needed",
+          "user"
+        ],
+        "title": "AuthState",
+        "description": "What the UI needs before showing anything."
+      },
+      "ChannelIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "webhook",
+              "slack"
+            ],
+            "title": "Kind",
+            "default": "webhook"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "events": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "review_needed",
+                "alert"
+              ]
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Events"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "host_kind": {
+            "type": "string",
+            "enum": [
+              "internal",
+              "public"
+            ],
+            "title": "Host Kind",
+            "default": "public"
+          },
+          "allow_http": {
+            "type": "boolean",
+            "title": "Allow Http",
+            "default": false
+          },
+          "signed": {
+            "type": "boolean",
+            "title": "Signed",
+            "description": "Webhook only: sign each message (X-MCPGW-Signature)",
+            "default": true
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret",
+            "description": "Webhook only: sign with this secret instead of one the gateway makes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "url"
+        ],
+        "title": "ChannelIn",
+        "description": "A new channel. ``url`` is never returned once saved."
+      },
+      "ChannelPatch": {
+        "properties": {
+          "events": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "review_needed",
+                    "alert"
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url",
+            "description": "A new address replaces the old one"
+          },
+          "host_kind": {
+            "type": "string",
+            "enum": [
+              "internal",
+              "public"
+            ],
+            "title": "Host Kind",
+            "default": "public"
+          },
+          "allow_http": {
+            "type": "boolean",
+            "title": "Allow Http",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ChannelPatch",
+        "description": "Changes to a channel. Only the fields that are sent change."
+      },
+      "ClientIn": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Client Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id"
+        ],
+        "title": "ClientIn",
+        "description": "A client ID of the company login (``MCPGW_OIDC_ISSUER``) that belongs to this app."
+      },
+      "Decision": {
+        "properties": {
+          "exposed_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposed Name"
+          },
+          "confirm_hidden_characters": {
+            "type": "boolean",
+            "title": "Confirm Hidden Characters",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "Decision",
+        "description": "Approve or reject. ``exposed_name`` renames the tool for apps."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HostIn": {
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "Host"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "internal",
+              "public"
+            ],
+            "title": "Kind",
+            "default": "internal"
+          },
+          "allow_http": {
+            "type": "boolean",
+            "title": "Allow Http",
+            "default": false
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources",
+            "description": "Keep the current list when left out; new hosts get ['ui']"
+          }
+        },
+        "type": "object",
+        "required": [
+          "host"
+        ],
+        "title": "HostIn",
+        "description": "An allowed host, and the sources whose files may use it (``ui`` is the web UI)."
+      },
+      "KeyIn": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "maximum": 366.0,
+            "minimum": 1.0,
+            "title": "Days",
+            "default": 90
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Name",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "KeyIn",
+        "description": "A new key's lifetime and a name to recognise it by."
+      },
+      "LoginIn": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "LoginIn",
+        "description": "Username and password."
+      },
+      "LogoutOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "logout_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logout Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "LogoutOut",
+        "description": "``logout_url``: where to end the company login's session too, if it supports that."
+      },
+      "ProposeIn": {
+        "properties": {
+          "server": {
+            "type": "string",
+            "title": "Server"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Url",
+            "description": "Where the pipeline read them, for reviewers"
+          },
+          "tools": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "server",
+          "url",
+          "tools"
+        ],
+        "title": "ProposeIn",
+        "description": "Tool definitions read from a test address before a rollout."
+      },
+      "RuleIn": {
+        "properties": {
+          "server": {
+            "type": "string",
+            "title": "Server"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "string",
+                "const": "all-approved"
+              }
+            ],
+            "title": "Tools",
+            "default": "all-approved"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Groups"
+          }
+        },
+        "type": "object",
+        "required": [
+          "server"
+        ],
+        "title": "RuleIn",
+        "description": "App may use ``tools`` (original names) on ``server``, or ``all-approved``.\n\n``groups``: only for people in one of these groups, by the ID the company\nlogin sends. Such a rule never matches an app key or a token without a person."
+      },
+      "RunIn": {
+        "properties": {
+          "app": {
+            "type": "string",
+            "maxLength": 40,
+            "title": "App"
+          },
+          "tool": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Tool"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Arguments"
+          },
+          "confirm": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Confirm",
+            "description": "The tool's name again, as the confirmation",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "app",
+          "tool"
+        ],
+        "title": "RunIn",
+        "description": "What to run: the app, the tool as apps see it, its arguments, and the typed confirmation."
+      },
+      "SecretIn": {
+        "properties": {
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret"
+          }
+        },
+        "type": "object",
+        "title": "SecretIn",
+        "description": "A new signing secret: your own, or leave it out to have one made."
+      },
+      "ServerIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "owner": {
+            "type": "string",
+            "title": "Owner",
+            "default": ""
+          },
+          "sign_in": {
+            "$ref": "#/components/schemas/SignInChoice"
+          },
+          "host_kind": {
+            "type": "string",
+            "enum": [
+              "internal",
+              "public"
+            ],
+            "title": "Host Kind",
+            "default": "internal"
+          },
+          "allow_http": {
+            "type": "boolean",
+            "title": "Allow Http",
+            "default": false
+          },
+          "timeout_s": {
+            "type": "number",
+            "maximum": 600.0,
+            "minimum": 1.0,
+            "title": "Timeout S",
+            "default": 30
+          },
+          "hide_errors": {
+            "type": "boolean",
+            "title": "Hide Errors",
+            "default": false
+          },
+          "on_change": {
+            "type": "string",
+            "enum": [
+              "review",
+              "accept"
+            ],
+            "title": "On Change",
+            "default": "review"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "url"
+        ],
+        "title": "ServerIn",
+        "description": "A new server."
+      },
+      "ServerPatch": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "on",
+                  "off"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 600.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout S"
+          },
+          "max_in_flight": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max In Flight"
+          },
+          "hide_errors": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hide Errors"
+          },
+          "on_change": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "review",
+                  "accept"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On Change"
+          },
+          "secrets": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secrets",
+            "description": "Needed when the address changes"
+          },
+          "allow_http": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Http",
+            "description": "Accept plain HTTP for the new address's host"
+          },
+          "sign_in": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sign In",
+            "description": "Name of an existing sign-in to use instead; null for none. A sign-in that sends its secret as it is needs `secrets` too."
+          }
+        },
+        "type": "object",
+        "title": "ServerPatch",
+        "description": "Changes to a server. Only the fields that are sent change."
+      },
+      "SetupIn": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "password": {
+            "type": "string",
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "token",
+          "password"
+        ],
+        "title": "SetupIn",
+        "description": "Set the admin password with the one-time link's token."
+      },
+      "SignInChoice": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new",
+              "existing",
+              "none"
+            ],
+            "title": "Mode",
+            "default": "none"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "none",
+              "fixed",
+              "basic",
+              "service_token",
+              "token_file"
+            ],
+            "title": "Type",
+            "default": "none"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Settings"
+          },
+          "secrets": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secrets"
+          }
+        },
+        "type": "object",
+        "title": "SignInChoice",
+        "description": "How the new server signs in: a new sign-in, an existing one, or none."
+      },
+      "SignInIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Settings"
+          },
+          "secrets": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secrets"
+          },
+          "used_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Used By"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "SignInIn",
+        "description": "A new sign-in."
+      },
+      "SignInPatch": {
+        "properties": {
+          "settings": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settings"
+          },
+          "secrets": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secrets"
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used By"
+          }
+        },
+        "type": "object",
+        "title": "SignInPatch",
+        "description": "Changes. ``secrets`` replaces the stored secrets, after a successful test."
+      },
+      "StepOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "text"
+        ],
+        "title": "StepOut",
+        "description": "One line of a test result."
+      },
+      "TestOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StepOut"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "steps",
+          "tools"
+        ],
+        "title": "TestOut",
+        "description": "The result of Test: each step, and the tools found."
+      },
+      "TestResult": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "text"
+        ],
+        "title": "TestResult",
+        "description": "The outcome of \"Send test\"."
+      },
+      "TryIn": {
+        "properties": {
+          "app": {
+            "type": "string",
+            "title": "App"
+          },
+          "tool": {
+            "type": "string",
+            "title": "Tool"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app",
+          "tool"
+        ],
+        "title": "TryIn",
+        "description": "The app and the tool name as apps see it."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "mcpgw_session",
+        "description": "The console's session cookie, set by `POST /api/auth/login`, `/api/auth/setup` or the company login. Lasts 8 hours."
+      },
+      "csrf": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-MCPGW-CSRF",
+        "description": "Must be `1` on every change (POST, PUT, PATCH, DELETE) made with the session cookie. A browser's `Origin`, when sent, must be the console's."
+      },
+      "adminKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "mgwa_…",
+        "description": "An admin key from Settings › Admin keys, for `mcpgw apply`, `propose` and `export`."
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "https://mcp.example.com",
+      "description": "Your console's address (MCPGW_UI_URL); http://localhost:8080 in the local setup."
+    }
+  ],
+  "tags": [
+    {
+      "name": "auth",
+      "description": "Logging in to the console: the local admin's password, the one-time admin link, and company login. These are the only endpoints that need no session."
+    },
+    {
+      "name": "servers",
+      "description": "MCP servers: add, test, change, delete. A new server is a draft until it passes a test; its tools then wait on Approvals."
+    },
+    {
+      "name": "sign-ins",
+      "description": "How the gateway proves who it is to a server. Secrets go in and are never shown again."
+    },
+    {
+      "name": "approvals",
+      "description": "Tool definitions waiting for review, approving and rejecting them, and the Tools page: who can call what."
+    },
+    {
+      "name": "apps",
+      "description": "Apps, their rules, keys, company-token client IDs and context budget."
+    },
+    {
+      "name": "activity",
+      "description": "The call log, the change log, chart data and the Overview page."
+    },
+    {
+      "name": "system",
+      "description": "Try it's explanation, allowed hosts and the Settings page."
+    },
+    {
+      "name": "notifications",
+      "description": "Slack and webhook channels for approvals, outages, refused sign-ins and expiring keys."
+    },
+    {
+      "name": "admin keys",
+      "description": "Keys for pipelines (`mgwa_…`), made by an admin. They work only on the four `files` endpoints."
+    },
+    {
+      "name": "files",
+      "description": "What `mcpgw apply`, `propose` and `export` call. Only admin keys work here."
+    },
+    {
+      "name": "try it",
+      "description": "Running a tool as an app from the console, after confirming."
+    }
+  ]
+}

@@ -1,0 +1,267 @@
+---
+title: Troubleshooting
+description: The real error messages mcp-gateway shows, grouped by where you see them, with what causes each one and how to fix it. Start, encryption key, database, console login, admin API, mcpgw apply, apps, server tests, outbound rules, notifications, metrics and Kubernetes.
+---
+
+import { Steps, Aside, CardGrid, LinkCard, Badge } from '@astrojs/starlight/components';
+
+Every message below is copied from the program. Search this page for the
+words you see. The messages never contain a secret or a database address,
+so you can paste them into a ticket.
+
+<Aside type="tip" title="Check the settings without starting">
+`mcpgw check-config` loads the settings and the key file, prints what is
+wrong, and starts nothing:
+
+```sh title="Terminal"
+podman compose exec gateway mcpgw check-config
+```
+
+```text title="Output"
+Settings are fine. Role: all. Public URL: http://localhost:8080
+```
+</Aside>
+
+## When the gateway starts
+
+A wrong setting stops the program at once, with one line per problem. The
+exit code is 1.
+
+```text title="Output"
+The gateway can't start because a setting is wrong:
+  MCPGW_ROLE: Input should be 'gateway', 'control' or 'all' (found 'both')
+```
+
+Some checks look at several settings at once. Their line starts with `: `
+instead of a setting's name, and the setting is named in the text.
+
+| Message | Cause and fix |
+|---|---|
+| `MCPGW_DATABASE_URL: Field required` | No database address. Set `MCPGW_DATABASE_URL` or `MCPGW_DATABASE_URL_FILE` |
+| `set MCPGW_DATABASE_URL or MCPGW_DATABASE_URL_FILE, not both` | Both are set. Keep one |
+| `MCPGW_DATABASE_URL: expected a postgresql:// address, found mysql://… (value hidden)` | The address isn't Postgres. Use `postgresql://user:password@host:5432/db` |
+| `MCPGW_DATABASE_URL_FILE: can't read …` | The file isn't there or the user can't read it. Check the mount and its mode |
+| `MCPGW_PUBLIC_URL uses plain HTTP for 'mcp.example.com'. App keys and passwords must not travel unprotected: put an HTTPS proxy in front and use https://` | Plain HTTP for a host other than `localhost`. Put HTTPS in front and use `https://` |
+| `MCPGW_UI_URL uses plain HTTP for …` | The same, for the console's address |
+| `MCPGW_MAX_STALE must be at least 30s, found 0:00:10` | Raise it to 30 seconds or more |
+| `MCPGW_DRAIN must be at most 5m, found 0:10:00` | Lower it to 5 minutes or less |
+| `MCPGW_HEALTH_INTERVAL: expected a duration such as 30s, 5m or 1h, found '5x'` | Durations take `s`, `m` and `h`, or a number of seconds |
+| `MCPGW_METRICS_TOKEN must be at least 16 characters` | Make a longer token, for example with `openssl rand -base64 32` |
+| `set MCPGW_METRICS_TOKEN or MCPGW_METRICS_TOKEN_FILE, not both` | Keep one |
+| `MCPGW_METRICS_TOKEN_FILE … is empty` | The token file has nothing in it. Write a token, or run `mcpgw keygen --token --output FILE` |
+| `MCPGW_PROXY: expected only a scheme, host and port, without a path` | Use `http://proxy.example.com:3128` |
+| `MCPGW_TRACE_LINK: expected an address with {trace_id} in it (value hidden)` | Add `{trace_id}` where the trace ID goes |
+| `MCPGW_OIDC_PRESET must be set with MCPGW_OIDC_ISSUER: keycloak, entra, okta, auth0 or generic` | There is no default preset. Pick yours. See [Company login](/mcp-gateway/guides/company-login/) |
+| `MCPGW_OIDC_ISSUER: the company login must use https:// (plain http only on localhost)` | Use the issuer's `https://` address |
+| `MCPGW_OIDC_PERSON_CLAIM is only for MCPGW_OIDC_PRESET=generic; the other presets have their own person test` | Remove it, or use the `generic` preset |
+| `MCPGW_ADMIN_GROUPS is set but MCPGW_UI_OIDC_CLIENT_ID isn't: set the console's client ID to turn company login for the console on` | The same for `MCPGW_VIEWER_GROUPS` and `MCPGW_UI_OIDC_CLIENT_SECRET`. Set the client ID, or remove the others |
+| `MCPGW_UI_OIDC_CLIENT_ID needs MCPGW_OIDC_ISSUER (and MCPGW_OIDC_PRESET): the company login the console signs in with` | Set the issuer and preset too |
+| `MCPGW_ADMIN_GROUPS must be set when company login for the console is on (MCPGW_UI_OIDC_CLIENT_ID): …` | There is no default admin group. Name yours as the login sends it |
+| `MCPGW_UI_OIDC_SCOPES must include openid` | Add `openid` |
+
+Every setting, with its type, default and an example, is on the
+[settings reference](/mcp-gateway/reference/settings/).
+
+## The encryption key
+
+| Message | Cause and fix |
+|---|---|
+| `can't read the encryption key file /var/lib/mcpgw/keys/encryption.key: [Errno 2] No such file or directory` | The key file isn't mounted, or `MCPGW_ENCRYPTION_KEYS_FILE` points elsewhere. On compose, the `keys` service makes it at the first start. On Kubernetes, create the `mcp-gateway-key` Secret |
+| `an encryption key is not a valid Fernet key: Fernet key must be 32 url-safe base64-encoded bytes.` | A line in the file isn't a key. Make keys with `mcpgw keygen`. Blank lines and lines starting with `#` are ignored |
+| `the encryption key file has no keys` | The file is empty |
+
+This one stops every copy at start, so a wrong key can never look healthy:
+
+```text title="Log"
+The encryption key does not match this database. Check MCPGW_ENCRYPTION_KEYS_FILE: during a key change the old key must stay in the file until `mcpgw rotate-key` has finished.
+```
+
+The key in the file isn't the one this database was set up with. Common
+causes: the `keys` volume was deleted and a new key was made, a restore used
+another installation's key, or the old key was removed before
+`mcpgw rotate-key` finished. Put the right key back. See
+[Change the encryption key](/mcp-gateway/guides/backup-and-restore/#change-the-encryption-key).
+
+## The database
+
+| Message | Cause and fix |
+|---|---|
+| `mcpgw migrate: [Errno 61] Connect call failed ('127.0.0.1', 1)` (or `[Errno 111]` on Linux) | Postgres isn't reachable at that address. Check the host, port, network rules and that Postgres is up. On Kubernetes, the `migrate` init container keeps failing until it is |
+| Changes take up to 10 seconds to reach the gateway | The `LISTEN` connection doesn't hear changes, so copies only see them on the 10-second reload. Most often a pooler in transaction mode sits in between. Use a direct connection or session mode. See [High availability](/mcp-gateway/guides/high-availability/#listen-needs-a-direct-connection) |
+
+## Console login
+
+| Message | Cause and fix |
+|---|---|
+| `Wrong username or password.` | The username is `admin` for the local admin |
+| `Too many failed attempts from your address. Try again in 8 seconds.` | Wrong passwords from your address make it wait longer each time. If everyone behind your proxy waits, set `FORWARDED_ALLOW_IPS` to the proxy's address |
+| ``No admin password is set yet. Run `mcpgw admin-link`.`` | Open a one-time link to set the password: `podman compose exec gateway mcpgw admin-link`, or `kubectl -n mcp-gateway exec deploy/control -- mcpgw admin-link` |
+| ``This link has expired or was already used. Run `mcpgw admin-link` for a new one.`` | Admin links work once, for 15 minutes. Make a new one |
+| `The password needs at least 12 characters.` | Choose a longer password |
+
+With company login for the console, a refused sign-in brings you back to the
+login page with one of these:
+
+| The page says | Cause and fix |
+|---|---|
+| You don't have access to this console yet | You signed in, but you aren't in a group in `MCPGW_ADMIN_GROUPS` or `MCPGW_VIEWER_GROUPS`. Check the group names exactly as the login sends them (Keycloak: `/console-admins`, Entra ID: the group's object ID). The gateway's log names the person |
+| *Company* isn't answering | The gateway can't reach the login's discovery document or token endpoint. Check the network and the proxy. The local admin still works |
+| The sign-in took too long | It started more than 10 minutes ago, or in another browser. Sign in again |
+| The sign-in was cancelled | The login didn't sign you in, or you cancelled |
+| The sign-in couldn't be checked | The `state`, `nonce`, issuer, audience or signature didn't match. The gateway's log says which. Check that the console's client ID and redirect URI (`MCPGW_UI_URL` + `/api/auth/oidc/callback`) match the login's settings |
+
+## The admin API
+
+These come back as `{"detail": "…"}`.
+
+| Status | Message | Cause and fix |
+|---|---|---|
+| `401` | `Please log in.` | No session cookie, or it ended |
+| `401` | `Please log in. An Authorization header works only with an admin key (mgwa_…), and only on /api/apply, /api/propose, /api/export and /api/whoami; app keys and company tokens are for /mcp.` | An app key or token was sent to the admin API. It never works there |
+| `401` | `This endpoint needs an admin key (mgwa_…) made in Settings.` | `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami` need an admin key, not a console session |
+| `401` | `This admin key is unknown or was revoked; this endpoint needs an admin key (mgwa_…) made in Settings.` | Check for a typo, or make a new key in Settings |
+| `401` | `This admin key expired on 2026-12-01. Make a new one in Settings.` | Admin keys expire. Make a new one |
+| `403` | `Admin keys work only for mcpgw apply, propose and export (/api/apply, /api/propose, /api/export and /api/whoami).` | An admin key was used on another endpoint |
+| `403` | `This admin key may only show the plan (--dry-run); applying needs an apply key.` | A `plan` key can only make dry runs |
+| `403` | `Missing the X-MCPGW-CSRF header that every change needs.` | Every `POST`, `PUT`, `PATCH` and `DELETE` with a session needs `X-MCPGW-CSRF: 1` |
+| `403` | `This request came from another website.` | The `Origin` isn't the console's own address. Another port or `http` instead of `https` counts as another website. Check `MCPGW_UI_URL` |
+| `403` | `Viewers can't change this. Ask an admin of this gateway.` | You are a viewer |
+| `413` | `The request is larger than … KB.` | The request body is too large |
+
+See [Admin API](/mcp-gateway/reference/admin-api/) for sessions, keys and
+roles.
+
+## mcpgw apply, propose and export
+
+The commands print `mcpgw apply: ` and the message. The exit code tells a
+pipeline what to do.
+
+| Exit | Meaning |
+|---|---|
+| `0` | Done, or nothing to do |
+| `1` | The files, the key or its permissions are wrong. The message says how |
+| `2` | Wrong command line |
+| `3` | Control can't be reached, or failed. Try again later |
+| `4` | `propose --fail-if-pending`, and some definitions wait for review |
+
+| Message | Exit | Cause and fix |
+|---|---|---|
+| `set MCPGW_URL to the control address, such as https://mcp.example.com` | 1 | Set `MCPGW_URL` |
+| `set MCPGW_ADMIN_KEY, or pass --key-file, with an admin key from Settings` | 1 | Set the key |
+| `MCPGW_URL http://mcp.example.com is plain HTTP, so anyone on the way could read the admin key. Use https://, or pass --insecure-http if you must` | 1 | Use `https://`. Plain HTTP works only for `localhost` |
+| `can't reach control at http://127.0.0.1:1: [Errno 61] Connection refused` | 3 | Control is down, or the address is wrong |
+| `control failed (503); try again` | 3 | Control answered with a server error |
+| `refused (401): This admin key is unknown or was revoked; …` | 1 | See the admin API table above |
+| `/path/to/config doesn't exist` | 1 | Check the `-f` path |
+| `no .yaml or .yml files in config` | 1 | The folder has no config files |
+| `config/team.yaml:1: source: is required: the name of your files` | 1 | Every file needs `source:` |
+| `the following arguments are required: -f/--file` | 2 | Pass the files with `-f` |
+
+See [Manage config from Git](/mcp-gateway/guides/gitops/) and the
+[command line reference](/mcp-gateway/reference/cli/#exit-codes).
+
+## Apps calling /mcp
+
+| What the app gets | Cause and fix |
+|---|---|
+| `401`, `{"error": "invalid_token", …}` | The app key or company token is missing, unknown, expired, or made for another audience. Check the key on the app's page in the console |
+| `400 Unknown Host header` | The app used a host name the gateway doesn't know. Use the address in `MCPGW_PUBLIC_URL`, or add the name to `MCPGW_ALLOWED_HOSTS` |
+| A `504` from the proxy after 30 or 60 seconds | Your Ingress or router ends the request before the call is done. Allow at least 35 seconds |
+
+When a call is refused, the app gets one of these texts. Activity shows the
+real reason in the Result column.
+
+| The app sees | Result in Activity | Cause and fix |
+|---|---|---|
+| `Unknown tool: 'tickets_delete_ticket'` | `unknown_tool` or `not_allowed` | The tool doesn't exist, or the app may not use it. The text is the same on purpose, so apps can't find hidden tools. Activity shows which, and the missing rule |
+| `tickets_get_ticket is not available right now` | `needs_review` | The tool is new or changed, and waits for approval. See [Tool approval](/mcp-gateway/concepts/tool-approval/) |
+| `tickets is not available right now` | `server_down`, `sign_in_failed` or `blocked` | No working server copy, the gateway can't sign in to it, or an admin must confirm a changed address or secret. The server's page says which |
+| `Too many calls, try again in 5 s` | `limited` | The app is over its calls-per-minute limit, which counts per gateway copy |
+| `The gateway is not available right now` | `stale` | This copy hasn't reached Postgres for `MCPGW_MAX_STALE` (5 minutes). Fix the database connection |
+| `tickets did not answer in time. The action may have happened. Check before repeating it.` | `timeout` | The server didn't answer within its time limit (30 s by default). The gateway never retries this, because the work may be done |
+| `The result from tickets was larger than the gateway allows (1 MB). Ask for less, e.g. a narrower search.` | `too_large` | Raise `MCPGW_MAX_RESULT_BYTES`, or make the tool return less |
+| `tickets answered in a form the gateway doesn't accept (compressed). An admin must check the server.` | `bad_encoding` | The server compressed its answer though the gateway asked it not to |
+
+## Testing a server
+
+The server's Test button, and the health check, go step by step. The first
+failed step says what is wrong.
+
+| Step | Cause and fix |
+|---|---|
+| `tickets.example.com is not an allowed host. An admin can add it under Settings.` | Add the host under Settings › Allowed hosts |
+| `tickets.example.com must use HTTPS, or an admin must accept HTTP for it.` | Use `https://`, or accept HTTP for that host in Settings |
+| `can't find the address of tickets.example.com` | DNS can't resolve the name from the gateway's network |
+| `tickets.example.com resolves to 169.254.169.254, a link-local or cloud metadata address` | Always refused |
+| `tickets.example.com is marked public but resolves to the private address 10.0.0.5. Mark it internal if that is expected.` | Mark the host internal in Settings if it really is internal |
+| `tickets.example.com looks like an address in an unusual form; write it plainly` | Addresses such as `2130706433` or `0x7f.1` are refused. Write the address plainly |
+| `The token URL changed. Enter the client secret again.` | Secrets are tied to where they may be sent. Enter the secret again |
+| `The server address changed. An admin must confirm the new address.` | Confirm the new address on the server's page |
+| `The server address changed. Enter the secret again.` | For fixed keys and basic sign-ins, enter the secret again |
+| `Couldn't get a token: …` | The token service refused or didn't answer. Check the token URL, client ID and secret |
+| `Couldn't sign in: …` | A token file or certificate file can't be read. Check the files under `MCPGW_SECRETS_DIR` and their mode |
+| `The server refused the client certificate (…)` | Add the certificate the server expects to the sign-in, or check that the server trusts it |
+| `The server refused the token, and renewing it failed: …` | Check the token service and the sign-in's client ID and secret |
+| `The server refused the sign-in (401)` | Check the sign-in settings |
+| `The server refused the sign-in (403)` | The sign-in works, but may not list tools. Ask the server's owner for the right scope |
+| `The server answered HTTP 404: …` | Is this the MCP address? It often ends in `/mcp` |
+| `Can't connect to localhost: …` | Inside a container, `localhost` is the container itself. In the local setup, try `host.containers.internal` |
+
+## Notifications
+
+A channel's last result shows on the Notifications page, and a failing
+channel shows on Overview.
+
+| Message | Cause and fix |
+|---|---|
+| `hooks.example.com didn't answer in time (15 s at most)` | The receiver is slow. It is tried again later |
+| `can't connect to hooks.example.com: …` | Network rules or DNS. On Kubernetes, keep a way out to your webhook hosts in the egress rules |
+| `hooks.example.com answered HTTP 500` | Tried again, waiting twice as long each time, up to 1 hour |
+| `hooks.example.com answered HTTP 404` | A `4xx` answer other than `408` and `429` fails at once. Check the address |
+| `hooks.example.com answered with a redirect (HTTP 301), which is never followed` | Use the final address |
+| `gave up after 6 attempts; the last one never finished` | `MCPGW_NOTIFY_ATTEMPTS` was reached |
+| `hooks.example.com is not an allowed host. An admin can add it under Settings.` | Webhooks follow the same outbound rules as servers. Allow the host |
+
+See [Slack and webhooks](/mcp-gateway/guides/notifications/).
+
+## Metrics
+
+| Answer | Cause and fix |
+|---|---|
+| `404 Not found` | No metrics token is set on this copy, so `/metrics` is off. Set `MCPGW_METRICS_TOKEN` or `MCPGW_METRICS_TOKEN_FILE` |
+| `401 The metrics token is missing or wrong` | Send `Authorization: Bearer <token>` with the same token |
+| Prometheus shows the target down with a timeout | On Kubernetes, label Prometheus's namespace `mcp-gateway/client=true` |
+
+## Kubernetes and OpenShift
+
+| What you see | Cause and fix |
+|---|---|
+| Pods stay in `Init` and restart the `migrate` container | Postgres isn't reachable yet, or the `mcp-gateway-db` Secret is wrong. Read the init container's log: `kubectl -n mcp-gateway logs deploy/gateway -c migrate` |
+| Pods are `Running` but never ready | `/readyz` stays false until the first snapshot loads. Read the logs for a settings or key message |
+| The Ingress returns `502` or `503`, and pods are ready | The Ingress controller's namespace isn't labelled `mcp-gateway/client=true`, so the network rules keep it out |
+| Long calls end with `504` | Raise the Ingress controller's timeout for `/mcp` to 60 seconds. The OpenShift overlay already does this for its Route |
+| Calls fail during every rollout | The grace period is shorter than `MCPGW_DRAIN` + 35 s. Keep `terminationGracePeriodSeconds: 60`, or raise it with the drain |
+| Everyone's logins slow down after one person's wrong passwords | `FORWARDED_ALLOW_IPS` isn't set, so every login seems to come from the Ingress controller |
+| Token files or client certificates "can't be read" on OpenShift | OpenShift's random user is in group 0. Mount the files with `defaultMode: 0440` |
+
+## Still stuck?
+
+<Steps>
+
+1. Read the gateway's log: `make logs`, `podman compose logs -f gateway`,
+   or `kubectl -n mcp-gateway logs deploy/control`.
+2. Open Activity and filter by result, and the server's page for its last
+   checks.
+3. Search the [issues on GitHub](https://github.com/alenjosesr/mcp-gateway/issues),
+   or open one with the message and the version from Settings.
+
+</Steps>
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Settings reference" href="/mcp-gateway/reference/settings/" description="Every environment variable, with its default and an example." />
+	<LinkCard title="Monitoring" href="/mcp-gateway/guides/monitoring/" description="Metrics, alerts and traces that show problems before users do." />
+	<LinkCard title="FAQ" href="/mcp-gateway/project/faq/" description="Short answers to common questions." />
+	<LinkCard title="Security policy" href="/mcp-gateway/project/security-policy/" description="How to report a vulnerability." />
+</CardGrid>

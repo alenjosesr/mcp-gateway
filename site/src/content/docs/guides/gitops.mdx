@@ -1,0 +1,691 @@
+---
+title: Manage config from Git
+description: Keep servers, sign-ins, apps and rules in YAML files in your repository. mcpgw apply sends them to the gateway from a pipeline, propose puts the next release's tools up for review, and export writes a lockfile of what reviewers approved.
+---
+
+import { Aside, Steps, Tabs, TabItem, FileTree, LinkCard, CardGrid, Badge } from '@astrojs/starlight/components';
+import Diagram from '../../../components/Diagram.astro';
+
+A team can keep its servers, sign-ins, apps and rules in its own repository instead of
+clicking them together in the console. A pipeline sends the files to the gateway with
+`mcpgw apply`. The console shows each entry with a **Git:** badge naming its source, and
+keeps it read-only there. Tool approval stays in the console, with a person.
+
+<Diagram
+	name="gitops"
+	caption="A pull request shows the plan with a key that can only plan. A push to main applies it with a key kept in a protected environment. Before a release, propose sends the next version's tools to Approvals, and export writes the approved definitions to a lockfile you commit."
+/>
+
+| From files | Stays in the console |
+|---|---|
+| Servers (address, title, owner, sign-in, timeout) | Approving and rejecting tools |
+| Sign-ins, with secrets as references | App keys (`mgw_…`): secrets, made in the console |
+| Apps, their rules and calls per minute | Company-token client IDs |
+| Public HTTPS hosts the servers use | Internal hosts, IP addresses and plain HTTP: an admin allows them per source |
+
+## Quick start
+
+This walk-through applies one server and one app from a folder called `gateway/`.
+
+<Steps>
+
+1. **Make two admin keys.** As an admin, open **Settings** › **Admin keys** ›
+   **Make an admin key**. Both keys belong to the same **Source**, the name your files
+   use, such as `support-platform`.
+
+   | Key | Permissions | Where it lives |
+   |---|---|---|
+   | Plan key | `plan` | Pull request jobs. It can only show the plan. |
+   | Apply key | `apply` (and `propose`, if the team proposes tools) | Only the job that runs on `main`, in a protected environment. |
+
+   Each key is shown once, stored as a hash, and expires after at most 366 days.
+
+2. **Allow internal hosts for the source.** Files may add a public HTTPS host on their
+   own. An internal host, an IP address or plain HTTP needs an admin first: in
+   **Settings** › **Allowed hosts**, add the host and list the source under **Sources**,
+   such as `ui, support-platform` (keep `ui` if the console uses the host too).
+
+3. **Write the files.**
+
+   ```yaml title="gateway/servers.yaml"
+   source: support-platform
+   servers:
+     - name: tickets
+       title: Tickets
+       owner: support-platform
+       url: https://tickets.internal.example.com/mcp
+   ```
+
+   ```yaml title="gateway/apps.yaml"
+   source: support-platform
+   apps:
+     - name: support-assistant
+       title: Support assistant
+       owner: support-platform
+       calls_per_minute: 120
+       rules:
+         - server: tickets
+           tools: [get_ticket, search_tickets]
+   ```
+
+4. **See the plan.** Nothing changes with `--dry-run`.
+
+   ```sh title="Dry run with the plan key"
+   export MCPGW_URL=https://mcp.example.com
+   export MCPGW_ADMIN_KEY=mgwa_...   # the plan key
+   mcpgw apply -f gateway/ --dry-run
+   ```
+
+   ```text title="Output"
+   Source support-platform: dry run, nothing was changed
+     + server   tickets  create
+         url: https://tickets.internal.example.com/mcp
+     + app      support-assistant  create
+         rule + tickets: get_ticket, search_tickets
+   Plan: 2 to create, 0 to change, 0 to switch off, 0 unchanged.
+   ```
+
+5. **Apply.** The plan key is refused for a real change:
+
+   ```text title="Output with the plan key, exit code 1"
+   mcpgw apply: refused (403): This admin key may only show the plan (--dry-run); applying needs an apply key.
+   ```
+
+   With the apply key it goes through, in one transaction:
+
+   ```sh title="Apply with the apply key"
+   export MCPGW_ADMIN_KEY=mgwa_...   # the apply key
+   mcpgw apply -f gateway/ --prune
+   ```
+
+   ```text title="Output"
+   Source support-platform
+     + server   tickets  create
+         url: https://tickets.internal.example.com/mcp
+     + app      support-assistant  create
+         rule + tickets: get_ticket, search_tickets
+   Applied: 2 to create, 0 to change, 0 to switch off, 0 unchanged.
+   ```
+
+6. **Approve the tools.** The gateway lists the new server's tools, and each one waits on
+   **Approvals** for a person, as for a server added in the console. Files can't skip
+   this ([below](#servers-from-files-are-always-reviewed)).
+
+7. **Run it again.** A second apply changes nothing:
+
+   ```text title="Output"
+   Source support-platform
+   No changes: everything matches the files (2 entries).
+   ```
+
+</Steps>
+
+## The files
+
+A source is one folder (or one file). `mcpgw apply -f` reads every `.yaml` and `.yml` file
+under the folder and merges them. Every file names the same `source:`. The full field list
+is in the [config files reference](/mcp-gateway/reference/config-files/).
+
+<FileTree>
+- gateway/
+  - sign-ins.yaml how servers sign in; secrets as references
+  - servers.yaml
+  - apps.yaml apps and their rules
+- approved.lock.yaml written by mcpgw export
+- .github/
+  - workflows/
+    - mcp-gateway.yaml plan on pull requests, apply on main
+</FileTree>
+
+The repository's [`examples/gitops/`](https://github.com/alenjosesr/mcp-gateway/tree/main/examples/gitops)
+folder is a complete source:
+
+<Tabs syncKey="gitops-files">
+<TabItem label="sign-ins.yaml">
+
+```yaml title="examples/gitops/support-platform/sign-ins.yaml"
+# Sign-ins of the support-platform team. Secrets are never written here:
+# only references, which control resolves from its own environment and its
+# secrets folder (MCPGW_SECRETS_DIR). Each one must start with the source.
+source: support-platform
+sign_ins:
+  - name: company-token
+    type: service_token
+    settings:
+      token_url: https://tokens.example.com/oauth/token
+      client_id: support-platform
+      send_credentials: headers
+      credential_names: {id: X-Client-Id, secret: X-Client-Secret}
+      response: {token: serviceAccessToken, expires_in: expires_in}
+    secrets:
+      # control's environment: MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET=...
+      client_secret: ${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}
+  - name: docs-key
+    type: fixed
+    settings: {header: X-Api-Key, prefix: ""}
+    secrets:
+      # A file in control's secrets folder, such as a mounted Kubernetes Secret.
+      value: ${file:support-platform/docs-key}
+```
+
+</TabItem>
+<TabItem label="servers.yaml">
+
+```yaml title="examples/gitops/support-platform/servers.yaml"
+# Internal hosts (and plain HTTP, and IP addresses) need an admin to allow
+# them for this source first: Settings > Allowed hosts, with
+# support-platform under Sources. Files can add public HTTPS hosts themselves.
+source: support-platform
+servers:
+  - name: tickets
+    title: Tickets
+    owner: support-platform
+    url: https://tickets.internal.example.com/mcp
+    sign_in: company-token
+  - name: docs
+    title: Docs
+    owner: support-platform
+    url: https://docs.internal.example.com/mcp
+    sign_in: docs-key
+```
+
+</TabItem>
+<TabItem label="apps.yaml">
+
+```yaml title="examples/gitops/support-platform/apps.yaml"
+# Apps and what they may use. Each apply replaces an app's rules as a whole.
+# App keys are secrets, so they are made in the UI, never here.
+source: support-platform
+apps:
+  - name: support-assistant
+    title: Support assistant
+    owner: support-platform
+    calls_per_minute: 120
+    rules:
+      - server: tickets
+        tools: [get_ticket, search_tickets]
+      - server: docs
+        tools: all-approved
+```
+
+</TabItem>
+</Tabs>
+
+The entries are the same bodies the admin API takes, with four differences on purpose:
+
+- **Unknown fields are refused.** A typo such as `tool:` for `tools:` can't quietly turn a
+  rule into "all approved tools".
+- **A server names its sign-in** (`sign_in: company-token`) from the same files, instead
+  of creating one inline.
+- **`secrets:` holds references only**, never a value.
+- **An app has no keys.** Keys are secrets and are made in the console.
+
+## Admin keys
+
+An admin key (`mgwa_…`) belongs to exactly one source and has named permissions.
+
+| Permission | Allows |
+|---|---|
+| `plan` | `mcpgw apply --dry-run` only. Anything else gets `403`. |
+| `apply` | `mcpgw apply`, which includes the plan. |
+| `propose` | `mcpgw propose` for the source's servers. |
+| any of them | `mcpgw export` of its own source, and `GET /api/whoami`. |
+
+- A key with `apply` or `propose` is an editor **for its own source only**. It changes
+  only that source's entries, and its rules may name only its own servers, plus servers
+  an admin adds to the key (**Other servers its rules may name**).
+- It works only on `/api/apply`, `/api/propose`, `/api/export` and `/api/whoami`.
+  Everywhere else in the admin API it gets `403`, and on `/mcp` it gets `401`. App keys,
+  company tokens and console sessions never work on those four endpoints.
+- Viewers can see admin keys but not make or revoke them. Making and revoking are in the
+  change log.
+
+Check a key's setup from a pipeline:
+
+```sh title="Which key is this?"
+curl -sS -H "Authorization: Bearer $MCPGW_ADMIN_KEY" https://mcp.example.com/api/whoami
+```
+
+```json title="Output"
+{"name":"support-platform-ci","source":"support-platform","permissions":["apply","propose"],"servers":[],"expires_at":"2027-03-19T06:01:15.551501Z"}
+```
+
+```text title="The same key anywhere else in the admin API"
+{"detail":"Admin keys work only for mcpgw apply, propose and export (/api/apply, /api/propose, /api/export and /api/whoami)."}
+```
+
+## Secret references
+
+Files live in Git, so a secret in a file is always a reference. Control resolves it from
+its own environment or its secrets folder, stores the value encrypted like a secret typed
+into the console, and reads it again every minute (`MCPGW_SECRET_REFRESH`). A secret your
+platform replaces is picked up without another apply.
+
+| Reference | Read from | Rule |
+|---|---|---|
+| `${env:MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN_SECRET}` | control's environment | The variable starts with `MCPGW_SECRET_`, the source in capitals with `-` as `_`, and `__`. |
+| `${file:support-platform/docs-key}` | `MCPGW_SECRETS_DIR` (default `/run/secrets/mcpgw`) | A relative path whose first part is the source. `..` is refused, and the file must stay inside the folder after following links. |
+
+One team can't read another team's secrets: the source is fixed in the admin key, and
+every reference must start with it. References appear only under `secrets:`.
+
+```text title="A reference to another source's variable"
+gateway/sign-ins.yaml:12: the variable 'MCPGW_SECRET_SUPPORT_PLATFORM__TOKEN' must start with MCPGW_SECRET_DOCS_TEAM__ (the source in capitals), such as MCPGW_SECRET_DOCS_TEAM__TOKEN
+Nothing was changed: 1 problem(s).
+```
+
+```text title="A variable control doesn't have"
+gateway/sign-ins.yaml:7: MCPGW_SECRET_SUPPORT_PLATFORM__DOCS_KEY is not set in the environment of control
+Nothing was changed: 1 problem(s).
+```
+
+## Allowed hosts stay the admin's
+
+Allowed hosts are the boundary of where the gateway may connect, and they belong to
+admins.
+
+- Files may add a host only when it is a DNS name (not an address in any form), marked
+  public with `host_kind: public` on the server, HTTPS only, and every address it resolves
+  to right now is public.
+- An internal host (the default `host_kind`), an IP address or plain HTTP needs an admin
+  to allow that host for the source first, under **Sources** in **Settings** › **Allowed hosts**.
+- Apply never changes a host's kind or plain-HTTP choice. `--prune` takes the source off
+  hosts its files no longer use, and never deletes the host.
+- An address another source registered can't be registered again, in any spelling.
+
+```yaml title="A public host the files may add themselves"
+source: support-platform
+servers:
+  - name: status
+    url: https://status.example.com/mcp
+    host_kind: public
+```
+
+```text title="Plan output: the host is added for this source"
+Source support-platform: dry run, nothing was changed
+  + host     status.example.com  create
+      kind: public
+      sources: ["support-platform"]
+  + server   status  create
+      url: https://status.example.com/mcp
+Plan: 2 to create, 0 to change, 0 to switch off, 0 unchanged.
+```
+
+```text title="An internal host nobody allowed yet"
+gateway/servers.yaml:6: An admin must allow internal host tickets.internal.example.com for source support-platform in Settings
+Nothing was changed: 1 problem(s).
+```
+
+## Reading the plan
+
+| Mark | Means |
+|---|---|
+| `+` | Create. |
+| `~` | Change. The changed fields follow, as `before -> after`. Rules show `rule -` and `rule +` lines. |
+| `-` | Switch off: the entry left the files and you passed `--prune`. |
+| `!` | A note about an entry, such as a server an admin set to accept new tools. |
+
+```text title="Changing an app: fewer tools and a lower limit"
+Source support-platform: dry run, nothing was changed
+  ~ app      support-assistant  change
+      calls_per_minute: 120 -> 60
+      rule - tickets: get_ticket, search_tickets
+      rule + tickets: get_ticket
+Plan: 0 to create, 1 to change, 0 to switch off, 1 unchanged.
+```
+
+An app's rules are replaced as a whole on every apply.
+
+## Pruning
+
+Without `--prune`, entries missing from the files are only listed. With it, they switch to
+**pruned**: they stop working, but nothing is deleted.
+
+```text title="Without --prune"
+Source support-platform: dry run, nothing was changed
+  Not in these files: app support-assistant. Apply with --prune to switch them off.
+No changes: everything matches the files (1 entries).
+```
+
+```text title="With --prune"
+Source support-platform
+  - app      support-assistant  switch off: not in the files
+      state: on -> pruned
+Applied: 0 to create, 0 to change, 1 to switch off, 1 unchanged.
+```
+
+When the entry comes back to the files, apply switches it on again (`state: pruned -> on`).
+Pruned entries can be deleted in the console.
+
+<Aside type="caution" title="An admin's off sticks">
+	An admin can switch any entry off in the console, and apply never switches it back on.
+	Only **pruned** entries are switched on again by apply.
+</Aside>
+
+## Servers from files are always reviewed
+
+A file can't set `on_change: accept` (approve new and changed tools automatically), or a
+team could approve its own tools. Only the local setup allows it. An admin can choose
+**accept** for a test server on the server's page, and files that leave `on_change` out
+keep that choice, until the files change the server's address or sign-in. Then it is back
+to review.
+
+```text title="on_change: accept from a file"
+on_change: accept needs an admin; servers from files are always reviewed. An admin can switch this server to accept in the UI
+```
+
+## Safe to run again
+
+- **Idempotent.** An entry that already matches isn't written, so a second apply changes
+  nothing. That matters for sign-ins: saving one throws its token away, and an unchanged
+  sign-in keeps it.
+- **All or nothing.** A whole apply is one transaction. A problem anywhere changes nothing,
+  and every problem is listed with its file and line. A dry run is the same transaction,
+  rolled back, so the plan is exactly what a real run does.
+- **One at a time.** Applies wait for each other. If another apply holds the rows for too
+  long, or someone takes a name in the console at the same moment, `mcpgw` exits with code
+  `3`; run it again.
+
+## Review tools before a release
+
+`mcpgw propose` reads the tools of a test address (staging, say) from where the pipeline
+runs and puts them up for review, before the release reaches the address the gateway uses.
+Control never connects to the test address and never sends it a secret.
+
+```sh title="Propose the next version's tools"
+mcpgw propose tickets --url https://tickets.staging.example.com/mcp \
+  --header "Authorization: Bearer $STAGING_TOKEN" --fail-if-pending
+```
+
+```text title="Output, exit code 4"
+  get_ticket: waits for review (new)
+  search_tickets: approved
+2 tools of tickets: 1 not approved yet; review them on Approvals.
+```
+
+- A definition the gateway already knows keeps its state. A new one waits on
+  **Approvals**, marked as proposed by the key and the test address.
+- `--fail-if-pending` exits `4` while anything waits, so a release job can stop until a
+  person approved the new text.
+- A changed input schema that would refuse the old inputs prints a `warning:` line under
+  the tool.
+- At most 500 definitions may wait for one server.
+- `propose` needs the `propose` permission, for a server of the key's own source.
+
+## The lockfile
+
+`mcpgw export` writes the approved definitions of the source's servers, sorted, the same
+text for the same approvals. Commit it: a diff then shows what reviewers approved since the
+last export.
+
+```sh title="Write the lockfile"
+mcpgw export -o approved.lock.yaml
+```
+
+```yaml title="approved.lock.yaml (shortened)"
+# Approved tool definitions, written by `mcpgw export`. Don't edit by hand: a change
+# here shows what reviewers approved since the last export. Non-ASCII characters are
+# written as escapes, so invisible ones can't hide in the review.
+servers:
+  tickets:
+    tools:
+      get_ticket:
+      - definition:
+          description: Get one support ticket by its ID.
+          inputSchema:
+            additionalProperties: false
+            properties:
+              ticket_id:
+                type: string
+            required:
+            - ticket_id
+            type: object
+          name: get_ticket
+          title: Get Ticket
+        exposed_name: tickets_get_ticket
+        fields:
+        - annotations
+        - description
+        - inputSchema
+        - name
+        - outputSchema
+        - title
+        fingerprint: 6542641abecc8073e5832b58027646f3c3720a67f44a77d8c41aca85c9e8b9f0
+source: support-platform
+```
+
+## Running mcpgw in a pipeline
+
+`mcpgw` comes with the gateway's Python package. A pipeline holds an admin key, so run
+`mcpgw` from a checkout of mcp-gateway at a full commit, from its lockfile:
+
+```sh title="Install and run mcpgw from its lockfile"
+git clone https://github.com/alenjosesr/mcp-gateway.git .mcpgw
+git -C .mcpgw checkout "$MCPGW_REF"   # a full 40-character commit
+uv sync --locked --no-dev --project .mcpgw
+uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --dry-run
+```
+
+Every dependency is then the locked version with its hash, never one published since.
+
+- The commands read `MCPGW_URL` and `MCPGW_ADMIN_KEY`, or `--key-file` with the key in a
+  file. Keep the key out of the command line.
+- The key goes only to an `https://` address, or to plain `http://` on the same computer
+  (`localhost`, `127.0.0.0/8`, `::1`). Anything else needs `--insecure-http`:
+
+  ```text title="A plain HTTP address that isn't this computer"
+  mcpgw apply: MCPGW_URL http://gateway.example.com is plain HTTP, so anyone on the way could read the admin key. Use https://, or pass --insecure-http if you must
+  ```
+
+### GitHub Actions
+
+The repository ships a [complete workflow](https://github.com/alenjosesr/mcp-gateway/blob/main/examples/gitops/github-actions.yaml)
+that shows the plan on a pull request and applies it on `main`:
+
+- **`MCPGW_PLAN_KEY`** (permission `plan`) is a repository secret. A pull request from a
+  branch of the repository runs code nobody has reviewed yet, and it gets the repository's
+  secrets, so its key can only show the plan. Pull requests from forks get no secrets and
+  skip the plan.
+- **`MCPGW_ADMIN_KEY`** (permission `apply`) is a secret of the `production` environment,
+  never a repository secret. Limit the environment's **Deployment branches and tags** to
+  `main`, so a workflow on another branch can't read it, and optionally add required
+  reviewers, so a person approves each apply.
+- Variables: `MCPGW_URL` and `MCPGW_REF`, a full commit of mcp-gateway. The workflow
+  refuses a tag or branch, as either can be moved.
+- Actions are pinned to full commits, the key is in the environment of the `mcpgw` step
+  only, and the workflow never uses `pull_request_target`.
+
+```yaml title=".github/workflows/mcp-gateway.yaml"
+# .github/workflows/mcp-gateway.yaml in the team's repository.
+# A pull request shows the plan; a push to main applies it.
+#
+# Two admin keys, made in the gateway under Settings > Admin keys:
+#
+# * MCPGW_PLAN_KEY, permission "plan" only: a repository secret. Pull requests
+#   from branches of this repository run code nobody has reviewed yet, and
+#   they get repository secrets, so the key they see can only show the plan
+#   (`--dry-run`). The gateway refuses any real change with it (403).
+#   Pull requests from forks get no secrets at all and skip the plan.
+# * MCPGW_ADMIN_KEY, permission "apply": a secret of the `production`
+#   environment, never a repository secret. Configure the environment under
+#   Settings > Environments: "Deployment branches and tags" limited to `main`
+#   (so a workflow on any other branch can't read the key), and optionally
+#   required reviewers (so a person approves each apply).
+#
+# Variables: MCPGW_URL (the gateway's address) and MCPGW_REF (the full
+# 40-character commit of mcp-gateway to run; a tag or branch is refused, as
+# either can be moved). The jobs check out mcp-gateway at that commit and run
+# `mcpgw` from its uv.lock (`uv sync --locked`), so every dependency is the
+# reviewed version with its hash, never a newer release published since. The
+# admin key is in the environment only of the step that runs `mcpgw`, not of
+# the install. Once signed images are published, the alternative is the
+# image by digest, after `cosign verify`.
+#
+# Never use `pull_request_target` here: it runs with secrets in the context of
+# the base branch while checking out the pull request's files.
+name: mcp-gateway
+on:
+  pull_request:
+    paths: ["gateway/**"]
+  push:
+    branches: [main]
+    paths: ["gateway/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      MCPGW_URL: ${{ vars.MCPGW_URL }}
+      MCPGW_REF: ${{ vars.MCPGW_REF }}
+    steps:
+      - name: Check that MCPGW_REF is a full commit
+        run: |
+          if ! [[ "$MCPGW_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Set the variable MCPGW_REF to a full 40-character commit of mcp-gateway"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: alenjosesr/mcp-gateway
+          ref: ${{ vars.MCPGW_REF }}
+          path: .mcpgw
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install mcpgw from its lockfile
+        run: uv sync --locked --no-dev --project .mcpgw
+      - name: Plan
+        env:
+          MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_PLAN_KEY }}
+        run: uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --prune --dry-run
+
+  apply:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Holds MCPGW_ADMIN_KEY; restricted to main, optionally with reviewers.
+    environment: production
+    permissions:
+      contents: read
+    concurrency:
+      group: mcp-gateway-apply
+      cancel-in-progress: false
+    env:
+      MCPGW_URL: ${{ vars.MCPGW_URL }}
+      MCPGW_REF: ${{ vars.MCPGW_REF }}
+    steps:
+      - name: Check that MCPGW_REF is a full commit
+        run: |
+          if ! [[ "$MCPGW_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Set the variable MCPGW_REF to a full 40-character commit of mcp-gateway"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: alenjosesr/mcp-gateway
+          ref: ${{ vars.MCPGW_REF }}
+          path: .mcpgw
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install mcpgw from its lockfile
+        run: uv sync --locked --no-dev --project .mcpgw
+      - name: Apply
+        env:
+          MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_ADMIN_KEY }}
+        run: uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --prune
+```
+
+### GitLab CI
+
+<Badge text="Not tested in a GitLab pipeline" variant="caution" />
+
+The same two-key pattern in GitLab: the plan key is a masked CI/CD variable that merge
+request pipelines can read; the apply key is a **protected**, masked variable scoped to the
+`production` environment, so only pipelines on protected branches see it.
+
+```yaml title=".gitlab-ci.yml"
+stages: [plan, apply]
+
+variables:
+  MCPGW_URL: https://mcp.example.com
+  MCPGW_REF: 0123456789abcdef0123456789abcdef01234567  # a full commit of mcp-gateway
+
+.mcpgw:
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm  # pin by digest in production
+  before_script:
+    - '[[ "$MCPGW_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "MCPGW_REF must be a full commit"; exit 1; }'
+    - git clone --quiet https://github.com/alenjosesr/mcp-gateway.git .mcpgw
+    - git -C .mcpgw checkout --quiet "$MCPGW_REF"
+    - uv sync --locked --no-dev --project .mcpgw
+
+plan:
+  extends: .mcpgw
+  stage: plan
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: ["gateway/**/*"]
+  script:
+    - MCPGW_ADMIN_KEY="$MCPGW_PLAN_KEY" uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --prune --dry-run
+
+apply:
+  extends: .mcpgw
+  stage: apply
+  environment: production
+  resource_group: mcp-gateway-apply
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: ["gateway/**/*"]
+  script:
+    - uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --prune
+```
+
+## Exit codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `0` | Done, or nothing to do. | |
+| `1` | The files, the key or its permissions are wrong. Each problem names the file and line, and nothing was changed. | Fix the files or the key. |
+| `2` | Wrong command line. | Check the flags (`mcpgw apply --help`). |
+| `3` | Control can't be reached or failed, or another apply of the same rows is running. | Try again later. |
+| `4` | `propose --fail-if-pending` and definitions wait for review. | Approve them on **Approvals**. |
+
+```text title="Control isn't reachable, exit code 3"
+mcpgw apply: can't reach control at http://localhost:8080: [Errno 61] Connection refused
+```
+
+```text title="A revoked key, exit code 1"
+mcpgw apply: refused (401): This admin key is unknown or was revoked; this endpoint needs an admin key (mgwa_…) made in Settings.
+```
+
+```text title="An entry made in the console, exit code 1"
+gateway/sign-ins.yaml:3: the sign-in docs-key was added in the UI; this key can change only the entries of support-platform
+```
+
+```text title="A typo in a field name, exit code 1"
+gateway/servers.yaml:7: Extra inputs are not permitted
+```
+
+## Not from files yet
+
+- App keys and company-token client IDs: make them in the console.
+- Taking over entries made in the console. A file naming one is refused. To move an entry
+  to Git, delete it in the console and apply the file; its tools are reviewed again.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Config files reference" description="Every field of sign-ins, servers and apps." href="/mcp-gateway/reference/config-files/" />
+	<LinkCard title="mcpgw apply, propose and export" href="/mcp-gateway/reference/cli/#mcpgw-apply" />
+	<LinkCard title="Tool approval" href="/mcp-gateway/concepts/tool-approval/" />
+	<LinkCard title="Slack and webhooks" description="Hear when proposed tools wait for review." href="/mcp-gateway/guides/notifications/" />
+</CardGrid>

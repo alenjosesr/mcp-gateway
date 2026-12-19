@@ -1,0 +1,178 @@
+---
+title: Webhooks
+description: What the gateway sends to a webhook or Slack channel. Covers the headers, the body, one real payload per event, signature checks in Python and Node, retries and at-least-once delivery.
+---
+
+import { Aside, Badge, Card, CardGrid, Code, LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+// Made by scripts/gen_docs_reference.py from the gateway's own message functions.
+import payloads from '../../../generated/webhook-payloads.json';
+import Diagram from '../../../components/Diagram.astro';
+
+A notification channel is either a **webhook** (any HTTPS endpoint that takes JSON) or a **Slack** incoming webhook. This page describes exactly what arrives. To set a channel up, read the [Notifications guide](/mcp-gateway/guides/notifications/). For how delivery works inside the gateway, read [Notifications](/mcp-gateway/concepts/notifications/).
+
+Every payload below was produced by the gateway's own message functions. Only the names and times are examples.
+
+## The request
+
+Each message is one `POST` with a JSON body:
+
+```http title="A signed webhook request"
+POST /hooks/mcp-gateway HTTP/1.1
+Host: hooks.example.com
+User-Agent: mcp-gateway/0.1.0
+Content-Type: application/json
+X-MCPGW-Timestamp: 1797660798
+X-MCPGW-Signature: v1=1f0d51e87140676092065603681f9672b68b820233c37202c8cdaf25d2642717
+
+{"id":"1287","event":"alert","title":"tickets is down","text":"Connection refused\nIts tools are hidden from apps until it works again.","link":"https://mcp.example.com/servers/tickets","at":"2026-12-19T06:13:18.769650+00:00","gateway":"https://mcp.example.com","details":{"server":"tickets","status":"down"}}
+```
+
+| Header | Value |
+|---|---|
+| `User-Agent` | `mcp-gateway/<version>` |
+| `Content-Type` | `application/json` |
+| `X-MCPGW-Timestamp` | Unix seconds when the message was signed. Only on signed webhook channels. |
+| `X-MCPGW-Signature` | `v1=` and the hex HMAC-SHA256 of `"<timestamp>.<body>"`. Only on signed webhook channels. |
+
+The body is compact JSON with no spaces. Check the signature against the raw bytes you received, never against JSON you parsed and wrote out again.
+
+Answer with any `2xx` to accept the message. Redirects are never followed.
+
+## The body
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The delivery's ID. The same message keeps the same `id` on every retry, so you can drop repeats. A message from **Send test** has an ID such as `test-3f9a1c2b7d4e`. |
+| `event` | string | `review_needed`, `alert`, `resolved` or `test` |
+| `title` | string | One line, ready to show |
+| `text` | string | More lines, joined with `\n`. May be empty. |
+| `link` | string or null | The console page to open, under `MCPGW_UI_URL` |
+| `at` | string | When the body was made, in ISO 8601 with a time zone |
+| `gateway` | string | The console's address (`MCPGW_UI_URL`, or `MCPGW_PUBLIC_URL` without one) |
+| `details` | object | Machine-readable fields. Which ones depends on the event, as shown below. |
+
+**Messages hold names only**: server, tool, sign-in and app names an admin created, and error texts already stripped of credentials. Never a tool's arguments or results, never a secret, never the channel's own address. An error text is cut at 300 characters.
+
+## Events
+
+A channel subscribes to `review_needed`, `alert`, or both (the default). Recoveries (`resolved`) come with `alert`.
+
+<Tabs>
+	<TabItem label="review_needed">
+		New or changed tool definitions of one server wait for review. Up to 15 tools are named; more become "and N more". The `details.tools` list always has every one.
+
+		<Code code={payloads.review_needed} lang="json" title="review_needed" />
+
+		When a definition holds invisible characters, `hidden_characters` is `true` and the text adds: `Hidden characters found in get_ticket. They can hide text from a reviewer that a model still reads.`
+	</TabItem>
+	<TabItem label="Server down">
+		A server copy was marked down after three failed checks, or its sign-in keeps failing. `details.status` is `down` or `sign_in_failed`.
+
+		<Code code={payloads.server_down} lang="json" title="alert: server down" />
+
+		<Code code={payloads.server_sign_in_failed} lang="json" title="alert: server can't sign in" />
+
+		<Code code={payloads.server_back} lang="json" title="resolved: server works again" />
+	</TabItem>
+	<TabItem label="Sign-in refused">
+		The token service keeps refusing a sign-in's secret.
+
+		<Code code={payloads.sign_in_refused} lang="json" title="alert: sign-in refused" />
+
+		<Code code={payloads.sign_in_works} lang="json" title="resolved: sign-in works again" />
+	</TabItem>
+	<TabItem label="Many servers">
+		More than half of all servers failed within a minute. The gateway suspects its own network and marks none of them down.
+
+		<Code code={payloads.many_servers_failing} lang="json" title="alert: many servers failed at once" />
+
+		<Code code={payloads.servers_recovered} lang="json" title="resolved: servers answer again" />
+	</TabItem>
+	<TabItem label="Key expiring">
+		An app key expires within 14 days. Checked every hour, sent at most once a day per key. The key's name, if it has one, is in the text.
+
+		<Code code={payloads.key_expiring} lang="json" title="alert: app key expiring" />
+	</TabItem>
+	<TabItem label="test">
+		What **Send test** sends. It goes out at once, not through the outbox.
+
+		<Code code={payloads.channel_check} lang="json" title="test" />
+	</TabItem>
+</Tabs>
+
+<Aside>
+A receiver should ignore fields and events it doesn't know. A newer gateway may add some.
+</Aside>
+
+## Slack
+
+A Slack channel gets Slack's own format instead: the title as the notification text, then blocks with the lines, a button into the console and the gateway's host. `&`, `<` and `>` in names are escaped. Slack messages are never signed; Slack checks its own webhook addresses.
+
+<Code code={payloads.slack_review_needed} lang="json" title="review_needed in Slack" />
+
+## Checking the signature
+
+A webhook channel is signed by default. The gateway makes a secret starting with `whsec_` and shows it once, or you bring your own of 16 to 200 characters. You can make a new secret at any time; the old one stops working at once.
+
+To check a message:
+
+1. Read `X-MCPGW-Timestamp` and refuse it if it is more than a few minutes away from your clock. This stops someone replaying an old message.
+2. Compute the HMAC-SHA256 of the timestamp, a `.`, and the raw body, with the secret as the key.
+3. Compare `v1=` plus the hex digest with `X-MCPGW-Signature`, in constant time.
+
+<Tabs>
+	<TabItem label="Python">
+		```python title="verify.py"
+		import hashlib
+		import hmac
+		import time
+
+
+		def verify(secret: str, timestamp: str, signature: str, body: bytes, max_age: int = 300) -> bool:
+		    """True if the message came from the gateway in the last max_age seconds."""
+		    if abs(time.time() - int(timestamp)) > max_age:
+		        return False
+		    signed = timestamp.encode() + b"." + body
+		    expected = "v1=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+		    return hmac.compare_digest(expected, signature)
+		```
+	</TabItem>
+	<TabItem label="Node">
+		```js title="verify.mjs"
+		import { createHmac, timingSafeEqual } from 'node:crypto';
+
+		// body is the raw request body as a Buffer.
+		export function verify(secret, timestamp, signature, body, maxAge = 300) {
+		  if (Math.abs(Date.now() / 1000 - Number(timestamp)) > maxAge) return false;
+		  const expected = 'v1=' + createHmac('sha256', secret).update(`${timestamp}.`).update(body).digest('hex');
+		  const a = Buffer.from(expected);
+		  const b = Buffer.from(signature ?? '');
+		  return a.length === b.length && timingSafeEqual(a, b);
+		}
+		```
+	</TabItem>
+</Tabs>
+
+Both snippets were checked against a message the gateway really sent: they accept it, and refuse it with one extra byte in the body or the wrong secret.
+
+## Delivery
+
+<Diagram name="outbox" caption="Messages are written to an outbox in the same transaction as the event, then sent by control with retries." />
+
+- **At least once.** A message is written to an outbox in the same transaction as the event that caused it, so a restart loses none. A receiver may see the same `id` twice; drop the repeat.
+- **Retries.** A failed send is tried again after [`MCPGW_NOTIFY_RETRY`](/mcp-gateway/reference/settings/#mcpgw_notify_retry) (30 s by default), doubling each time up to an hour, until [`MCPGW_NOTIFY_ATTEMPTS`](/mcp-gateway/reference/settings/#mcpgw_notify_attempts) (6 by default). Then the message is marked failed.
+- **No retry when it can't help.** A `4xx` answer other than `408` and `429` fails at once, and so does a redirect. A `5xx`, `408`, `429`, a timeout or a connection error is retried.
+- **15 seconds** at most per send, including the address check.
+- **No flooding.** The same alert goes to a channel at most once per [`MCPGW_NOTIFY_REPEAT`](/mcp-gateway/reference/settings/#mcpgw_notify_repeat) (30 minutes by default). A `resolved` message is sent only if the channel's last message on that subject was an alert, so nobody hears "works again" about something they never heard was broken.
+- **Same rules as servers.** Webhook addresses go through the gateway's [allowed hosts](/mcp-gateway/concepts/security-model/): public hosts must resolve to public addresses, and link-local and cloud metadata addresses are always blocked.
+- **The address is a secret.** It is stored encrypted and never shown again or logged. Errors name only the host.
+- Only control copies send. Gateway copies never wait for a webhook.
+- Sent and failed messages are kept for 30 days for the console, then deleted.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Notifications guide" description="Add a Slack or webhook channel, and a receiver." href="/mcp-gateway/guides/notifications/" />
+	<LinkCard title="Notifications concept" description="The outbox, retries and repeat suppression." href="/mcp-gateway/concepts/notifications/" />
+	<LinkCard title="Alert rules" description="The Prometheus side of alerting." href="/mcp-gateway/reference/alerts/" />
+</CardGrid>

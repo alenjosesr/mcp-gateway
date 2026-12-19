@@ -186,16 +186,24 @@ def cmd_check_config(_: argparse.Namespace) -> None:
     print(f"Settings are fine. Role: {settings.role}. Public URL: {settings.public_url}")
 
 
-def main(argv: list[str] | None = None) -> None:
-    """Parse the command line and run a command."""
+def build_parser() -> argparse.ArgumentParser:
+    """The whole ``mcpgw`` command line: every command and flag.
+
+    Separate from ``main`` so the documentation's CLI reference is generated
+    from this parser (``scripts/gen_docs_reference.py``) and can't drift.
+    """
     parser = argparse.ArgumentParser(prog="mcpgw", description="MCP registry and gateway")
     parser.add_argument("--version", action="version", version=f"mcpgw {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve", help="run the gateway, control, or both")
-    serve.add_argument("--role", choices=["gateway", "control", "all"])
+    serve.add_argument(
+        "--role",
+        choices=["gateway", "control", "all"],
+        help="the role to run (default: MCPGW_ROLE)",
+    )
     serve.set_defaults(func=cmd_serve)
     keygen = sub.add_parser("keygen", help="create an encryption key")
-    keygen.add_argument("--output", help="write to this file if it has no key yet")
+    keygen.add_argument("--output", metavar="FILE", help="write to this file if it has no key yet")
     keygen.add_argument("--token", action="store_true", help="a metrics token instead")
     keygen.set_defaults(func=cmd_keygen)
     sub.add_parser("migrate", help="update the database schema").set_defaults(func=cmd_migrate)
@@ -209,7 +217,14 @@ def main(argv: list[str] | None = None) -> None:
     from mcpgw import cli_files
 
     cli_files.add_commands(sub)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Parse the command line and run a command."""
+    from mcpgw import cli_files
+
+    args = build_parser().parse_args(argv)
     if args.command in ("apply", "propose", "export"):
         cli_files.run(args.func, args)
     try:

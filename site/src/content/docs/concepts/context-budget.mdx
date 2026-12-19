@@ -1,0 +1,157 @@
+---
+title: Context budget
+description: How much of a model's context an app's tool list takes, how mcp-gateway estimates it, when a list counts as Lean, Heavy or Over budget, and how to remove tools an app never calls without breaking group rules.
+---
+
+import { Aside, Card, CardGrid, LinkCard, Steps } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+Many MCP clients put every listed tool's name, description and input schema into the model's context before the first question. A long tool list costs tokens on every conversation, and models pick the wrong tool more often once they have more than about 30 to 50 to choose from.
+
+The gateway knows exactly which tools it serves each app, and its call log knows which of them the app actually calls. So each app's page shows a **context budget**: how big the tool list is, which tools take the most room, and which ones the app never uses, ready to remove.
+
+<Screenshot
+	name="context-budget"
+	alt="The Context budget panel of an app, marked Lean: 4 tools and about 376 estimated tokens, each on a meter with marks at 30 and 50 tools and at 15k and 30k tokens. Below, the tokens by server, the line 'Every tool was called in the last 7 days', and a collapsed list of all 4 tools by size."
+	caption="A lean app: two meters with the Heavy and Over budget marks, the split by server, and no unused tools."
+/>
+
+## Levels
+
+The level is whichever of the two measures is worse: the number of tools, or the estimated tokens.
+
+| Level | Tools | Estimated tokens | What the console does |
+|---|---|---|---|
+| **Lean** | 30 or fewer | 15,000 or fewer | Shows the figures |
+| **Heavy** | more than 30 | more than 15,000 | A warning on the app's page, and a mark on the Apps list |
+| **Over budget** | more than 50 | more than 30,000 | The same, and the app is listed under **Needs you** on Overview |
+
+The thresholds come from published measurements: about 58 tools cost about 55k tokens, and tool choice gets worse past roughly 30 to 50 tools. They live in `src/mcpgw/budget.py`.
+
+The warning says which measure crossed the line. Many tools: models choose less reliably. A few very long tools: long descriptions and schemas cost the most, and the biggest tools come first in the list.
+
+## How the estimate works
+
+The figure is an estimate, on purpose without a tokenizer. Every model counts tokens differently, and every client wraps tools in its own format.
+
+<Steps>
+
+1. The gateway takes each tool **exactly as `tools/list` on `/mcp` returns it** to the app: the same name, description, schemas and annotations.
+
+2. It writes that tool as compact JSON.
+
+3. It counts about **4 characters per token** and rounds up.
+
+4. It adds up the tools the app is served.
+
+</Steps>
+
+The console shows the result as an approximation, such as `≈840`, `≈3.4k` or `≈31k`. Real counts differ by model and client. Clients that load tool descriptions only when needed, such as Claude Code, use less than the figure.
+
+## Which tools count
+
+The budget counts the tools `/mcp` gives the app: approved, available tools that one of its rules covers.
+
+- **Rules for some groups count in full.** The budget is the longest list anyone using the app can get, as if a person were in every group the rules name. A tool only one group gets can still be found and removed.
+- **A switched-off app** still shows what it would get when it is on, with a note.
+- **A rule you just changed** shows at once, not after the next reload.
+- **A tool that is briefly unlisted** (its server is down, or a new version waits for review) doesn't count now, but isn't lost when you remove other tools. See [removing tools](#removing-tools).
+
+<Aside type="tip" title="Split instead of trim">
+If an app really needs many tools, split it. Give each job its own app, or point a client at one server's address, `/mcp/<server>`, so it lists only that server's tools. See [MCP endpoint](/mcp-gateway/reference/mcp-endpoint/).
+</Aside>
+
+## Tools the app never calls
+
+The panel lists the tools the app was served but didn't call in the window, biggest first.
+
+- **The window** is 30 days, or [`MCPGW_LOG_DAYS`](/mcp-gateway/reference/settings/#mcpgw_log_days) if that is shorter, because calls are kept only that long. With the default of 7 days, the panel looks back 7 days and says so.
+- **Only the app's own calls count.** An admin's Try it run (`via = try_it` in the call log) says nothing about whether the app's model uses a tool, so it is left out.
+- **"Unused" is claimed only for apps older than the window.** A newer app shows "Not called yet" and a note that these tools aren't proven unused. Remove them only if you know the app doesn't need them.
+
+When every tool was called, the panel says so.
+
+## Removing tools
+
+Each unused tool has a **Remove** button, and **Remove all** removes every unused tool at once. A dialog first says how many tokens that saves.
+
+Removing doesn't have a write path of its own. It saves the app's new rules through the same `PUT /api/apps/<name>/rules` as the rules editor, so:
+
+- the change log records who removed what;
+- connected apps are told their tool list changed and see it within seconds;
+- you can give a tool back under **What it may use** on the same page.
+
+What happens to each rule:
+
+| The rule | After removing a tool |
+|---|---|
+| A list of tools | Loses that tool. A rule left with no tools is dropped |
+| `all-approved` | Becomes a list of every other tool it gives today, after a warning |
+| A rule for some groups | Keeps its groups. A rule for some groups never turns into a rule for everyone |
+
+<Aside type="caution" title="all-approved becomes a list">
+To leave one tool out, an `all-approved` rule must become a fixed list. Tools the server's owner adds later, and you approve, are then not added by themselves. The dialog warns you and the button reads "Remove and switch to a list". The list includes every tool that was ever approved on that server, also ones that are briefly unlisted, so nothing else is lost.
+</Aside>
+
+You can't remove from the panel while the rules editor above it has unsaved changes. If the app's rules come from files (GitOps), the panel says which source owns them: remove tools in Git instead.
+
+## Where the budget shows
+
+<CardGrid>
+	<Card title="App page" icon="puzzle">
+		The full panel: meters, a split by server, unused tools, and all tools by size with their calls and last call.
+	</Card>
+	<Card title="Apps list" icon="list-format">
+		"N tools · ≈X tokens" per app, marked when Heavy or Over budget.
+	</Card>
+	<Card title="Overview" icon="information">
+		Under Needs you: "support-assistant gets 64 tools, about 41,000 tokens of its model's context", with a "Trim its tools" button. Only for switched-on apps that are Over budget.
+	</Card>
+</CardGrid>
+
+## The budget API
+
+```sh title="Read an app's context budget"
+curl -s -b cookies.txt http://localhost:8080/api/apps/support-assistant/budget
+```
+
+```json title="Response (shortened)"
+{
+  "app": "support-assistant",
+  "state": "on",
+  "tool_count": 5,
+  "tokens": 456,
+  "level": "ok",
+  "estimate": "An estimate: about 4 characters per token of the tool list as JSON, exactly as the gateway sends it. Real counts differ by model and client.",
+  "chars_per_token": 4,
+  "thresholds": {
+    "warn": { "tools": 30, "tokens": 15000 },
+    "high": { "tools": 50, "tokens": 30000 }
+  },
+  "window": { "days": 7, "wanted_days": 30, "since": "2026-12-12T06:04:07Z", "app_created_at": "2026-12-19T05:34:41Z" },
+  "unused_known": false,
+  "servers": [
+    { "server": "tickets", "tools": 3, "tokens": 272, "covers": ["create_ticket", "get_ticket", "search_tickets", "slow_report"] },
+    { "server": "docs", "tools": 2, "tokens": 184, "covers": ["get_page", "search_docs"] }
+  ],
+  "rules": [
+    { "server": "tickets", "tools": ["create_ticket", "get_ticket", "search_tickets"] },
+    { "server": "docs", "tools": "all-approved" }
+  ],
+  "tools": [
+    { "name": "tickets_search_tickets", "server": "tickets", "tool": "search_tickets", "tokens": 105, "calls": 381, "last_called_at": "2026-12-19T06:04:00Z", "unused": false }
+  ]
+}
+```
+
+In the API, `level` is `ok`, `warn` or `high`; the console calls them Lean, Heavy and Over budget. `covers` lists, per server, every tool an `all-approved` rule on that server gives, served or not; it is what such a rule becomes when you remove a tool. Any logged-in viewer may read it. See the [endpoint reference](/mcp-gateway/reference/api/operations/app_budget_api_apps__name__budget_get/).
+
+The Apps list (`GET /api/apps`) carries a short form of the same figures in each app's `budget` field: `{"tools": 5, "tokens": 456, "level": "ok"}`.
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Rules and groups" description="How rules decide which tools an app gets." href="/mcp-gateway/concepts/rules-and-groups/" />
+	<LinkCard title="Activity" description="The call log the unused-tools list comes from." href="/mcp-gateway/concepts/activity/" />
+	<LinkCard title="Apps, keys and company tokens" description="Create apps and give them rules." href="/mcp-gateway/concepts/apps-and-keys/" />
+</CardGrid>

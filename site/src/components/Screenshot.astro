@@ -1,0 +1,32 @@
+---
+/**
+ * A console screenshot in the reader's theme. Only the one that matches the theme is shown.
+ * The README's screenshots (docs/images/screens/<name>-dark.png and -light.png, taken by
+ * ui/scripts/screenshots.mjs) come first, so the README and the site show the same pictures.
+ * Pages the README doesn't show are in src/assets/screens/ (site/scripts/screenshots.mjs).
+ *
+ *   <Screenshot name="approvals" alt="Approvals: a changed description, word by word" />
+ */
+import { Image } from 'astro:assets';
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+	name: string;
+	alt: string;
+	caption?: string;
+}
+const { name, alt, caption } = Astro.props;
+const readme = import.meta.glob<{ default: ImageMetadata }>('../../../docs/images/screens/*.png', { eager: true });
+const own = import.meta.glob<{ default: ImageMetadata }>('../assets/screens/*.webp', { eager: true });
+const find = (theme: string) =>
+	readme[`../../../docs/images/screens/${name}-${theme}.png`] ?? own[`../assets/screens/${name}-${theme}.webp`];
+const dark = find('dark');
+const light = find('light');
+if (!dark || !light) throw new Error(`Missing screenshot ${name}: add ${name}-dark and ${name}-light`);
+---
+
+<figure class="mg-figure mg-shot not-content">
+	<Image class="mg-dark" src={dark.default} alt={alt} widths={[720, 1440]} sizes="(min-width: 72rem) 48rem, 100vw" />
+	<Image class="mg-light" src={light.default} alt={alt} widths={[720, 1440]} sizes="(min-width: 72rem) 48rem, 100vw" />
+	{caption && <figcaption>{caption}</figcaption>}
+</figure>

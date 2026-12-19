@@ -1,0 +1,244 @@
+---
+title: Architecture
+description: How mcp-gateway is built. One image runs as gateway or control, Postgres is the only dependency, and every gateway copy serves calls from an in-memory snapshot. This page also covers what happens when each part fails.
+---
+
+import { Aside, Card, CardGrid, LinkCard, Badge } from '@astrojs/starlight/components';
+import Diagram from '../../../components/Diagram.astro';
+import Screenshot from '../../../components/Screenshot.astro';
+
+mcp-gateway is one program with two jobs. The **gateway** job takes tool calls
+from AI apps. The **control** job runs the console, the admin API and the
+health checks. Both use the same Postgres database. This page shows how the
+parts fit together, how a change reaches every copy, and what happens when a
+part fails.
+
+<Diagram
+	name="architecture"
+	caption="One image, two roles, one Postgres. Apps call the gateway role on /mcp. People use the control role. Each gateway copy serves calls from an in-memory snapshot that Postgres keeps up to date."
+/>
+
+## One image, two roles
+
+The same container image runs every part. `MCPGW_ROLE` picks the job.
+
+| | `gateway` | `control` |
+|---|---|---|
+| Serves | `/mcp` for AI apps | The console, the admin API, `/api/apply` for pipelines |
+| Runs in the background | Snapshot reloads, the call log writer | Health checks, tool listing, notifications, secret refresh, call log partitions |
+| Who reaches it | Apps | People and pipelines, usually on an internal address only |
+| Copies | 2 or more. Scale with traffic | 2 is enough |
+| If it stops | Calls through that copy stop. Other copies keep serving | Calls continue. Nobody can change settings, and health stays as last known |
+
+A third value, `all`, runs both roles in one process. Use it on a laptop or a
+single small machine. It is the default.
+
+```sh title="Pick a role per deployment"
+# One machine: both roles in one process (the default)
+MCPGW_ROLE=all mcpgw serve
+
+# Production: run and scale them apart
+MCPGW_ROLE=gateway mcpgw serve
+MCPGW_ROLE=control mcpgw serve
+```
+
+Splitting the roles lets you scale and protect them separately. The gateway
+faces your apps and grows with traffic. Control holds the console and the
+admin API, so you can keep it on an internal network.
+
+<Aside type="note" title="Control can run tools too">
+A control copy builds the same call path as a gateway copy, but doesn't serve
+it on `/mcp`. The console's [Try it](/mcp-gateway/concepts/try-it/) page
+runs tools through that path, so a run from the console follows the same
+rules, limits and call log as an app's call.
+</Aside>
+
+See [`MCPGW_ROLE`](/mcp-gateway/reference/settings/#mcpgw_role) in the
+settings reference, and the [`mcpgw serve`](/mcp-gateway/reference/cli/#mcpgw-serve)
+command.
+
+## Postgres is the only dependency
+
+There is no Redis and no message queue. Postgres does four jobs:
+
+- **Storage.** The registry: servers, sign-ins, apps, rules, approved tool
+  definitions, allowed hosts, the change log and the call log.
+- **Locks.** Token renewal takes a row lock, so two copies never renew the
+  same token at once. Health checks and notifications pick work with
+  `FOR UPDATE SKIP LOCKED`, so control copies share it without a leader.
+- **Change notices.** Every change commits together with a `NOTIFY` on the
+  channel `mcpgw_changes`. Gateway copies `LISTEN` for it.
+- **The outbox.** Notifications are written in the same transaction as the
+  event, and control sends them later.
+
+You run one thing and back up one thing.
+
+<Aside type="caution" title="LISTEN needs a direct connection">
+A connection pooler in transaction mode breaks `LISTEN`. Point
+`MCPGW_DATABASE_URL` at Postgres itself, or at a pooler in session mode.
+</Aside>
+
+Secrets and tokens in Postgres are always encrypted. The key lives in a file
+(`MCPGW_ENCRYPTION_KEYS_FILE`), never in the database. See the
+[security model](/mcp-gateway/concepts/security-model/#secrets-at-rest).
+
+## The snapshot
+
+A gateway copy never reads the database during a call. It holds everything a
+call needs in memory, as one read-only **snapshot**:
+
+- servers, their copies and their status;
+- approved tool definitions;
+- apps, rules and the hashes of app keys;
+- allowed hosts;
+- sign-ins, with their secrets and tokens still encrypted.
+
+### How a change reaches every copy
+
+1. You change something, for example a rule. The change and a Postgres
+   `NOTIFY` commit together.
+2. Every gateway copy is listening. It loads a new snapshot in one
+   `REPEATABLE READ` transaction, so it never sees half a change. Then it swaps
+   the new snapshot in.
+3. It tells its connected apps that the tool list changed, if they asked to
+   hear about it.
+4. In case a notice is lost, each copy also reloads every 10 seconds
+   ([`MCPGW_RELOAD_INTERVAL`](/mcp-gateway/reference/settings/#mcpgw_reload_interval)).
+
+Switching off an app or a server usually reaches every gateway copy within a
+second, and within 10 seconds at worst.
+
+### One bad entry doesn't stop the rest
+
+If one server can't be loaded, for example because its stored data is broken,
+the snapshot leaves that server out and the console flags it. Everything else
+loads.
+
+### A wrong encryption key stops everything, early
+
+At start, each copy decrypts a known value from the database. If that fails,
+the copy stops with a clear message. Without this check, a rollout with the
+wrong key would look healthy while every sign-in failed.
+
+### How old a snapshot may be
+
+A copy keeps serving from its snapshot while Postgres is away, for up to
+`MCPGW_MAX_STALE` (5 minutes by default, at least 30 seconds). After that it
+refuses calls with a clear message: *The gateway is not available right now*.
+It never lets a call through unchecked.
+
+```sh title="Allow a longer database outage"
+MCPGW_MAX_STALE=10m
+```
+
+<Aside type="note">
+A stale copy stays *ready* on `/readyz`. Apps get the gateway's clear message
+instead of a platform error from a load balancer with no copies left. The body
+of `/readyz` says `stale`, and an alert goes out.
+</Aside>
+
+## Stateless gateway copies
+
+Gateway copies keep no session state. Any copy can answer any request, so a
+load balancer needs no sticky sessions. Each tool call gets its own MCP session
+to the server, and that session is never shared between apps.
+
+Two endpoints are for the platform:
+
+| Endpoint | Says | Depends on Postgres |
+|---|---|---|
+| `/healthz` | The process is alive | No. A database outage must not restart every copy |
+| `/readyz` | The first snapshot loaded, and no stop was asked for | Only for the first load |
+
+On `SIGTERM`, a copy reports *not ready* for `MCPGW_DRAIN` (10 seconds) while
+it still takes calls, so traffic moves away. Then it closes list-change streams
+and gives running calls 35 seconds to finish. Your platform must allow the
+drain time plus 35 seconds, with a margin. The Kubernetes overlay sets 60
+seconds.
+
+## Tool names
+
+An app sees each tool as `{server}_{tool}`. The `get_ticket` tool on the
+`tickets` server becomes `tickets_get_ticket`.
+
+- Server names use lowercase letters, digits and single `-`, up to 40
+  characters. They can't contain `_`, so the first `_` always marks where the
+  server name ends. Two servers can never produce the same tool name.
+- Characters some models refuse, such as dots, become `_`. `get.ticket` turns
+  into `tickets_get_ticket`.
+- A tool name can be at most 64 characters. If a name is too long, or two
+  tools end up with the same name, the approval screen asks you for another
+  one.
+- Rules always store the server's original tool name, not the name apps see.
+
+```text title="What an app sees on /mcp"
+tickets_search_tickets
+tickets_get_ticket
+docs_search_docs
+docs_get_page
+```
+
+Each server also has its own address, `/mcp/{server}`, such as `/mcp/tickets`.
+It uses the same key and the same rules, and lists only that server's tools.
+There the names drop the server prefix: `get_ticket` instead of
+`tickets_get_ticket`. See the [MCP endpoint](/mcp-gateway/reference/mcp-endpoint/)
+reference.
+
+## What happens when a part fails
+
+The design rule: **only a failed check, or the server's own report, takes a
+server out of use. Silence never does.** An outage of the gateway's own parts
+must not hide healthy servers.
+
+| What fails | What apps see | What the gateway does |
+|---|---|---|
+| A server | Calls fail with a clear message. Within about 90 seconds its tools leave the list | Keeps checking every 30 seconds. Tools return by themselves after one good check |
+| One gateway copy | Calls running on it fail. New calls go to the others | The load balancer uses the other copies |
+| `control` | Nothing | Calls continue. Health stays as last known. Changes, checks and notifications wait |
+| Postgres, under 5 minutes | Nothing, with one exception below | Serves from the snapshot. Service tokens renew in memory |
+| Postgres, over 5 minutes | Calls refused: *The gateway is not available right now* | Stays up so apps get that message. Raises an alert |
+| A token service | Nothing until the current token expires. Then every server on that sign-in fails | Retries with growing waits (1, 2, 4 … 60 seconds). Shows it in the console |
+| Your company login | Nothing for tokens already issued | Uses the cached public keys |
+| One very slow server | Only that server's tools are slow | Time limit per call, and a cap on calls in progress |
+| The gateway's own network | Calls fail, but tool lists stay as they were | If more than half of all servers fail in the same minute, none is marked down |
+
+**The one exception during a database outage.** Some tokens can only be renewed
+under the Postgres lock: those where each fetch cancels the previous token
+(`new_token_cancels_old`). If two copies renewed them on their own, they would
+cancel each other's tokens. Servers behind such a sign-in fail once their
+token expires, and recover when Postgres is back. See
+[sign-ins](/mcp-gateway/concepts/sign-ins/#keeping-tokens-fresh).
+
+<Aside type="tip" title="Turning something off in an emergency">
+Switching off an app or a server in the console reaches every gateway copy
+within seconds. If the database is down, that can't happen. Then block the
+server in the network, or stop the gateway.
+</Aside>
+
+## The console's view of it
+
+The Overview page shows every gateway copy, the age of its snapshot, server
+health, and what is waiting for you.
+
+<Screenshot
+	name="overview"
+	alt="The console's Overview page: a Needs you list, tiles for calls, errors and the slowest 5%, a chart of calls over the last hour, calls by server and by app, server health and the gateway copies."
+	caption="Overview: traffic, server health, gateway copies and pending reviews in one place."
+/>
+
+## Read more
+
+The [design decisions](/mcp-gateway/project/design-decisions/) explain why the
+gateway works this way. These sections match this page:
+[how it fits together](/mcp-gateway/project/design-decisions/#4-how-it-fits-together),
+[running it](/mcp-gateway/project/design-decisions/#19-running-it) and
+[when things fail](/mcp-gateway/project/design-decisions/#20-when-things-fail).
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Servers" description="Add MCP servers, and how health checks decide which ones get calls." href="/mcp-gateway/concepts/servers/" />
+	<LinkCard title="Security model" description="What is checked where, and what the gateway never sends or logs." href="/mcp-gateway/concepts/security-model/" />
+	<LinkCard title="High availability" description="Run several gateway and control copies, and plan for failures." href="/mcp-gateway/guides/high-availability/" />
+	<LinkCard title="Deploy on Kubernetes" description="The two roles as two deployments, with the overlay in deploy/." href="/mcp-gateway/guides/deploy-kubernetes/" />
+</CardGrid>

@@ -1,0 +1,256 @@
+---
+title: Activity and the call log
+description: What mcp-gateway records about every tool call and every settings change, where it goes, how long it is kept, what each result code means, and how to page through calls with the API.
+---
+
+import { Aside, Card, CardGrid, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
+import Screenshot from '../../../components/Screenshot.astro';
+
+The gateway sees every tool call, so it can answer "what are our AI apps doing?". It records **who called what, the result and the time**, for every call, including the ones it refused. It also records **who changed which setting**. It never records a call's arguments or results.
+
+The **Activity** page shows both, live. **Overview** turns the same data into charts.
+
+<Screenshot
+	name="activity"
+	alt="The Activity page, Calls tab, live every 5 seconds. Filters for app, server, tool (the server's own name) and result sit above a list of calls, each with its time, app, server and tool, a result badge, and how long it took. One row is marked Try it."
+	caption="Every call, newest first, with filters. A row opens to show its detail, person, trace ID and gateway copy."
+/>
+
+## Where the call log goes
+
+Each call is written in two places.
+
+<CardGrid>
+	<Card title="Standard output: the full record" icon="document">
+		One JSON line per call, written at once, before anything else. **This is the record to keep**: send it to your log system (Loki, Elastic, Splunk, Datadog, anything that reads container logs).
+	</Card>
+	<Card title="Postgres: for the console" icon="list-format">
+		The same rows, written in batches every second, away from the call itself. Activity, Overview, the charts and the context budget read them.
+	</Card>
+</CardGrid>
+
+A call line on standard output looks like this:
+
+```json title="One call on standard output"
+{"ts": "2026-12-19T06:03:10.401+00:00", "level": "info", "logger": "mcpgw.call", "msg": "call", "call": {"ts": "2026-12-19T06:03:10.391854+00:00", "id": "eef3ec08-6bac-4fbe-a847-0a9640fa8d77", "app": "support-assistant", "server": "tickets", "tool": "search_tickets", "result": "ok", "duration_ms": 9.91, "gateway_copy": "gateway-1", "trace_id": "8d2d8cb187bf13b37677c12c2be2dc55"}}
+```
+
+Match on `"logger": "mcpgw.call"` to pick out calls. Empty fields are left out of the line.
+
+### Fields
+
+| Field | What it holds |
+|---|---|
+| `ts` | When the call started, in UTC |
+| `id` | The call's ID. Try it links to a run's row with it |
+| `app` | The app that called. Missing if the caller wasn't an app the gateway knows |
+| `server`, `tool` | The server, and the tool's **original** name on that server (not the `server_tool` name apps see) |
+| `result` | What happened. See [results](#results-and-refusal-reasons) |
+| `detail` | Why, for refusals and errors, for example `no rule gives docs-bot get_ticket on tickets`. Stripped of secrets, and never the server's own error message, which may repeat the arguments |
+| `duration_ms` | How long the call took at the gateway |
+| `gateway_copy` | Which gateway copy served it ([`MCPGW_COPY_ID`](/mcp-gateway/reference/settings/#mcpgw_copy_id)) |
+| `trace_id` | The OpenTelemetry trace ID, or a random one when tracing is off |
+| `person` | The person behind a company token, as [`MCPGW_LOG_PEOPLE`](#people-in-the-log) says. Missing for app keys |
+| `via` | `try_it` for a run from [Try it](/mcp-gateway/concepts/try-it/); then `person` is the admin who ran it |
+
+Every field is cut to fit its column before it is written, because an app chooses the tool name it sends.
+
+### What is never logged
+
+- **Arguments and results.** They often contain personal data. The Activity page says so at the top.
+- **Secrets.** Sign-in secrets and tokens are removed from every error text before it is stored.
+- **A server's own error message.** For an `upstream_error`, only the kind of error is logged.
+
+## How long it is kept
+
+| Data | Kept | Setting |
+|---|---|---|
+| Standard output | As long as your log system keeps it | Your log system |
+| Call rows in Postgres | 7 days by default | [`MCPGW_LOG_DAYS`](/mcp-gateway/reference/settings/#mcpgw_log_days), 1 to 366 |
+| Per-minute counts for charts | The same | `MCPGW_LOG_DAYS` |
+| Change log | About a year: rows older than `MCPGW_LOG_DAYS` plus 358 days are deleted (365 days with the default) | `MCPGW_LOG_DAYS` |
+
+The call table has **one partition per day**. `control` creates the partitions a week ahead and drops whole days older than `MCPGW_LOG_DAYS`, which is much cheaper than deleting rows. A spare partition catches rows if creating one ever fails. At a steady 100 calls per second, 7 days is about 60 million rows, so a busy installation may prefer fewer days and rely on standard output for the long record.
+
+### When Postgres is away
+
+Calls never wait for the database. If Postgres is unreachable, up to **10,000 rows** wait in memory on each gateway copy and are written when it is back. Past that, the oldest waiting rows are dropped from the Activity page, **never from standard output**. The `mcpgw_call_log_dropped` [metric](/mcp-gateway/reference/metrics/) counts them.
+
+## Results and refusal reasons
+
+Every call ends with one result. Refusals are logged too, so "why does my app get *Unknown tool*?" has an answer.
+
+| Result | Console label | Meaning | What the app is told |
+|---|---|---|---|
+| `ok` | ok | The server answered | The result |
+| `tool_error` | tool error | The server answered with an error result. Counts as an error | The server's error, or "`<server>` returned an error" if the server hides errors |
+| `unknown_tool` | unknown tool | No tool has that name | `Unknown tool: '<name>'` |
+| `not_allowed` | not allowed | The tool exists, but no rule gives it to this app (or the caller is no known app) | `Unknown tool: '<name>'`, the same, on purpose |
+| `needs_review` | needs review | The tool is waiting for approval, or was rejected | `<tool> is not available right now` |
+| `limited` | limited | Over the app's calls per minute, or the server's in-flight limit | `Too many calls, try again in N s` |
+| `server_down` | server down | No working copy of the server | `<server> is not available right now` |
+| `sign_in_failed` | sign-in failed | The gateway can't sign in to the server | `<server> is not available right now` |
+| `blocked` | blocked | The server's address or sign-in needs an admin | `<server> is not available right now` |
+| `timeout` | timeout | The server didn't answer in time. Never retried | `<server> did not answer in time. The action may have happened. Check before repeating it.` |
+| `upstream_error` | upstream error | The call to the server failed below the tool result | `<server> failed: …`, or "not available" if the server hides errors |
+| `too_large` | result too large | The result passed [`MCPGW_MAX_RESULT_BYTES`](/mcp-gateway/reference/settings/#mcpgw_max_result_bytes) | `The result from <server> was larger than the gateway allows (1 MB). Ask for less, e.g. a narrower search.` |
+| `bad_encoding` | compressed answer | The server compressed its answer though the gateway asked it not to | `<server> answered in a form the gateway doesn't accept (compressed). An admin must check the server.` |
+| `stale` | stale | The gateway has had no database for longer than [`MCPGW_MAX_STALE`](/mcp-gateway/reference/settings/#mcpgw_max_stale) | `The gateway is not available right now` |
+| `cancelled` | cancelled | The caller went away mid-call (an app hung up, or Cancel in Try it). The server may still have done the work | |
+| `refused_ask` | | The server asked the app for something the gateway doesn't pass on, such as the app's model or a web link | `<server> asked the app for something the gateway doesn't pass on` |
+
+The app's texts are the gateway's own, never a retry hint from a library: a `timeout` must not make a model create a second ticket. `server_down`, `sign_in_failed` and `blocked` read the same to the app; the log keeps them apart.
+
+**Errors**, for the error rate on Overview and the charts, are `tool_error`, `server_down`, `sign_in_failed`, `timeout`, `upstream_error`, `blocked`, `stale`, `too_large` and `bad_encoding`. Refusals by rule or limit are not errors: they are the gateway working as configured.
+
+## People in the log
+
+With a company token, a call has a person behind it. Metrics and traces never name people, but an audit needs "who", so the call log is the one exception. [`MCPGW_LOG_PEOPLE`](/mcp-gateway/reference/settings/#mcpgw_log_people) chooses how they appear:
+
+<Tabs>
+<TabItem label="hash (default)">
+
+A **keyed hash**: the first 24 hex characters of an HMAC-SHA256 of the person's ID, with a key derived from the gateway's encryption key.
+
+```json title="person with MCPGW_LOG_PEOPLE=hash"
+"person": "95d0561445f59bb86c2b8aa3"
+```
+
+The same person gets the same label on every gateway copy, so Activity can still group their calls. But nobody can turn a label back into a name by hashing a list of email addresses, which a plain hash would allow (an identity provider's `sub` is often the login name).
+
+</TabItem>
+<TabItem label="id">
+
+The person's ID (`sub`, or the claim [`MCPGW_OIDC_PERSON_CLAIM`](/mcp-gateway/reference/settings/#mcpgw_oidc_person_claim) names). For a Try it run, the admin's login name.
+
+```json title="person with MCPGW_LOG_PEOPLE=id"
+"person": "jordan@example.com"
+```
+
+</TabItem>
+<TabItem label="none">
+
+No person at all. The field is left out.
+
+</TabItem>
+</Tabs>
+
+## The Activity page
+
+**Calls** lists every call, newest first, refreshed every 5 seconds. Pause it with the **Live** button.
+
+- **Filters:** app, server, tool (as you type) and result. Filters go in the page address, so you can share a filtered view.
+- **Load more** fetches older calls. Live updates pause while you look back.
+- **Open a row** for its detail, server, person (or **Run by** for a Try it run), trace ID with a copy button, gateway copy and exact time.
+
+**Changes** lists who changed which setting, newest first: creating, changing and deleting servers, sign-ins, apps and channels, rules, approvals and rejections, admin keys, allowed hosts, proposals and Try it runs. It records the actor and what changed, never a secret value.
+
+### Trace links
+
+Every call has a trace ID. If you run OpenTelemetry, set [`MCPGW_TRACE_LINK`](/mcp-gateway/reference/settings/#mcpgw_trace_link) to your tracing tool's address with `{trace_id}` in it:
+
+```sh title="Link Activity to Grafana Tempo"
+MCPGW_TRACE_LINK='https://grafana.example.com/explore?traceId={trace_id}'
+```
+
+Activity then shows each trace ID as a link that opens the trace, from the app through the gateway to the server and back. The API returns the same link in `trace_url`.
+
+## Overview charts
+
+<Screenshot
+	name="overview"
+	alt="The Overview page. A Needs you panel lists a tool definition waiting for review, with a Review button. Below, tiles for Calls, Errors and Slowest 5%, a chart of calls and errors over the last hour, bars for calls by server and by app, and panels for servers and gateway copies."
+	caption="Overview: what needs you first, then calls, errors, the slowest 5%, and calls by server and app."
+/>
+
+Overview shows, for the last hour, 24 hours or 7 days:
+
+- **Calls** and **Errors** (the error rate, red above 5%);
+- **Slowest 5%** (p95): the time within which 95% of calls finished;
+- calls and errors over time, per minute for 1 hour and per hour for longer windows;
+- the top 10 servers and top 10 apps by calls.
+
+The charts read the per-minute counts, never the raw call log, so they stay fast over a week of traffic. The p95 comes from fixed duration buckets kept with each minute's counts (1 ms, 2 ms, 3 ms, 5 ms … up to 60 s, growing by about 1.5 each step), so the estimate is within about a quarter of the true value. App and server pages show the same figures, narrowed to that app or server.
+
+## Paging through calls with the API
+
+```sh title="The newest calls, 50 at a time"
+curl -s -b cookies.txt 'http://localhost:8080/api/activity/calls?limit=50'
+```
+
+```json title="Response (one item shown)"
+{
+  "items": [
+    {
+      "ts": "2026-12-19T06:03:10.391854Z",
+      "id": "eef3ec08-6bac-4fbe-a847-0a9640fa8d77",
+      "app": "support-assistant",
+      "person": "95d0561445f59bb86c2b8aa3",
+      "via": "try_it",
+      "server": "tickets",
+      "tool": "search_tickets",
+      "result": "ok",
+      "detail": null,
+      "duration_ms": 9.91,
+      "gateway_copy": "gateway-1",
+      "trace_id": "8d2d8cb187bf13b37677c12c2be2dc55",
+      "trace_url": null
+    }
+  ],
+  "next": "MjAyNi0xMi0xOVQwNjowMzo1NC44ODM5MzMrMDA6MDB8NjZkYTViZGYt..."
+}
+```
+
+`next` is a cursor for the following page, or `null` on the last one. Pass it back as `cursor`:
+
+```sh title="The next page"
+curl -s -b cookies.txt "http://localhost:8080/api/activity/calls?limit=50&cursor=$NEXT"
+```
+
+Pages run newest first, ordered by time and then ID. A cursor points just past the last row you saw (keyset paging), so calls that arrive meanwhile don't shift later pages. A cursor the gateway didn't give out gets 400: `This cursor isn't one the gateway gave out.`
+
+| Parameter | What it does |
+|---|---|
+| `app`, `server`, `tool`, `result` | Exact-match filters. `tool` is the original name |
+| `call` | One call by its ID |
+| `before` | Only calls before this time (ISO 8601) |
+| `cursor` | The `next` value from the previous page |
+| `limit` | 1 to 200, default 50 |
+
+```sh title="Every refusal by rule in the stored calls"
+curl -s -b cookies.txt 'http://localhost:8080/api/activity/calls?result=not_allowed&limit=200'
+```
+
+The other Activity endpoints:
+
+```sh title="Charts and totals for the last 24 hours"
+curl -s -b cookies.txt 'http://localhost:8080/api/activity/stats?window=24h'
+```
+
+```json title="Response (shortened)"
+{
+  "window": "24h",
+  "calls": 2223,
+  "errors": 3,
+  "error_rate": 0.0013,
+  "p95_ms": 14.9,
+  "series": [{ "t": "2026-12-19T05:00:00Z", "calls": 2086, "errors": 2 }],
+  "by_server": [{ "name": "tickets", "calls": 1332 }, { "name": "docs", "calls": 891 }],
+  "by_app": [{ "name": "support-assistant", "calls": 1518 }, { "name": "docs-bot", "calls": 701 }]
+}
+```
+
+`window` is `1h`, `24h` or `7d`; add `app` or `server` to narrow it. `GET /api/activity/changes?limit=100` returns the change log (at most 500 per request). Any logged-in viewer may read all three. Endpoint pages: [calls](/mcp-gateway/reference/api/operations/calls_api_activity_calls_get/), [stats](/mcp-gateway/reference/api/operations/stats_api_activity_stats_get/), [changes](/mcp-gateway/reference/api/operations/changes_api_activity_changes_get/).
+
+<Aside type="tip" title="For long-term analysis, use standard output">
+The API is for the console and for quick questions. For reports over months, query your log system, which keeps the full record for as long as you choose.
+</Aside>
+
+## Next
+
+<CardGrid>
+	<LinkCard title="Monitoring" description="Prometheus, Grafana, OpenTelemetry and alert rules." href="/mcp-gateway/guides/monitoring/" />
+	<LinkCard title="Metrics" description="Every metric and its labels." href="/mcp-gateway/reference/metrics/" />
+	<LinkCard title="Try it" description="Explain a refusal, or run a tool as an app." href="/mcp-gateway/concepts/try-it/" />
+	<LinkCard title="Troubleshooting" description="The real error messages and what they mean." href="/mcp-gateway/guides/troubleshooting/" />
+</CardGrid>
