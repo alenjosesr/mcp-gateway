@@ -334,3 +334,57 @@ class ChangeLog(Base):
     name: Mapped[str] = mapped_column(String(200))
     before: Mapped[dict | None] = mapped_column(JSONB)
     after: Mapped[dict | None] = mapped_column(JSONB)
+
+
+class NotifyChannel(Base):
+    """Where alerts and review requests go: a webhook or a Slack incoming webhook.
+
+    The address often carries its own secret (a Slack webhook URL is enough to
+    post), so it is stored encrypted and never returned by the API; the UI
+    shows only ``host``. ``last_*`` is the outcome of the latest delivery.
+    ``secret``, if set, signs each webhook message (encrypted, never returned
+    after it was first shown).
+    """
+
+    __tablename__ = "notify_channel"
+    id: Mapped[uuid.UUID] = _uuid()
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    kind: Mapped[str] = mapped_column(String(10))  # webhook, slack
+    url: Mapped[bytes] = mapped_column(LargeBinary)
+    secret: Mapped[bytes | None] = mapped_column(LargeBinary)
+    host: Mapped[str] = mapped_column(String(255))
+    events: Mapped[list[str]] = mapped_column(ARRAY(String(30)))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = _now()
+    updated_at: Mapped[datetime] = _now()
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_ok: Mapped[bool | None] = mapped_column(Boolean)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
+class NotifyOutbox(Base):
+    """One message for one channel, written in the same transaction as its event.
+
+    ``control`` copies claim due rows with ``FOR UPDATE SKIP LOCKED``, so a
+    restart loses nothing and two copies never send the same row at once.
+    """
+
+    __tablename__ = "notify_outbox"
+    __table_args__ = (
+        Index("ix_notify_outbox_due", "state", "next_attempt_at"),
+        Index("ix_notify_outbox_subject", "channel_id", "subject", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    channel_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("notify_channel.id", ondelete="CASCADE")
+    )
+    event: Mapped[str] = mapped_column(String(20))  # review_needed, alert, resolved
+    subject: Mapped[str] = mapped_column(String(300))
+    message: Mapped[dict] = mapped_column(JSONB)
+    state: Mapped[str] = mapped_column(String(10), default="pending")  # pending, sent, failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = _now()
+    created_at: Mapped[datetime] = _now()
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)

@@ -51,6 +51,11 @@ Claude Code to it.
   tokens, where models start picking the wrong tool.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
+- **Notifications.** Slack or any webhook hears when tools wait for review
+  (with a link to Approvals), when a server goes down or comes back, when a
+  sign-in keeps being refused, and when an app key is about to expire. Set up
+  under Settings, with a test button and each channel's delivery status.
+  Webhooks are signed, so a receiver can check they came from the gateway.
 - **Admin UI** with the whole path: add a server, approve its tools, create an
   app, copy the connect command.
 
@@ -179,12 +184,15 @@ checks without starting.
 | `MCPGW_ALLOWED_HOSTS` | | Extra `Host` header values to accept, comma separated |
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB) | Largest tool result passed on, at least 1024. Larger results, and compressed ones, are refused with a clear message |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls. Then running calls get 35 s, so allow drain + 35 s and a margin to stop (compose sets `stop_grace_period: 50s`) |
-| `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`) |
+| `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`). Links in notifications point here |
 | `MCPGW_METRICS_TOKEN` | | Bearer token Prometheus must send for `/metrics`, at least 16 characters. Unset, `/metrics` is off (404). `MCPGW_METRICS_TOKEN_FILE` reads it from a file, such as a mounted secret |
 | `MCPGW_TRACE_LINK` | | Address of a trace in your tracing tool, with `{trace_id}` in it. Activity then links each call's trace ID there |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | Where traces and metrics go, over OTLP/HTTP (`http://collector:4318`). Nothing is sent without it. `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` and the other standard `OTEL_` variables work as usual |
 | `MCPGW_PROXY` | | Company HTTP(S) proxy, such as `http://proxy.example.com:3128`. Only hosts marked *public* go through it, token services included; internal hosts never do. The gateway refuses public names its own DNS resolves to private, loopback, link-local or metadata addresses, but the proxy resolves them itself, so **the proxy must block cloud metadata (169.254.169.254 and friends) and internal ranges** |
 | `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files and client certificate files are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
+| `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
+| `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
+| `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
 | `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy to the proxy's own addresses (never `*` when other pods can reach the gateway: they could claim any address), or wrong passwords from anyone slow down everyone behind it |
 
 **Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus
@@ -206,6 +214,25 @@ To change the encryption key: add the new key at the top of the file and
 restart the copies (they decrypt with either key, and encrypt with the first).
 Then run `mcpgw rotate-key` to re-encrypt every stored secret with it, and
 remove the old key.
+
+### Checking a webhook's signature
+
+A webhook channel gets a signing secret when it is saved (shown once; make a
+new one under Edit), unless you bring your own or turn signing off. Each
+message then carries `X-MCPGW-Timestamp` (Unix seconds) and
+`X-MCPGW-Signature: v1=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` with
+the secret. Check it against the raw body, before parsing the JSON, and refuse
+old timestamps so a recorded message can't be replayed:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
+    expected = "v1=" + hmac.new(secret.encode(), f"{timestamp}.".encode() + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature) and abs(time.time() - int(timestamp)) < 300
+```
+
+Slack channels aren't signed: a Slack webhook address is itself the secret.
 
 ## Develop
 
