@@ -250,7 +250,7 @@ All ways end in the same table, and all go through tool approval.
 | **File** | Teams that keep configuration in Git | `mcpgw apply -f tickets.yaml` from your pipeline | 2 |
 | **Self-registration** | Your own servers with many copies | The server calls `POST /api/registry/copies` at start, then sends heartbeats | 3 |
 
-**Hosts must be allowed.** When an admin saves a server in the UI, its host and its token URL's host are added to the **allowed hosts** list, marked as *public* or *internal*. Apart from the approved addresses of self-registered servers, the gateway talks to nothing else. Each allowed host also lists the sources whose files may use it (`ui` for the UI). **Allowed hosts are the admin's boundary**, so files can widen it only where that is safe: `apply` adds a host by itself only if it is a DNS name (not an IP address in any form, including `2130706433` or `0x7f.1`), is marked public, uses HTTPS, and every address it resolves to at that moment is public. An internal host, an address, or plain HTTP needs an admin to allow that host for the source first, in Settings; otherwise the whole file is refused with a message such as "An admin must allow internal host wiki.corp for source team-b in Settings". `apply` never changes a host's kind or plain-HTTP choice, and `--prune` takes the source off hosts its files no longer use, never deleting the host. A file that names an address another source already registered is refused too, whatever its spelling (case, default port, `//`, trailing `/`, fragment), and addresses with a user name or password in them are refused everywhere. Otherwise a team could register another team's server a second time as its own, and give its app access.
+**Hosts must be allowed.** When an admin saves a server in the UI, its host and its token URL's host are added to the **allowed hosts** list, marked as *public* or *internal*. Apart from the approved addresses of self-registered servers, the gateway talks to nothing else. Each allowed host also lists the sources whose files may use it (`ui` for the UI). **Allowed hosts are the admin's boundary**, so files can widen it only where that is safe: `apply` adds a host by itself only if it is a DNS name (not an IP address in any form, including `2130706433` or `0x7f.1`), is marked public, uses HTTPS, and every address it resolves to at that moment is public. An internal host, an address, or plain HTTP needs an admin to allow that host for the source first, in Settings; otherwise the whole file is refused with a message such as "An admin must allow internal host wiki.corp for source team-b in Settings". `apply` never changes a host's kind or plain-HTTP choice, and `--prune` takes the source off hosts its files no longer use, never deleting the host. A file that names an address another source already registered is refused too, whatever its spelling (case, default port, `//`, trailing `/`, dot segments, escapes of unreserved characters, query, fragment), and addresses with a user name or password in them are refused everywhere. Otherwise a team could register another team's server a second time as its own, and give its app access.
 
 **Files and the UI don't fight.**
 
@@ -528,7 +528,7 @@ That one rule covers every case:
 
 **Hidden characters.** Invisible and direction-changing characters can hide text from a reviewer that a model still reads. The screen shows them as codes and asks for a separate confirmation.
 
-On a laptop or a test server, `on_change: accept` approves new and changed tools automatically. The UI marks such servers clearly.
+On a laptop or a test server, `on_change: accept` approves new and changed tools automatically. The UI marks such servers clearly. A server from files can't choose it (outside the local setup), or a team could approve its own tools; an admin chooses it in the UI.
 
 **What this can't catch:** a tool that was bad from the first day, code that changes behind the same description, or harmful text inside a tool's *answer*. The first review, pinned server versions and `review_on_version_change` help with the first two. For the third, apps must treat tool answers as data, as they would without a gateway.
 
@@ -619,7 +619,7 @@ This route gives up real protection. The UI says so when you switch it on:
 
 **Overview** answers "is anything wrong?" first. Numbers come second.
 
-**Context budget.** Many clients put every listed tool into the model's context before the first question; about 58 tools cost about 55k tokens, and tool choice gets worse past roughly 30 to 50 tools. The app page shows the tools `/mcp` serves the app, an estimate of their tokens (about 4 characters per token of the list as the gateway sends it, no tokenizer, because every model counts differently), and the tools the app hasn't called in the call-count window (30 days, or `MCPGW_LOG_DAYS` if shorter). Removing one goes through the normal rules update, so it is in the change log and apps are told their list changed. Removing from an `all-approved` rule turns it into a list, after a warning. Thresholds and sources are in `mcpgw/budget.py`.
+**Context budget.** Many clients put every listed tool into the model's context before the first question; about 58 tools cost about 55k tokens, and tool choice gets worse past roughly 30 to 50 tools. The app page shows the tools `/mcp` serves the app, an estimate of their tokens (about 4 characters per token of the list as the gateway sends it, no tokenizer, because every model counts differently), and the tools the app hasn't called in the call log's window (30 days, or `MCPGW_LOG_DAYS` if shorter). Only the app's own calls count, not an admin's Try it runs: those are subtracted from the per-minute counts, found through a partial index (`ix_call_log_try_it`) so a busy app's call log is never read in full. Removing one goes through the normal rules update, so it is in the change log and apps are told their list changed. Removing from an `all-approved` rule turns it into a list, after a warning. Thresholds and sources are in `mcpgw/budget.py`.
 
 ```text
 ┌ Overview ────────────────────────────── last hour ▾ ──┐
@@ -692,7 +692,9 @@ This route gives up real protection. The UI says so when you switch it on:
 **Notifications** (added in 1.2) send the things that need a person to Slack or any webhook, set up under Settings: tools waiting for review (one message per server and batch, naming the tools, whether each is new or changed, and any hidden characters, with a link to Approvals), a server down or unable to sign in and its recovery, a sign-in the token service keeps refusing, many servers failing at once, and app keys that expire within 14 days. Messages name things only: never arguments, results, secrets or the channel's own address, which is stored encrypted and shown as its host.
 
 - Messages are written to an outbox **in the same transaction as the event**, so a restart loses none and a rolled-back change sends nothing. Queuing can't fail the event: it runs in a savepoint.
-- Only `control` sends, so gateway copies never wait for a webhook. `control` copies claim due rows with `FOR UPDATE SKIP LOCKED` and push them out by a 60-second lease before sending, like health checks. Delivery is at least once, and each body carries an `id` a receiver can use to drop repeats.
+- Only `control` sends, so gateway copies never wait for a webhook. `control` copies claim due rows with `FOR UPDATE SKIP LOCKED` and push them out by a 60-second lease before sending, like health checks. Every send ends within 15 seconds, well inside the lease, and up to ten go out at once. Delivery is at least once, and each body carries an `id` a receiver can use to drop repeats.
+- A row that can't be read (its channel's address can't be decrypted, or the message can't be decoded) fails at once instead of being retried; unknown message fields are ignored, so copies of different versions can share the outbox.
+- A webhook channel can sign its messages: `X-MCPGW-Signature: v1=<HMAC-SHA256 of "<timestamp>.<body>">` with a per-channel secret, shown once, plus `X-MCPGW-Timestamp`. Slack channels aren't signed.
 - A failed send is retried with backoff (`MCPGW_NOTIFY_RETRY`, doubling, up to an hour) until `MCPGW_NOTIFY_ATTEMPTS`; a 4xx answer other than 408 or 429 fails at once. Settings shows each channel's last delivery and its recent messages.
 - The same alert goes to a channel at most once per `MCPGW_NOTIFY_REPEAT`. A recovery goes out only after an alert about the same thing, and only once.
 - Webhook addresses are outbound requests, so they follow section 21: saving a channel allows its host like saving a server does, the address is checked then and again before every send, and redirects are never followed.
@@ -804,7 +806,7 @@ Twenty-one small tables. The OAuth proxy in release 4 adds its own encrypted sto
 | `call_log` | One row per call, one partition per day. `via` is `try_it` for a run from the console (release 2) | 1 |
 | `call_stats` | Counts and timing per minute, for charts | 1 |
 | `change_log` | Who changed which setting, before and after, never secrets | 1 |
-| `notify_channel` | Notification channels: name, Slack or webhook, encrypted address and its host, events, on or off, last delivery | 1.2 |
+| `notify_channel` | Notification channels: name, Slack or webhook, encrypted address and its host, encrypted signing secret (webhooks, optional), events, on or off, last delivery | 1.2 |
 | `notify_outbox` | One message per channel, written with its event: state, attempts, next attempt, last error | 1.2 |
 
 **Call log**
@@ -828,6 +830,7 @@ There are two kinds, kept apart on purpose.
 | Variable | Default | Meaning |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | Postgres address |
+| `MCPGW_DATABASE_URL_FILE` | | File with the Postgres address instead (a mounted Secret) |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required. The local setup creates it | One or more keys. The first one encrypts |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use |
 | `MCPGW_UI_URL` | same as the public URL | The address people use |

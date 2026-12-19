@@ -98,16 +98,18 @@ def served(snapshot: Snapshot, app: AppSnap) -> list[ToolSnap]:
     )
 
 
-def covers(snapshot: Snapshot, app: AppSnap, server_id: uuid.UUID) -> list[str]:
-    """Original names of every tool the app's rules give it on one server, served or not.
+def covers(snapshot: Snapshot, server_id: uuid.UUID) -> list[str]:
+    """Original names of every tool an ``all-approved`` rule on one server gives, served or not.
 
-    Turning an ``all-approved`` rule into a list must keep tools that are only
-    briefly unlisted (server down, a new version waiting for review).
+    Turning such a rule into a list must keep tools that are only briefly
+    unlisted (server down, a new version waiting for review). It doesn't depend
+    on the app's other rules, so a rule for some groups never takes on tools
+    that only another rule gives, and the other way round.
     """
     return sorted(
         t.original_name
         for t in snapshot.tools.values()
-        if t.server_id == server_id and rule_matches(app, t)
+        if t.server_id == server_id and t.ever_approved
     )
 
 
@@ -122,13 +124,17 @@ def summary(snapshot: Snapshot | None, app: AppSnap) -> dict:
 
 
 def app_snap(app_id: uuid.UUID, name: str, rules: Iterable[RuleSnap]) -> AppSnap:
-    """An app as the rule check sees it, from its stored rules.
+    """An app as the budget sees it, from its stored rules.
 
     Built from the database rather than taken from the snapshot, so an app
     that is switched off still shows what it gets when on, and a rule just
     changed shows at once instead of after the next reload.
+
+    Rules for some groups count as if the person were in every group: the
+    budget is the longest list anyone using the app can get, and a tool only a
+    group gets can still be found and taken out.
     """
-    return AppSnap(app_id, name, 0, tuple(rules))
+    return AppSnap(app_id, name, 0, tuple(RuleSnap(r.server_id, r.tools, None) for r in rules))
 
 
 async def stored_rules(session, app_id: uuid.UUID | None = None) -> dict:

@@ -30,6 +30,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -338,6 +339,8 @@ class CallLog(Base):
         PrimaryKeyConstraint("ts", "id"),
         Index("ix_call_log_app_ts", "app", "ts"),
         Index("ix_call_log_server_ts", "server", "ts"),
+        # Few rows: lets the context budget subtract Try it runs cheaply (0008).
+        Index("ix_call_log_try_it", "app", "ts", postgresql_where=text("via = 'try_it'")),
     )
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
@@ -392,6 +395,8 @@ class NotifyChannel(Base):
     The address often carries its own secret (a Slack webhook URL is enough to
     post), so it is stored encrypted and never returned by the API; the UI
     shows only ``host``. ``last_*`` is the outcome of the latest delivery.
+    ``secret``, if set, signs each webhook message (encrypted, never returned
+    after it was first shown).
     """
 
     __tablename__ = "notify_channel"
@@ -399,6 +404,7 @@ class NotifyChannel(Base):
     name: Mapped[str] = mapped_column(String(40), unique=True)
     kind: Mapped[str] = mapped_column(String(10))  # webhook, slack
     url: Mapped[bytes] = mapped_column(LargeBinary)
+    secret: Mapped[bytes | None] = mapped_column(LargeBinary)
     host: Mapped[str] = mapped_column(String(255))
     events: Mapped[list[str]] = mapped_column(ARRAY(String(30)))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)

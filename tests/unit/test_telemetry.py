@@ -284,6 +284,11 @@ def test_trace_link_must_name_the_trace_id():
     for bad in ("https://grafana.example/explore", "javascript:alert({trace_id})"):
         with pytest.raises(ValidationError):
             Settings(**base, trace_link=bad)
+    # The message never repeats the link: it may carry a password.
+    for bad in ("https://u:pa/ss@grafana.example/x", "ftp://u:pa/ss@g.example/{trace_id}"):
+        with pytest.raises(ValidationError) as caught:
+            Settings(**base, trace_link=bad)
+        assert all("pa/ss" not in e["msg"] for e in caught.value.errors())
 
 
 def test_metrics_token_from_the_environment_or_a_file(tmp_path):

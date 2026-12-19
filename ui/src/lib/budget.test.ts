@@ -42,4 +42,31 @@ describe("budget", () => {
     expect(rulesWithout(B, ["docs_search_docs", "nope_tool"])).toEqual([{ server: "tickets", tools: "all-approved" }]);
     expect(rulesWithout(B, [])).toEqual(B.rules);
   });
+
+  it("keeps the groups and every other field of a rule it changes", () => {
+    const g = {
+      servers: [{ server: "crm", tools: 3, tokens: 0, covers: ["delete_customer", "list_customers", "old_report"] }],
+      rules: [
+        { server: "crm", tools: ["list_customers", "old_report"] },
+        { server: "crm", tools: ["delete_customer", "old_report"], groups: ["crm-admins"] },
+        { server: "crm", tools: "all-approved", groups: ["auditors"] },
+      ],
+      tools: [
+        { name: "crm_old_report", server: "crm", tool: "old_report" },
+        { name: "crm_delete_customer", server: "crm", tool: "delete_customer" },
+        { name: "crm_list_customers", server: "crm", tool: "list_customers" },
+      ],
+    } as unknown as AppBudget;
+    expect(rulesWithout(g, ["crm_old_report"])).toEqual([
+      { server: "crm", tools: ["list_customers"] },
+      { server: "crm", tools: ["delete_customer"], groups: ["crm-admins"] },
+      { server: "crm", tools: ["delete_customer", "list_customers"], groups: ["auditors"] },
+    ]);
+    // A group rule left with nothing is dropped, never widened to everyone.
+    expect(rulesWithout(g, ["crm_delete_customer", "crm_old_report"])).toEqual([
+      { server: "crm", tools: ["list_customers"] },
+      { server: "crm", tools: ["list_customers"], groups: ["auditors"] },
+    ]);
+    expect(endsAllApproved(g, ["crm_old_report"])).toEqual(["crm"]);
+  });
 });

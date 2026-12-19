@@ -6,8 +6,10 @@ against a real control process; these pin the rules one by one.
 
 from __future__ import annotations
 
+import os
 import random
 import re
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,15 +87,37 @@ def test_the_example_folder_is_valid_and_its_workflow_runs_the_plan_and_apply():
     assert set(triggers) == {"pull_request", "push"}
     assert workflow["permissions"] == {"contents": "read"}
     assert jobs["plan"]["permissions"] == {"contents": "read"}
-    assert jobs["plan"]["env"]["MCPGW_ADMIN_KEY"] == "${{ secrets.MCPGW_PLAN_KEY }}"
-    assert all("--dry-run" in s["run"] for s in jobs["plan"]["steps"] if "run" in s)
     # The apply key lives in the production environment, used on pushes to main only.
     assert jobs["apply"]["environment"] == "production"
     assert "github.event_name == 'push'" in jobs["apply"]["if"]
     assert "refs/heads/main" in jobs["apply"]["if"]
     assert text.count("secrets.MCPGW_ADMIN_KEY") == 1
-    assert jobs["apply"]["env"]["MCPGW_ADMIN_KEY"] == "${{ secrets.MCPGW_ADMIN_KEY }}"
+    keys = {"plan": "${{ secrets.MCPGW_PLAN_KEY }}", "apply": "${{ secrets.MCPGW_ADMIN_KEY }}"}
+    for name, job in jobs.items():
+        steps = job["steps"]
+        # mcpgw at the pinned commit, from its lockfile: never uvx or a moving git ref.
+        check = steps[0]["run"]
+        mcpgw_checkout = next(s for s in steps if s.get("with", {}).get("path") == ".mcpgw")
+        assert mcpgw_checkout["with"]["repository"] == "alenjosesr/mcp-gateway"
+        assert mcpgw_checkout["with"]["ref"] == "${{ vars.MCPGW_REF }}"
+        assert job["env"]["MCPGW_REF"] == "${{ vars.MCPGW_REF }}"
+        assert steps.index(mcpgw_checkout) > 0  # after the check
+        runs = [s for s in steps if "mcpgw" in s.get("run", "") and s is not steps[0]]
+        assert [s["run"].split(" mcpgw")[0] for s in runs] == [
+            "uv sync --locked --no-dev --project .mcpgw",
+            "uv run --locked --no-dev --project .mcpgw",
+        ]
+        # The key is only in the step that runs mcpgw, not in the install or the job.
+        assert "MCPGW_ADMIN_KEY" not in job["env"]
+        assert [s.get("env", {}).get("MCPGW_ADMIN_KEY") for s in runs] == [None, keys[name]]
+        # The check refuses anything but a full commit.
+        for ref, ok in (("a" * 40, True), ("v1.2.0", False), ("main", False), ("A" * 40, False)):
+            env = {"PATH": os.environ["PATH"], "MCPGW_REF": ref}
+            done = subprocess.run(["bash", "-c", check], env=env, capture_output=True, text=True)
+            assert (done.returncode == 0) is ok, (name, ref, done.stdout)
+    assert "--dry-run" in jobs["plan"]["steps"][-1]["run"]
     assert jobs["apply"]["steps"][-1]["run"].endswith("apply -f gateway/ --prune")
+    assert "uvx" not in text and "git+" not in text
     # Actions are pinned to full commits.
     uses = [s["uses"] for job in jobs.values() for s in job["steps"] if "uses" in s]
     assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses)
@@ -471,6 +495,18 @@ def test_the_plan_says_what_changes_and_a_second_run_says_nothing():
         "https://tickets.example.com/mcp#part",
         "https://tickets.example.com./mcp",
         " https://TICKETS.example.com:443//mcp//#x ",
+        # Dot segments, escapes of unreserved characters and the query.
+        "https://tickets.example.com/./mcp",
+        "https://tickets.example.com/a/../mcp",
+        "https://tickets.example.com/../../mcp",
+        "https://tickets.example.com/mcp/.",
+        "https://tickets.example.com/mcp/x/..",
+        "https://tickets.example.com/%6Dcp",
+        "https://tickets.example.com/%6d%63%70",
+        "https://tickets.example.com/a/%2E%2E/mcp",
+        "https://tickets.example.com/%2e/mcp",
+        "https://tickets.example.com/mcp?x=1",
+        "https://tickets.example.com/mcp/?team=b#y",
     ],
 )
 def test_every_spelling_of_one_address_compares_equal(spelling):
@@ -483,12 +519,20 @@ def test_every_spelling_of_one_address_compares_equal(spelling):
         "http://tickets.example.com/mcp",
         "https://tickets.example.com:8443/mcp",
         "https://tickets.example.com/MCP",
-        "https://tickets.example.com/mcp?team=b",
+        "https://tickets.example.com/mcp%2F",
+        "https://tickets.example.com/m%20cp",
         "https://tickets.example.org/mcp",
     ],
 )
 def test_different_addresses_stay_different(other):
     assert normalise_url(other) != normalise_url("https://tickets.example.com/mcp")
+
+
+def test_reserved_escapes_stay_escaped_in_one_case():
+    upper = normalise_url("https://tickets.example.com/a%2Fb/mcp")
+    assert upper == normalise_url("https://tickets.example.com/a%2fb/mcp")
+    assert upper == "https://tickets.example.com/a%2fb/mcp"
+    assert upper != normalise_url("https://tickets.example.com/a/b/mcp")
 
 
 def test_ports_and_ipv6_keep_their_meaning():
@@ -567,3 +611,152 @@ async def test_files_may_add_a_host_only_if_it_is_a_public_https_name(monkeypatc
         await why("tools.example.com", public(), SimpleNamespace(kind="public", allow_http=False))
         is None
     )
+
+
+@pytest.mark.parametrize("where", ["apply", "commit"])
+async def test_a_collision_while_applying_is_a_409_and_nothing_changes(monkeypatch, where):
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+    from sqlalchemy.exc import IntegrityError
+
+    from mcpgw.api import gitops
+
+    collision = IntegrityError("INSERT INTO server", {}, Exception("duplicate key"))
+    result = SimpleNamespace(source="team-a", changes=[], unchanged=0, notes=[], missing=[])
+    apply = AsyncMock(side_effect=collision) if where == "apply" else AsyncMock(return_value=result)
+    monkeypatch.setattr(gitops.applying, "apply", apply)
+    session = SimpleNamespace(rollback=AsyncMock(), commit=AsyncMock())
+    if where == "commit":
+        session.commit.side_effect = collision
+    key = SimpleNamespace(permissions={"apply"})
+    state = SimpleNamespace(vault=None, settings=SimpleNamespace(local_setup=False))
+    with pytest.raises(HTTPException) as error:
+        await gitops.apply_files(key, session, state, {"source": "team-a"})
+    assert error.value.status_code == 409
+    assert "run apply again" in error.value.detail
+    session.rollback.assert_awaited()
+
+
+async def test_one_source_may_use_at_most_200_hosts_and_none_is_looked_up_then(monkeypatch):
+    from mcpgw.registry import apply as applying
+
+    async def resolve(host, port):
+        raise AssertionError("no DNS for a document that is refused anyway")
+
+    monkeypatch.setattr(egress, "_resolve", resolve)
+    servers = [
+        {"name": f"s{i}", "url": f"https://h{i}.example.com/mcp", "host_kind": "public"}
+        for i in range(applying.MAX_HOSTS + 1)
+    ]
+    applier = Applier(None, None, SimpleNamespace(source="team-a"), local_setup=False)
+    with pytest.raises(files.Problems, match="use 201 hosts; one source may use at most 200"):
+        await applier.run({"source": "team-a", "servers": servers}, prune=False)
+
+
+async def test_an_apply_waits_for_another_only_so_long_and_a_dry_run_never_waits(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from mcpgw.registry import apply as applying
+
+    monkeypatch.setattr(applying, "LOCK_WAIT_S", 0.3)
+    monkeypatch.setattr(egress, "_PROXY", None)
+    monkeypatch.setattr(egress, "_DNS", {})
+    events = []
+
+    async def resolve(host, port):
+        events.append("dns")
+        return ["93.184.215.14"]
+
+    async def locked(*args, **kwargs):
+        events.append("lock")
+        return False  # another apply holds the lock all the time
+
+    monkeypatch.setattr(egress, "_resolve", resolve)
+    empty = SimpleNamespace(all=list)
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=locked), scalars=AsyncMock(return_value=empty)
+    )
+    key = SimpleNamespace(source="team-a", servers=[], name="admin key ci (team-a)")
+    server = {"name": "s", "url": "https://tools.example.com/mcp", "host_kind": "public"}
+    doc = {"source": "team-a", "servers": [server]}
+    with pytest.raises(applying.Busy, match="Another apply is running"):
+        await Applier(session, None, key, local_setup=False).run(doc, prune=False)
+    # The slow DNS check ran before the lock, and the lock was tried again before giving up.
+    assert events[0] == "dns" and events.count("lock") > 1
+    session.scalar.reset_mock()
+    applier = Applier(session, None, key, local_setup=False)
+    await applier.run({"source": "team-a"}, prune=False, dry_run=True)
+    assert session.scalar.await_count == 0
+
+
+@pytest.mark.parametrize(
+    ("changed", "local_setup", "after"),
+    [
+        (["secrets", "used_by", "addresses"], False, "accept"),  # a rotated secret: same sign-in
+        (["settings.client_id"], False, "review"),
+        (["secret_refs"], False, "review"),
+        (["type"], False, "review"),
+        (["settings.client_id"], True, "accept"),
+    ],
+)
+def test_only_a_redefined_sign_in_ends_accept(changed, local_setup, after):
+    server = SimpleNamespace(name="tickets", sign_in_id=1, on_change="accept", updated_at=None)
+    other = SimpleNamespace(name="docs", sign_in_id=2, on_change="accept", updated_at=None)
+    applier = Applier(None, None, SimpleNamespace(source="team-a"), local_setup=local_setup)
+    applier.source, applier.servers = "team-a", {"tickets": server, "docs": other}
+    applier._change("sign_in", "tickets-token").fields.update({f: {} for f in changed})
+    applier._end_accept_if_redefined(SimpleNamespace(name="tickets-token", id=1))
+    assert (server.on_change, other.on_change) == (after, "accept")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://mcp.example.com",
+        "http://localhost:8080",
+        "http://LOCALHOST:8080",
+        "http://127.0.0.1:8080",
+        "http://127.8.9.10",
+        "http://[::1]:8080",
+    ],
+)
+def test_the_admin_key_goes_over_https_or_to_this_computer(monkeypatch, url):
+    from mcpgw import cli_files
+
+    monkeypatch.setenv("MCPGW_URL", url)
+    monkeypatch.setenv("MCPGW_ADMIN_KEY", "mgwa_test")
+    cli_files._client(None).close()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://mcp.example.com",
+        "http://10.0.0.5:8080",
+        "http://localhost.example.com",
+        "http://[::2]",
+    ],
+)
+def test_plain_http_elsewhere_needs_insecure_http_and_warns(monkeypatch, capsys, url):
+    from mcpgw import cli_files
+
+    monkeypatch.setenv("MCPGW_URL", url)
+    monkeypatch.setenv("MCPGW_ADMIN_KEY", "mgwa_test")
+    with pytest.raises(cli_files.CliError, match="plain HTTP, so anyone on the way could read"):
+        cli_files._client(None)
+    cli_files._client(None, insecure_http=True).close()
+    assert "warning: sending the admin key to" in capsys.readouterr().err
+    for line in ("apply -f x", "propose s --url https://t/mcp", "export"):
+        args = cli_files_parser().parse_args([*line.split(), "--insecure-http"])
+        assert args.insecure_http is True
+
+
+def cli_files_parser():
+    import argparse
+
+    from mcpgw import cli_files
+
+    parser = argparse.ArgumentParser()
+    cli_files.add_commands(parser.add_subparsers(dest="command"))
+    return parser

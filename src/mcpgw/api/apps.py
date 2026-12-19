@@ -10,12 +10,22 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.exc import IntegrityError
 
 from mcpgw import budget, identity
+from mcpgw.api import try_run
 from mcpgw.api.deps import Editor, Session, State, Viewer
-from mcpgw.db.models import GROUPS_FORMAT, ApiKey, App, AppClient, CallStats, Rule, Server
+from mcpgw.db.models import (
+    GROUPS_FORMAT,
+    ApiKey,
+    App,
+    AppClient,
+    CallLog,
+    CallStats,
+    Rule,
+    Server,
+)
 from mcpgw.names import check_name
 from mcpgw.registry import managed
 from mcpgw.registry.changes import record
@@ -343,16 +353,79 @@ async def app_detail(name: str, session: Session, state: State, _: Viewer) -> di
     }
 
 
+def _stats_calls(app: str, since: datetime):
+    """Calls per tool from the per-minute counts: a few rows per tool and minute."""
+    return (
+        select(
+            CallStats.server, CallStats.tool, func.sum(CallStats.count), func.max(CallStats.minute)
+        )
+        .where(CallStats.app == app, CallStats.minute >= since)
+        .group_by(CallStats.server, CallStats.tool)
+    )
+
+
+def _try_it_runs(app: str, since: datetime):
+    """An admin's Try it runs per tool, read with the partial index ``ix_call_log_try_it``.
+
+    The WHERE clause must keep ``via = 'try_it'`` as a literal so Postgres can
+    match it to the index's predicate.
+    """
+    return (
+        select(CallLog.server, CallLog.tool, func.count())
+        .where(CallLog.via == literal_column(f"'{try_run.VIA}'"), CallLog.app == app)
+        .where(CallLog.ts >= since)
+        .group_by(CallLog.server, CallLog.tool)
+    )
+
+
+async def _own_calls(
+    session, app: str, since: datetime
+) -> dict[tuple[str, str], tuple[int, datetime | None]]:
+    """The app's own calls per (server, tool) since ``since``, and the last one's minute.
+
+    An admin's Try it run (``via = 'try_it'``) says nothing about whether the
+    app's model uses a tool, but the per-minute counts include it. Counting
+    the app's rows in the call log instead would read every call of a busy
+    app on each page load, so this sums the per-minute counts and subtracts
+    the Try it runs, which are few and found through a partial index.
+
+    Two edges, both on the side of "used", which is the safe side for a hint
+    that suggests removing tools:
+
+    - The subtraction needs the Try it rows still in the call log. Today both
+      tables are pruned together to ``MCPGW_LOG_DAYS`` and the window is never
+      longer, but if the call log ever keeps fewer days than the counts (a
+      partition dropped by hand, or a longer stats retention later), older
+      Try it runs can't be subtracted and a tool only an admin tried shows
+      as used. It is never wrongly shown as unused.
+    - ``last`` is the last minute with any call, so it can be the minute of a
+      Try it run that came after the app's own last call.
+    """
+    tried = {
+        (server, tool): int(n)
+        for server, tool, n in (await session.execute(_try_it_runs(app, since))).all()
+    }
+    usage = {}
+    for server, tool, calls, last in (await session.execute(_stats_calls(app, since))).all():
+        own = int(calls) - tried.get((server, tool), 0)
+        if own > 0:
+            usage[(server, tool)] = (own, last)
+    return usage
+
+
 @router.get("/{name}/budget")
 async def app_budget(name: str, session: Session, state: State, _: Viewer) -> dict:
     """How much of a model's context this app's tool list takes, and which tools go unused.
 
-    The tools are exactly what ``tools/list`` on ``/mcp`` gives the app; the
+    The tools are exactly what ``tools/list`` on ``/mcp`` gives the app (for
+    a person in every group its rules name, so the longest list); the
     tokens are an estimate (``mcpgw.budget``). Calls come from the per-minute
     counts, which are kept for ``MCPGW_LOG_DAYS``, so the window is the shorter
     of that and 30 days. "Unused" is only claimed when the app is older than
     the window; otherwise ``unused_known`` is false and the UI says so.
     """
+    # Only the app's own calls count, not Try it runs (see _own_calls). Kept out
+    # of the docstring, which is also the API description in ui/src/api/schema.d.ts.
     app = await _get(session, name)
     rules = (await budget.stored_rules(session, app.id)).get(app.id, ())
     snap = budget.app_snap(app.id, app.name, rules)
@@ -360,21 +433,7 @@ async def app_budget(name: str, session: Session, state: State, _: Viewer) -> di
     now = datetime.now(UTC)
     days = min(budget.WINDOW_DAYS, state.settings.log_days)
     since = now - timedelta(days=days)
-    usage = {
-        (server, tool): (int(calls), last)
-        for server, tool, calls, last in (
-            await session.execute(
-                select(
-                    CallStats.server,
-                    CallStats.tool,
-                    func.sum(CallStats.count),
-                    func.max(CallStats.minute),
-                )
-                .where(CallStats.app == app.name, CallStats.minute >= since)
-                .group_by(CallStats.server, CallStats.tool)
-            )
-        ).all()
-    }
+    usage = await _own_calls(session, app.name, since)
     tools = budget.served(snapshot, snap) if snapshot else []
     tokens = budget.tool_tokens(snapshot) if snapshot else {}
     unused_known = app.created_at <= since
@@ -402,7 +461,7 @@ async def app_budget(name: str, session: Session, state: State, _: Viewer) -> di
         entry["tokens"] += n
     if snapshot:
         for entry in by_server.values():
-            entry["covers"] = budget.covers(snapshot, snap, snapshot.servers[entry["server"]].id)
+            entry["covers"] = budget.covers(snapshot, snapshot.servers[entry["server"]].id)
     total = sum(t["tokens"] for t in listed)
     return {
         "app": app.name,

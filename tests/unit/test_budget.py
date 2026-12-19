@@ -110,8 +110,36 @@ def test_served_matches_the_rule_check_and_lists_only_working_tools():
     names = [t.exposed_name for t in budget.served(snapshot, app)]
     assert names == ["tickets_delete_ticket", "tickets_get_ticket"]
     # An all-approved rule turned into a list must keep the tool that is down right now.
-    assert budget.covers(snapshot, app, TICKETS) == ["delete_ticket", "get_ticket", "slow_report"]
-    assert budget.covers(snapshot, app, DOCS) == []
+    assert budget.covers(snapshot, TICKETS) == ["delete_ticket", "get_ticket", "slow_report"]
+
+
+def test_covers_is_what_all_approved_gives_whatever_the_other_rules_say():
+    never = ToolSnap(
+        TICKETS, "tickets", "draft", "tickets_draft", "needs_review", ever_approved=False
+    )
+    snapshot = _snapshot(_tool(TICKETS, "tickets", "get_ticket"), never)
+    # Only ever-approved tools: a list naming "draft" doesn't make all-approved give it.
+    assert budget.covers(snapshot, TICKETS) == ["get_ticket"]
+    assert budget.covers(snapshot, DOCS) == []
+
+
+def test_budget_counts_rules_for_some_groups_as_the_longest_list():
+    snapshot = _snapshot(
+        _tool(TICKETS, "tickets", "get_ticket"),
+        _tool(TICKETS, "tickets", "delete_ticket"),
+        _tool(DOCS, "docs", "search_docs"),
+    )
+    app = budget.app_snap(
+        uuid.uuid4(),
+        "a",
+        [
+            RuleSnap(TICKETS, frozenset({"get_ticket"}), None),
+            RuleSnap(TICKETS, frozenset({"delete_ticket"}), frozenset({"leads"})),
+            RuleSnap(DOCS, None, frozenset({"staff"})),
+        ],
+    )
+    names = [t.exposed_name for t in budget.served(snapshot, app)]
+    assert names == ["docs_search_docs", "tickets_delete_ticket", "tickets_get_ticket"]
 
 
 def test_summary_adds_up_the_served_tools():
@@ -131,3 +159,22 @@ def test_estimates_are_worked_out_once_per_snapshot():
     first = budget.tool_tokens(snapshot)
     assert budget.tool_tokens(snapshot) is first
     assert budget.tool_tokens(_snapshot(_tool(TICKETS, "tickets", "get_ticket"))) is not first
+
+
+def test_try_it_runs_are_read_with_the_partial_index_predicate():
+    """Postgres uses ``ix_call_log_try_it`` only if the query repeats its predicate literally.
+
+    A bound parameter for ``via`` would not match it in a generic plan.
+    """
+    from sqlalchemy.dialects import postgresql
+
+    from mcpgw.api.apps import _try_it_runs
+    from mcpgw.db.models import CallLog
+
+    (index,) = [i for i in CallLog.__table__.indexes if i.name == "ix_call_log_try_it"]
+    predicate = str(index.dialect_options["postgresql"]["where"])
+    assert [c.name for c in index.columns] == ["app", "ts"]
+    sql = str(_try_it_runs("busy", datetime.now(UTC)).compile(dialect=postgresql.dialect()))
+    assert predicate == "via = 'try_it'"
+    assert "call_log.via = 'try_it'" in sql
+    assert "call_log.app = " in sql and "call_log.ts >= " in sql

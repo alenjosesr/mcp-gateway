@@ -25,7 +25,8 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import JSONResponse
 from mcp.types import Tool
 from pydantic import BaseModel, Field, ValidationError, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from mcpgw import approvals, identity
 from mcpgw.api.deps import AdminKey, Principal, Session, State
@@ -40,6 +41,8 @@ from mcpgw.schema_compat import refused_inputs
 
 router = APIRouter(prefix="/api", tags=["files"])
 MAX_PROPOSED_TOOLS = 500
+#: Definitions one server may have waiting for review, so propose can't flood the queue.
+MAX_PENDING_PER_SERVER = 500
 
 
 def _need(key: Principal, permission: str) -> None:
@@ -92,14 +95,26 @@ async def apply_files(
             document,
             prune=prune,
             local_setup=state.settings.local_setup,
+            dry_run=dry_run,
         )
+        if dry_run:
+            await session.rollback()
+        else:
+            await session.commit()
     except files.Problems as problems:
         await session.rollback()
         return JSONResponse({"detail": problems.items}, status_code=422)
-    if dry_run:
+    except applying.Busy as busy:
         await session.rollback()
-    else:
-        await session.commit()
+        raise HTTPException(409, str(busy)) from None
+    except IntegrityError:
+        # Applies wait for each other, but the UI can take a name or host meanwhile.
+        await session.rollback()
+        raise HTTPException(
+            409,
+            "Someone changed the same entries at the same time (a name or host was just "
+            "taken). Nothing was changed; run apply again to see the new plan.",
+        ) from None
     return {
         "source": result.source,
         "dry_run": dry_run,
@@ -147,6 +162,9 @@ async def propose(body: ProposeIn, key: AdminKey, session: Session, state: State
         tools = [Tool.model_validate(t) for t in body.tools]
     except ValidationError as error:
         raise HTTPException(422, f"Not an MCP tool list: {error.errors()[0]['msg']}") from None
+    # Proposals for one server wait for each other, so the queue cap below counts
+    # every committed row; two at once would each count only their own.
+    await session.execute(select(Server.id).where(Server.id == server.id).with_for_update())
     by = f"{key.name} from {body.url}"[:300]
     out, waiting = [], []
     for tool in sorted(tools, key=lambda t: t.name):
@@ -170,6 +188,19 @@ async def propose(body: ProposeIn, key: AdminKey, session: Session, state: State
         )
         if created and row.state == "pending":
             waiting.append(messages.Reviewable(tool.name, replaces, row.hidden_chars))
+    pending = await session.scalar(
+        select(func.count())
+        .select_from(ToolDefinition)
+        .where(ToolDefinition.server_id == server.id, ToolDefinition.state == "pending")
+    )
+    if pending > MAX_PENDING_PER_SERVER:
+        await session.rollback()  # expires ``server``: use the name from the request
+        raise HTTPException(
+            409,
+            f"{body.server} would have {pending} definitions waiting for review; at most "
+            f"{MAX_PENDING_PER_SERVER} may wait. Nothing was proposed: review or reject the "
+            "waiting ones on Approvals first.",
+        )
     if waiting:
         names = ",".join(sorted(t.name for t in waiting))
         await enqueue(

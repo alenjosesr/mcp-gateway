@@ -14,8 +14,14 @@
 #   (so a workflow on any other branch can't read the key), and optionally
 #   required reviewers (so a person approves each apply).
 #
-# Variables: MCPGW_URL (the gateway's address) and MCPGW_REF (a release tag or
-# full commit of mcp-gateway, for the `mcpgw` command).
+# Variables: MCPGW_URL (the gateway's address) and MCPGW_REF (the full
+# 40-character commit of mcp-gateway to run; a tag or branch is refused, as
+# either can be moved). The jobs check out mcp-gateway at that commit and run
+# `mcpgw` from its uv.lock (`uv sync --locked`), so every dependency is the
+# reviewed version with its hash, never a newer release published since. The
+# admin key is in the environment only of the step that runs `mcpgw`, not of
+# the install. Once signed images are published, the alternative is the
+# image by digest, after `cosign verify`.
 #
 # Never use `pull_request_target` here: it runs with secrets in the context of
 # the base branch while checking out the pull request's files.
@@ -38,15 +44,30 @@ jobs:
       contents: read
     env:
       MCPGW_URL: ${{ vars.MCPGW_URL }}
-      MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_PLAN_KEY }}
-      MCPGW: uvx --from git+https://github.com/alenjosesr/mcp-gateway@${{ vars.MCPGW_REF }} mcpgw
+      MCPGW_REF: ${{ vars.MCPGW_REF }}
     steps:
+      - name: Check that MCPGW_REF is a full commit
+        run: |
+          if ! [[ "$MCPGW_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Set the variable MCPGW_REF to a full 40-character commit of mcp-gateway"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: alenjosesr/mcp-gateway
+          ref: ${{ vars.MCPGW_REF }}
+          path: .mcpgw
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install mcpgw from its lockfile
+        run: uv sync --locked --no-dev --project .mcpgw
       - name: Plan
-        run: $MCPGW apply -f gateway/ --prune --dry-run
+        env:
+          MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_PLAN_KEY }}
+        run: uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --prune --dry-run
 
   apply:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -60,12 +81,27 @@ jobs:
       cancel-in-progress: false
     env:
       MCPGW_URL: ${{ vars.MCPGW_URL }}
-      MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_ADMIN_KEY }}
-      MCPGW: uvx --from git+https://github.com/alenjosesr/mcp-gateway@${{ vars.MCPGW_REF }} mcpgw
+      MCPGW_REF: ${{ vars.MCPGW_REF }}
     steps:
+      - name: Check that MCPGW_REF is a full commit
+        run: |
+          if ! [[ "$MCPGW_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Set the variable MCPGW_REF to a full 40-character commit of mcp-gateway"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: alenjosesr/mcp-gateway
+          ref: ${{ vars.MCPGW_REF }}
+          path: .mcpgw
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install mcpgw from its lockfile
+        run: uv sync --locked --no-dev --project .mcpgw
       - name: Apply
-        run: $MCPGW apply -f gateway/ --prune
+        env:
+          MCPGW_ADMIN_KEY: ${{ secrets.MCPGW_ADMIN_KEY }}
+        run: uv run --locked --no-dev --project .mcpgw mcpgw apply -f gateway/ --prune

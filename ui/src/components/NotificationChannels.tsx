@@ -4,12 +4,16 @@
  * A channel's address is a secret (a Slack webhook URL alone lets anyone post),
  * so the backend never returns it: rows show the host only, and the form that
  * held it closes (and so forgets it) as soon as it is saved.
+ *
+ * Webhook channels sign their messages (X-MCPGW-Signature). The gateway makes
+ * the secret and shows it once, after saving or after "Regenerate secret",
+ * the way app keys are shown; afterwards a row only says "Signed".
  */
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { del, enc, get, patch, post } from "../api/client";
-import type { ChannelIn, ChannelKind, ChannelPatch, Delivery, NotificationsPage, NotifyChannel, NotifyEvent } from "../api/types";
-import { CodeBlock, Cross, Empty, ErrorBox, SectionTitle, Tick } from "./ui/feedback";
+import type { ChannelIn, ChannelKind, ChannelPatch, ChannelSecret, Delivery, NotificationsPage, NotifyChannel, NotifyEvent } from "../api/types";
+import { CodeBlock, CopyButton, Cross, Empty, ErrorBox, SectionTitle, Tick } from "./ui/feedback";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "./ui/overlay";
 import { Badge, Button, Checkbox, Dot, Field, Input, LoadingRows, Panel, Select, Switch, type Tone } from "./ui/primitives";
 import { ago, dateTime, time } from "../lib/format";
@@ -141,6 +145,11 @@ function ChannelRow({ c, events, onEdit, onDelete }: { c: NotifyChannel; events:
             <Dot tone={s.tone} pulse={s.tone === "bad"} label={s.label} />
             <code className="font-mono text-[14px] font-semibold text-ink">{c.name}</code>
             <Badge tone="accent">{KIND_LABEL[c.kind]}</Badge>
+            {c.signed && (
+              <span title="Each message carries X-MCPGW-Signature, so the receiver can check it came from this gateway.">
+                <Badge tone="ok">Signed</Badge>
+              </span>
+            )}
             <span className="font-mono text-[12.5px] text-muted" title="Only the host is shown. The full address is kept encrypted.">
               {c.host}
             </span>
@@ -266,20 +275,34 @@ function ChannelDialog({ events, channel, onClose }: { events: NotificationsPage
   const [chosen, setChosen] = useState<NotifyEvent[]>(channel?.events ?? ["review_needed", "alert"]);
   const [hostKind, setHostKind] = useState<"public" | "internal">("public");
   const [http, setHttp] = useState(false);
+  const [signed, setSigned] = useState(true);
+  const [ownSecret, setOwnSecret] = useState("");
+  // A secret the gateway just made: shown in this dialog once, then forgotten.
+  const [revealed, setRevealed] = useState<string | null>(null);
   const save = useMutation({
     mutationFn: () => {
       if (channel) {
         const body: ChannelPatch = { events: chosen };
         if (url.trim()) Object.assign(body, { url: url.trim(), host_kind: hostKind, allow_http: http });
-        return patch(`/api/notifications/${enc(channel.name)}`, body);
+        return patch<Partial<ChannelSecret>>(`/api/notifications/${enc(channel.name)}`, body);
       }
-      return post("/api/notifications", { name: name.trim(), kind, url: url.trim(), events: chosen, host_kind: hostKind, allow_http: http } satisfies ChannelIn);
+      const body: ChannelIn = { name: name.trim(), kind, url: url.trim(), events: chosen, host_kind: hostKind, allow_http: http };
+      if (kind === "webhook") Object.assign(body, { signed }, signed && ownSecret.trim() ? { secret: ownSecret.trim() } : {});
+      return post<ChannelSecret>("/api/notifications", body);
     },
-    onSuccess: () => {
+    onSuccess: (answer) => {
       toast(channel ? `${channel.name} is saved.` : `${name.trim()} is saved. Send a test to check it.`);
       queryClient.invalidateQueries({ queryKey: KEY });
       queryClient.invalidateQueries({ queryKey: ["settings"] });
-      onClose();
+      if (!channel && answer?.secret) setRevealed(answer.secret);
+      else onClose();
+    },
+  });
+  const regenerate = useMutation({
+    mutationFn: () => post<ChannelSecret>(`/api/notifications/${enc(channel!.name)}/secret`),
+    onSuccess: (answer) => {
+      queryClient.invalidateQueries({ queryKey: KEY });
+      setRevealed(answer.secret);
     },
   });
   const flip = (id: NotifyEvent, on: boolean) => setChosen((now) => (on ? [...now, id] : now.filter((e) => e !== id)));
@@ -288,6 +311,8 @@ function ChannelDialog({ events, channel, onClose }: { events: NotificationsPage
     e.preventDefault();
     if (ready) save.mutate();
   };
+
+  if (revealed) return <SecretReveal channel={channel?.name ?? name.trim()} secret={revealed} onClose={onClose} />;
 
   return (
     <Dialog
@@ -361,6 +386,35 @@ function ChannelDialog({ events, channel, onClose }: { events: NotificationsPage
           </Accordion>
         )}
         {!channel && kind === "webhook" && (
+          <div className="grid gap-3">
+            <Checkbox
+              label="Sign each message"
+              help="Adds X-MCPGW-Signature, so the receiver can check a message came from this gateway. The secret is shown once, after saving."
+              checked={signed}
+              onChange={(e) => setSigned(e.target.checked)}
+            />
+            {signed && (
+              <Field label="Your own secret" optional help="At least 16 characters. Leave empty and the gateway makes one.">
+                {(p) => <Input {...p} mono type="password" autoComplete="off" spellCheck={false} value={ownSecret} onChange={(e) => setOwnSecret(e.target.value)} />}
+              </Field>
+            )}
+          </div>
+        )}
+        {channel?.kind === "webhook" && (
+          <div className="grid gap-2 rounded-xl border border-rule px-3.5 py-3">
+            <p className="text-[13px] text-ink">
+              {channel.signed ? "Messages are signed (X-MCPGW-Signature)." : "Messages aren't signed."}{" "}
+              <span className="text-muted">{channel.signed ? "A new secret replaces the old one at once; update the receiver straight after." : "Make a secret, then give it to the receiver."}</span>
+            </p>
+            <div>
+              <Button variant="quiet" size="sm" onClick={() => regenerate.mutate()} busy={regenerate.isPending}>
+                {channel.signed ? "Regenerate secret" : "Make a signing secret"}
+              </Button>
+            </div>
+            <ErrorBox error={regenerate.error} what="Making a new secret" />
+          </div>
+        )}
+        {!channel && kind === "webhook" && (
           <Accordion className="rounded-xl border border-rule px-3.5 py-2" summary={<span className="font-medium text-ink">What a webhook receives</span>} bodyClassName="grid gap-2 pb-3 pt-3">
             <p className="text-[12.5px] text-muted">One JSON POST per message. Use <code className="font-mono">id</code> to drop a message that arrives twice: delivery is retried until the receiver answers 2xx.</p>
             <CodeBlock code={WEBHOOK_EXAMPLE} label="Example body" />
@@ -368,6 +422,30 @@ function ChannelDialog({ events, channel, onClose }: { events: NotificationsPage
         )}
         <ErrorBox error={save.error} what={channel ? "Saving the channel" : "Adding the channel"} />
       </form>
+    </Dialog>
+  );
+}
+
+/** A signing secret the gateway just made, shown this once (like an app key). */
+function SecretReveal({ channel, secret, onClose }: { channel: string; secret: string; onClose: () => void }) {
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      dismissible={false}
+      title={`Signing secret for ${channel}`}
+      footer={<Button onClick={onClose}>I've copied it</Button>}
+    >
+      <p className="text-muted">Copy it to the receiver now. It is shown only this once; the gateway keeps it encrypted and never shows it again.</p>
+      <div className="mt-4 flex items-center gap-2">
+        <code className="min-w-0 flex-1 [overflow-wrap:anywhere] rounded-lg border border-accent bg-accent-soft px-3 py-2.5 font-mono text-[13.5px] text-ink" aria-label="The signing secret">
+          {secret}
+        </code>
+        <CopyButton text={secret} label="Copy secret" />
+      </div>
+      <p className="mt-3 text-[12.5px] text-muted">
+        Each message carries <code className="font-mono">X-MCPGW-Timestamp</code> and <code className="font-mono">X-MCPGW-Signature: v1=…</code>, the HMAC-SHA256 of <code className="font-mono">timestamp.body</code>. The README shows how to check it.
+      </p>
     </Dialog>
   );
 }

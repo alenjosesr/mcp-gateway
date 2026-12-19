@@ -23,13 +23,21 @@ spec:
             matchLabels:
               app.kubernetes.io/name: mcp-gateway
 ---
-# 2. Gateway and control pods: other pods, the Ingress or Route, and the
-#    kubelet's probes reach them on their port only.
+# 2. Gateway and control pods.
+#    In: only on their port, and only from pods in this namespace and from
+#    namespaces you label  mcp-gateway/client: "true"  — your ingress
+#    controller's, Prometheus's, and any whose apps call the Services
+#    directly. Label them before the first apply, for example
+#      kubectl label namespace ingress-nginx mcp-gateway/client=true
+#    The OpenShift overlay adds the router's namespaces itself. Because only
+#    these can connect, FORWARDED_ALLOW_IPS can name the controller's
+#    addresses and nobody else can fake X-Forwarded-For (deploy/README.md).
 #    Out: DNS, Postgres, your servers, token services, the company login and
 #    proxy, which can be anywhere on any port, so out is open except for the
-#    link-local range with the cloud metadata service (169.254.169.254). The
-#    gateway refuses those addresses itself (ADR section 21, src/mcpgw/egress.py);
-#    this is the second lock.
+#    link-local range and the cloud metadata services (169.254.169.254,
+#    Alibaba's 100.100.100.200, AWS's fd00:ec2::254 and GCP's fd20:ce::254).
+#    The gateway refuses those addresses itself (ADR section 21,
+#    src/mcpgw/egress.py); this is the second lock.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -40,7 +48,12 @@ spec:
       app.kubernetes.io/name: mcp-gateway
   policyTypes: [Ingress, Egress]
   ingress:
-    - ports:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              mcp-gateway/client: "true"
+      ports:
         - port: 8080
           protocol: TCP
   egress:
@@ -59,7 +72,7 @@ spec:
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
-            except: [169.254.0.0/16]
+            except: [169.254.0.0/16, 100.100.100.200/32]
         - ipBlock:
             cidr: ::/0
-            except: [fe80::/10, fd00:ec2::254/128]
+            except: [fe80::/10, fd00:ec2::254/128, fd20:ce::254/128]
