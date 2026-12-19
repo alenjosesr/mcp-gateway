@@ -75,6 +75,7 @@ Only these are exported. A view in the SDK drops every metric that isn't the gat
 | `stale` | yes | The copy has had no database for too long |
 | `too_large` | yes | The result was over `MCPGW_MAX_RESULT_BYTES` |
 | `bad_encoding` | yes | The server compressed its answer |
+| `error` | yes | Something failed inside the gateway itself |
 | `not_allowed` | | No rule gives the tool to this app |
 | `unknown_tool` | | No such tool |
 | `needs_review` | | The tool's definition waits for review |
@@ -95,7 +96,7 @@ sum by (app) (rate(mcpgw_calls_total[5m]))
 ```
 
 ```txt title="Error ratio per server"
-sum by (server) (rate(mcpgw_calls_total{result=~"tool_error|server_down|sign_in_failed|timeout|upstream_error|blocked|stale|too_large|bad_encoding"}[5m]))
+sum by (server) (rate(mcpgw_calls_total{result=~"tool_error|server_down|sign_in_failed|timeout|upstream_error|blocked|stale|too_large|bad_encoding|error"}[5m]))
 / sum by (server) (rate(mcpgw_calls_total[5m]))
 ```
 

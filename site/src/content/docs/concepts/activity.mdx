@@ -95,13 +95,14 @@ Every call ends with one result. Refusals are logged too, so "why does my app ge
 | `upstream_error` | upstream error | The call to the server failed below the tool result | `<server> failed: …`, or "not available" if the server hides errors |
 | `too_large` | result too large | The result passed [`MCPGW_MAX_RESULT_BYTES`](/mcp-gateway/reference/settings/#mcpgw_max_result_bytes) | `The result from <server> was larger than the gateway allows (1 MB). Ask for less, e.g. a narrower search.` |
 | `bad_encoding` | compressed answer | The server compressed its answer though the gateway asked it not to | `<server> answered in a form the gateway doesn't accept (compressed). An admin must check the server.` |
+| `error` | gateway error | Something failed inside the gateway itself. Its own log has the details | `Error calling tool '<name>'` |
 | `stale` | stale | The gateway has had no database for longer than [`MCPGW_MAX_STALE`](/mcp-gateway/reference/settings/#mcpgw_max_stale) | `The gateway is not available right now` |
 | `cancelled` | cancelled | The caller went away mid-call (an app hung up, or Cancel in Try it). The server may still have done the work | |
 | `refused_ask` | | The server asked the app for something the gateway doesn't pass on, such as the app's model or a web link | `<server> asked the app for something the gateway doesn't pass on` |
 
 The app's texts are the gateway's own, never a retry hint from a library: a `timeout` must not make a model create a second ticket. `server_down`, `sign_in_failed` and `blocked` read the same to the app; the log keeps them apart.
 
-**Errors**, for the error rate on Overview and the charts, are `tool_error`, `server_down`, `sign_in_failed`, `timeout`, `upstream_error`, `blocked`, `stale`, `too_large` and `bad_encoding`. Refusals by rule or limit are not errors: they are the gateway working as configured.
+**Errors**, for the error rate on Overview and the charts, are `tool_error`, `server_down`, `sign_in_failed`, `timeout`, `upstream_error`, `blocked`, `stale`, `too_large`, `bad_encoding` and `error`. Refusals by rule or limit are not errors: they are the gateway working as configured.
 
 ## People in the log
 

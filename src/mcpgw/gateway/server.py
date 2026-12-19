@@ -257,6 +257,9 @@ def build_mcp(state: GatewayState) -> tuple[FastMCP, SnapshotProvider]:
         auth=CallerVerifier(state),
         middleware=[RefusalLog(state), AppInstructions(state, INSTRUCTIONS), HonestCapabilities()],
         on_duplicate="error",
+        # Our own texts (``errors.Refused``) still reach the app. The text of an
+        # exception nobody planned for doesn't: it may hold SQL or addresses.
+        mask_error_details=True,
         # Lists are per caller (app, and with a company token the person's
         # groups): a shared cache must never give one caller another's list.
         # The cache is the client's own (FastMCP only sends the hint, nothing is

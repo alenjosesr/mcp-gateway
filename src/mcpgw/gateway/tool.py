@@ -275,6 +275,13 @@ class GatewayTool(ProxyTool):
             # The server may still have done the work, so it is not "ok".
             record.result = "cancelled"
             raise
+        except Exception as error:
+            # Nothing we planned for, e.g. the database failed. The log gets the
+            # kind only, and the app gets neither: ``mask_error_details`` in
+            # ``build_mcp`` keeps the text, which may hold SQL or addresses, here.
+            record.result = "error"
+            record.detail = _error_kind(error, None)
+            raise
         finally:
             telemetry.call_ended()
             record.duration_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -405,10 +412,11 @@ class GatewayTool(ProxyTool):
                     retried_401 = True
                     try:
                         fresh = await state.keeper.renew_after_refusal(server.sign_in, signed.token)
+                        if fresh is not None:
+                            signed = await sign(server.sign_in, state.keeper, token=fresh)
                     except SignInFailed as failed:
                         raise errors.sign_in_failed(server.name, str(failed)) from None
                     if fresh is not None:
-                        signed = await sign(server.sign_in, state.keeper, token=fresh)
                         redactor = Redactor(signed.secrets + redactor_values(redactor))
                         continue
                 if kind == "unauthorized" or status.refused():

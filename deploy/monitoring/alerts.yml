@@ -36,7 +36,7 @@ groups:
         # The same results the Activity page counts as errors; refusals don't count.
         expr: >-
           (
-            sum(rate(mcpgw_calls_total{result=~"tool_error|server_down|sign_in_failed|timeout|upstream_error|blocked|stale|too_large|bad_encoding"}[5m]))
+            sum(rate(mcpgw_calls_total{result=~"tool_error|server_down|sign_in_failed|timeout|upstream_error|blocked|stale|too_large|bad_encoding|error"}[5m]))
             / sum(rate(mcpgw_calls_total[5m]))
           ) > 0.10
           and sum(rate(mcpgw_calls_total[5m])) > 0.05

@@ -138,7 +138,7 @@ Also fixed in code that 1.1 shipped:
 
 A second read-through of release 2 found 27 problems
 ([write-up](https://github.com/alenjosesr/mcp-gateway/blob/main/docs/audits/2026-12-19.md)). The six that had to be fixed before
-release are fixed, each with a test:
+release, and one more security fix, are in, each with a test:
 
 - Security: many login attempts sent at once all got a guess before the wait
   started, and the password check stalled other requests
@@ -147,6 +147,11 @@ release are fixed, each with a test:
   reached the app unmasked. Progress now goes on as numbers only, and a
   question that contains the call's credential anywhere is not passed on
   ([#38](https://github.com/alenjosesr/mcp-gateway/issues/38)).
+- Security: an unexpected failure inside the gateway was logged as `ok`, and
+  its raw text, which could hold SQL, went to the app. It now has its own
+  result, `error`, which counts as an error in Activity, the alert and the
+  dashboard, and the app only reads that the call failed
+  ([#42](https://github.com/alenjosesr/mcp-gateway/issues/42)).
 - An expiry from a token service without a time zone, or in a format like
   `"3600s"`, broke calls or skipped the backoff
   ([#34](https://github.com/alenjosesr/mcp-gateway/issues/34)).
@@ -159,7 +164,7 @@ release are fixed, each with a test:
   partitions are now made one day at a time, and housekeeping failures are
   warnings ([#37](https://github.com/alenjosesr/mcp-gateway/issues/37)).
 
-The other 21 are open issues, tracked in
+The other 20 are open issues, tracked in
 [#60](https://github.com/alenjosesr/mcp-gateway/issues/60).
 
 ### Deferred

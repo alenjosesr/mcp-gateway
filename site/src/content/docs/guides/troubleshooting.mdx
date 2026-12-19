@@ -181,6 +181,7 @@ real reason in the Result column.
 | `tickets did not answer in time. The action may have happened. Check before repeating it.` | `timeout` | The server didn't answer within its time limit (30 s by default). The gateway never retries this, because the work may be done |
 | `The result from tickets was larger than the gateway allows (1 MB). Ask for less, e.g. a narrower search.` | `too_large` | Raise `MCPGW_MAX_RESULT_BYTES`, or make the tool return less |
 | `tickets answered in a form the gateway doesn't accept (compressed). An admin must check the server.` | `bad_encoding` | The server compressed its answer though the gateway asked it not to |
+| `Error calling tool 'tickets_get_ticket'` | `error` | Something failed inside the gateway. Find the call's time in the gateway's log (`make logs`), which has the details |
 
 ## Testing a server
 

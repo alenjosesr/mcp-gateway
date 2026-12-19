@@ -43,6 +43,7 @@ _ERRORS = (
     "stale",
     "too_large",
     "bad_encoding",
+    "error",
 )
 
 
