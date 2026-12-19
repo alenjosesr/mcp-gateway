@@ -174,6 +174,20 @@ and result. Arguments and results are never stored.
 *Refused calls show up next to the ones that worked, with the reason.* More
 in [Monitoring](#monitoring).
 
+**Metrics, traces and a dashboard.** Every copy serves Prometheus metrics and
+can send OpenTelemetry traces, holding names an admin chose but never
+arguments, results, secrets or people. A ready Grafana dashboard and five
+alert rules come with it, and one command runs them next to the demo.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/screens/grafana-dark.png">
+  <img src="docs/images/screens/grafana-light.png" alt="The MCP gateway dashboard in Grafana: calls per second, error rate, p95 call time, the gateway's own time, servers not working and tools waiting for review, then charts of calls by app and by result, p95 time by server and the gateway's own time" width="100%">
+</picture>
+
+*The included Grafana dashboard with the demo's traffic: the gateway adds
+under half a millisecond to a call.* See it yourself:
+`make demo`, then `make monitoring`, then open http://localhost:3000. More in [Monitoring](#monitoring).
+
 **Notifications.** Slack or signed webhooks hear when tools wait for review,
 a server goes down or can't sign in, or an app key is about to expire.
 
@@ -708,6 +722,21 @@ proxy must block cloud metadata (169.254.169.254 and friends) and internal
 ranges itself**.
 
 ## Monitoring
+
+**See it locally.** After `make demo`, start Prometheus, Grafana and an
+OpenTelemetry collector next to it (`make down` stops them too):
+
+```sh
+make monitoring
+```
+
+Grafana opens on http://localhost:3000 with the mcp-gateway dashboard as its
+home page (anyone on this computer may look; editing needs Grafana's
+`admin`/`admin`, which it asks you to change). Prometheus is on
+http://localhost:9090, with the alert rules under Alerts. To see an alert
+fire, stop a sample server (`podman compose stop tickets`): it shows as down
+after about a minute and a half, and `McpServerDown` fires a minute after
+that.
 
 **Metrics.** With `MCPGW_METRICS_TOKEN` (or `MCPGW_METRICS_TOKEN_FILE`) set,
 every copy serves Prometheus metrics at `/metrics` (`mcpgw_calls_total`,

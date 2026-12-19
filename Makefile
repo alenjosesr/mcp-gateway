@@ -14,7 +14,7 @@ E2E_ENV := MCPGW_HTTP_PORT=18080 MCPGW_HTTP_PORT_2=18082 SAMPLE_TOKENS_PORT=1900
 UI_E2E_ENV := MCPGW_HTTP_PORT=28080 SAMPLE_TOKENS_PORT=29000 SAMPLE_TICKETS_PORT=29001 \
               SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-ui-e2e
 
-.PHONY: help install lint test ui api-types docs docs-dev image image-multiarch up demo down logs admin-link e2e up-e2e down-e2e ui-e2e release
+.PHONY: help install lint test ui api-types docs docs-dev image image-multiarch up demo down logs admin-link monitoring e2e up-e2e down-e2e ui-e2e release
 
 help:  ## List the commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -89,8 +89,12 @@ demo: image  ## Start the local setup filled with sample servers, apps and calls
 	MCPGW_HTTP_PORT=$(DEMO_PORT) $(COMPOSE) --profile demo up -d demo-traffic
 	@echo "Demo traffic is running (calls every second or so). Stop everything with: make down"
 
-down:  ## Stop the local setup and the demo traffic (keeps data; add -v to the command to wipe it)
-	$(COMPOSE) --profile demo down
+monitoring:  ## Prometheus, Grafana (http://localhost:3000) and an OTel collector next to the running setup
+	MCPGW_HTTP_PORT=$(DEMO_PORT) $(COMPOSE) --profile monitoring up -d --no-deps prometheus grafana otel-collector
+	@echo "Grafana: http://localhost:3000 (the mcp-gateway dashboard)  Prometheus: http://localhost:9090"
+
+down:  ## Stop the local setup, the demo traffic and monitoring (keeps data; add -v to the command to wipe it)
+	$(COMPOSE) --profile demo --profile monitoring down
 
 logs:  ## Follow the gateway logs
 	$(COMPOSE) logs -f gateway
