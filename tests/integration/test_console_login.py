@@ -10,6 +10,7 @@ the code back to the gateway's callback. People in the test realm:
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import time
 import uuid
@@ -117,9 +118,12 @@ async def test_admin_signs_in_with_the_company_login(gw):
     assert "mcpgw_session=" in cookie and "httponly" in cookie and "samesite=strict" in cookie
     assert "mcpgw_login" not in client.cookies  # the flow cookie is gone
     state = client.get("/api/auth/state").json()
+    # The name is the login name and the fixed subject, which the login chose.
+    carol = state["user"]
+    assert re.fullmatch(r"carol \([0-9a-f-]{36}\)", carol), carol
     assert state == {
         "setup_needed": False,
-        "user": "carol",
+        "user": carol,
         "display_name": "Carol Test",
         "role": "admin",
         "method": "oidc",
@@ -128,7 +132,7 @@ async def test_admin_signs_in_with_the_company_login(gw):
     r = client.post("/api/settings/hosts", json={"host": "carol.example.com", "kind": "public"})
     assert r.status_code == 201, r.text
     changes = client.get("/api/activity/changes").json()
-    assert any(c["actor"] == "carol" and c["name"] == "carol.example.com" for c in changes)
+    assert any(c["actor"] == carol and c["name"] == "carol.example.com" for c in changes)
 
 
 async def test_viewer_reads_everything_and_changes_nothing(gw):
@@ -199,13 +203,15 @@ async def test_only_company_admins_run_tools_and_the_log_names_them(gw):
         return rows[0] if rows else None
 
     logged = await eventually(row)
+    name = carol.get("/api/auth/state").json()["user"]
+    assert name.startswith("carol (")
     # The person is the company admin's login name, named as MCPGW_LOG_PEOPLE
     # says: by default a keyed hash, never the name itself.
     key = Vault.from_file(gw.stack.keys_file).derive("log-people")[0]
-    assert (logged["via"], logged["person"]) == ("try_it", person_label("carol", "hash", key))
+    assert (logged["via"], logged["person"]) == ("try_it", person_label(name, "hash", key))
     changes = carol.get("/api/activity/changes").json()
     entry = next(c for c in changes if c["action"] == "run-tool")
-    assert (entry["actor"], entry["after"]["call_id"]) == ("carol", call_id)
+    assert (entry["actor"], entry["after"]["call_id"]) == (name, call_id)
 
 
 async def test_no_access_gets_a_friendly_page_and_no_session(gw):
@@ -216,7 +222,7 @@ async def test_no_access_gets_a_friendly_page_and_no_session(gw):
     assert sessions(gw) == before
     assert client.get("/api/auth/state").json()["user"] is None
     assert client.get("/api/servers").status_code == 401
-    assert "bob is in no admin or viewer group" in gw.stack.output()
+    assert re.search(r"bob \([0-9a-f-]{36}\) is in no admin or viewer group", gw.stack.output())
 
 
 # -- the flow refuses what isn't this browser's sign-in --------------------------------------
