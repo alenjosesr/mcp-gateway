@@ -18,9 +18,16 @@ const SETTINGS: SettingsData = {
     audience: "https://mcp.example.com/mcp",
     max_stale: "0:05:00",
     log_days: 7,
-    log_people: true,
+    log_people: "id",
     local_setup: false,
     company_login: false,
+    metrics: true,
+    trace_link: "https://grafana.example.com/explore?trace={trace_id}",
+    proxy: true,
+    secrets_dir: "/run/secrets/mcpgw",
+    notify_retry: "0:00:30",
+    notify_attempts: 6,
+    notify_repeat: "0:30:00",
   },
   left_out: [],
 };
@@ -32,6 +39,7 @@ const CHANNEL: NotifyChannel = {
   name: "platform-team",
   kind: "slack",
   host: "hooks.slack.com",
+  signed: false,
   events: ["review_needed", "alert"],
   enabled: true,
   created_at: "2026-12-19T09:00:00Z",
@@ -162,5 +170,109 @@ describe("notification channels", () => {
     fireEvent.click(await screen.findByRole("switch", { name: "Send to platform-team" }));
     await waitFor(() => expect(backend.calls.some((c) => c.method === "PATCH")).toBe(true));
     expect(backend.calls.find((c) => c.method === "PATCH")?.body).toEqual({ enabled: false });
+  });
+
+  it("adds a signed webhook and shows its secret once", async () => {
+    const channels: NotifyChannel[] = [];
+    const hook: NotifyChannel = { ...CHANNEL, name: "alerts", kind: "webhook", host: "alerts.example.com", signed: true };
+    const backend = open(channels, {
+      "POST /api/notifications": () => {
+        channels.push(hook);
+        return { name: "alerts", host: "alerts.example.com", signed: true, secret: "whsec_made-once-123" };
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Add channel" }));
+    const dialog = screen.getByRole("dialog", { name: "Add a notification channel" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "alerts" } });
+    fireEvent.change(within(dialog).getByLabelText("Type"), { target: { value: "webhook" } });
+    fireEvent.change(within(dialog).getByLabelText("Address"), { target: { value: "https://alerts.example.com/hook" } });
+    expect((within(dialog).getByLabelText(/^Sign each message/) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+
+    const reveal = await screen.findByRole("dialog", { name: "Signing secret for alerts" });
+    expect(within(reveal).getByLabelText("The signing secret").textContent).toBe("whsec_made-once-123");
+    expect(backend.calls.find((c) => c.method === "POST")?.body).toMatchObject({ kind: "webhook", signed: true });
+    fireEvent.click(within(reveal).getByRole("button", { name: "I've copied it" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Signing secret for alerts" })).toBeNull());
+    expect(document.body.textContent).not.toContain("whsec_made-once-123");
+    const row = await screen.findByRole("button", { name: /alerts/ });
+    expect(within(row).getByText("Signed")).toBeTruthy();
+  });
+
+  it("sends an unsigned webhook, or the admin's own secret, when asked", async () => {
+    const backend = open([], { "POST /api/notifications": () => ({ name: "x", host: "h", signed: true, secret: null }) });
+    fireEvent.click(await screen.findByRole("button", { name: "Add channel" }));
+    const dialog = screen.getByRole("dialog", { name: "Add a notification channel" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "x" } });
+    fireEvent.change(within(dialog).getByLabelText("Type"), { target: { value: "webhook" } });
+    fireEvent.change(within(dialog).getByLabelText("Address"), { target: { value: "https://h/hook" } });
+    fireEvent.change(within(dialog).getByLabelText(/Your own secret/), { target: { value: "  sixteen-chars-or-more  " } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    await waitFor(() => expect(backend.calls.some((c) => c.method === "POST")).toBe(true));
+    expect(backend.calls.find((c) => c.method === "POST")?.body).toMatchObject({ signed: true, secret: "sixteen-chars-or-more" });
+    // Nothing to reveal: the admin brought the secret.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("regenerates a webhook's secret from the edit dialog, and Slack has no secret", async () => {
+    const hook: NotifyChannel = { ...CHANNEL, name: "alerts", kind: "webhook", host: "alerts.example.com", signed: true };
+    const backend = open([hook, CHANNEL], {
+      "POST /api/notifications/alerts/secret": () => ({ name: "alerts", signed: true, secret: "whsec_new-one-456" }),
+    });
+    const row = await screen.findByRole("button", { name: /alerts/ });
+    expect(within(row).getByText("Signed")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /platform-team/ })).queryByText("Signed")).toBeNull();
+
+    fireEvent.click(row);
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    const dialog = screen.getByRole("dialog", { name: "Edit alerts" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Regenerate secret" }));
+    const reveal = await screen.findByRole("dialog", { name: "Signing secret for alerts" });
+    expect(within(reveal).getByLabelText("The signing secret").textContent).toBe("whsec_new-one-456");
+    expect(backend.calls.filter((c) => c.path === "/api/notifications/alerts/secret")).toHaveLength(1);
+    fireEvent.click(within(reveal).getByRole("button", { name: "I've copied it" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /platform-team/ }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit" })[1]);
+    const slack = screen.getByRole("dialog", { name: "Edit platform-team" });
+    expect(within(slack).queryByRole("button", { name: /secret/ })).toBeNull();
+  });
+});
+
+describe("this installation", () => {
+  it("shows the release 2 settings honestly, secrets only as on or off", async () => {
+    open([]);
+    const panel = (await screen.findByText("Company login")).closest("dl") as HTMLElement;
+    const row = (label: string) => within(panel).getByText(label).nextElementSibling?.textContent;
+    expect(row("Company login")).toBe("not set up");
+    expect(row("Metrics")).toBe("on, with a bearer token");
+    expect(row("Company proxy")).toBe("on, for public hosts");
+    expect(row("Secrets folder")).toBe("/run/secrets/mcpgw");
+    expect(row("Notification retries")).toBe("6 attempts, first after 30 s");
+    expect(row("Same alert at most")).toBe("once per 30 min");
+    expect(row("Runs without database for")).toBe("5 min");
+    expect(row("Logs name people")).toBe("by user ID");
+    expect(within(panel).getByText("https://grafana.example.com/explore?trace={trace_id}")).toBeTruthy();
+    expect(panel.textContent).not.toMatch(/release 2/);
+  });
+
+  it("names the notification channel that added a host", async () => {
+    fakeBackend({
+      "GET /api/settings": {
+        ...SETTINGS,
+        hosts: [
+          { host: "hooks.slack.com", kind: "public", allow_http: false, sources: ["channel:approvers"], channels: ["approvers"] },
+          { host: "tickets", kind: "internal", allow_http: true, sources: ["ui"], channels: ["ops"] },
+        ],
+      },
+      "GET /api/notifications": () => ({ events: EVENTS, channels: [] }),
+    });
+    renderPage(<SettingsPage />, { path: "/settings", url: "/settings" });
+    const table = await screen.findByRole("table", { name: "Allowed hosts" });
+    const [slack, tickets] = within(table).getAllByRole("row").slice(1);
+    expect(within(slack).getByText("Notification channel approvers")).toBeTruthy();
+    expect(within(slack).queryByText(/Used by/)).toBeNull();
+    expect(within(tickets).getByText("UI")).toBeTruthy();
+    expect(within(tickets).getByText("Used by notification channel ops")).toBeTruthy();
   });
 });

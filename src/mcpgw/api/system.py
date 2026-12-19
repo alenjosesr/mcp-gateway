@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from mcpgw import __version__
 from mcpgw.api.deps import Admin, Session, State
-from mcpgw.db.models import AllowedHost, App, GatewayCopy
+from mcpgw.db.models import AllowedHost, App, GatewayCopy, NotifyChannel
 from mcpgw.registry.changes import record
 from mcpgw.rules import explain
 
@@ -48,15 +48,30 @@ async def try_it(body: TryIn, session: Session, state: State, _: Admin) -> dict:
 
 @router.get("/settings")
 async def settings_page(session: Session, state: State, _: Admin) -> dict:
-    """Allowed hosts, our own copies, and how this installation runs."""
+    """Allowed hosts, our own copies, and how this installation runs.
+
+    Never a secret: the metrics token and the proxy address (which may carry a
+    password) are reported only as on or off.
+    """
     hosts = (await session.scalars(select(AllowedHost).order_by(AllowedHost.host))).all()
+    channels: dict[str, list[str]] = {}
+    for host, name in await session.execute(
+        select(NotifyChannel.host, NotifyChannel.name).order_by(NotifyChannel.name)
+    ):
+        channels.setdefault(host, []).append(name)
     copies = (await session.scalars(select(GatewayCopy).order_by(GatewayCopy.id))).all()
     recent = datetime.now(UTC) - timedelta(minutes=2)
     s = state.settings
     return {
         "version": __version__,
         "hosts": [
-            {"host": h.host, "kind": h.kind, "allow_http": h.allow_http, "sources": h.sources}
+            {
+                "host": h.host,
+                "kind": h.kind,
+                "allow_http": h.allow_http,
+                "sources": h.sources,
+                "channels": channels.get(h.host, []),
+            }
             for h in hosts
         ],
         "copies": [
@@ -79,6 +94,13 @@ async def settings_page(session: Session, state: State, _: Admin) -> dict:
             "log_people": s.log_people,
             "local_setup": s.local_setup,
             "company_login": False,
+            "metrics": s.metrics_token is not None,
+            "trace_link": s.trace_link,
+            "proxy": s.proxy is not None,
+            "secrets_dir": str(s.secrets_dir),
+            "notify_retry": str(s.notify_retry),
+            "notify_attempts": s.notify_attempts,
+            "notify_repeat": str(s.notify_repeat),
         },
         "left_out": [
             list(x) for x in (state.holder.current.left_out if state.holder.current else ())

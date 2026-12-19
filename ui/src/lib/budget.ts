@@ -10,9 +10,9 @@ import type { AppBudget, BudgetLevel, Rule } from "../api/types";
 import type { Tone } from "../components/ui/primitives";
 
 export const LEVEL: Record<BudgetLevel, { tone: Tone; label: string }> = {
-  ok: { tone: "ok", label: "Light" },
-  warn: { tone: "warn", label: "Getting heavy" },
-  high: { tone: "bad", label: "Too heavy" },
+  ok: { tone: "ok", label: "Lean" },
+  warn: { tone: "warn", label: "Heavy" },
+  high: { tone: "bad", label: "Over budget" },
 };
 
 /** "≈840", "≈3.4k", "≈31k": an estimate never pretends to be exact. */

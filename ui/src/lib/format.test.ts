@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, percent, suggestName, until } from "./format";
+import { ago, duration, percent, suggestName, until } from "./format";
 
 const now = Date.parse("2026-12-18T10:00:00Z");
 
@@ -29,4 +29,12 @@ describe("format", () => {
     expect(suggestName("http://127.0.0.1:9011/mcp")).toBe("127");
     expect(suggestName("http://My_Server:8000/mcp")).toBe("my-server");
   });
+});
+
+it("reads a duration the way the API sends it", () => {
+  expect(duration("0:05:00")).toBe("5 min");
+  expect(duration("0:00:30")).toBe("30 s");
+  expect(duration("1:30:00")).toBe("1 h 30 min");
+  expect(duration("2 days, 0:00:00")).toBe("2 days");
+  expect(duration("soon")).toBe("soon");
 });

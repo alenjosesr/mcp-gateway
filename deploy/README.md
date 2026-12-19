@@ -53,7 +53,21 @@ Plain Kustomize, so `kubectl` and `oc` need nothing else (ADR section 19).
    file. Without the key, the stored secrets and tokens can't be read. To
    change it later, see "Settings" in the main README.
 
-5. **Apply:**
+   The pods read the database address from the mounted Secret file
+   (`MCPGW_DATABASE_URL_FILE`), so the password isn't in their environment.
+
+5. **Say who may connect.** The network rules let gateway and control pods
+   be reached only from their own namespace and from namespaces labelled
+   `mcp-gateway/client=true`. Label your ingress controller's namespace,
+   Prometheus's if it scrapes `/metrics`, and any namespace whose apps call
+   the Services directly. (On OpenShift the overlay already lets the router
+   in.)
+
+   ```sh
+   kubectl label namespace ingress-nginx mcp-gateway/client=true
+   ```
+
+6. **Apply:**
 
    ```sh
    kubectl apply -n mcp-gateway -k deploy/overlays/kubernetes
@@ -71,14 +85,94 @@ the ConfigMap gets a new name, so the pods roll. Required:
 
 | Setting | Where |
 |---|---|
-| `MCPGW_DATABASE_URL` | Secret `mcp-gateway-db`, key `url` |
+| `MCPGW_DATABASE_URL_FILE` | Secret `mcp-gateway-db`, key `url`, mounted at `/var/lib/mcpgw/db` (set in the base) |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | Secret `mcp-gateway-key`, key `encryption.key`, mounted at `/var/lib/mcpgw/keys` |
 | `MCPGW_PUBLIC_URL` | The overlay's `configMapGenerator` |
 
-Behind an Ingress or Route, set `FORWARDED_ALLOW_IPS` to the addresses your
-ingress controller or router connects from (or `*` if only they can reach the
-pods). Without it, every login comes from the same address, and wrong
-passwords from anyone slow everyone down.
+Behind an Ingress or Route, set `FORWARDED_ALLOW_IPS` (in the overlay's
+`configMapGenerator`) to the addresses your ingress controller or router
+connects from: its nodes' addresses if it runs on the host network, or the
+range its pods get. Never `*`: any pod that can reach the gateway could then
+claim to be any address, and lock others out or dodge the slow-down for wrong
+passwords. Without the setting, every login comes from the controller's
+address, and wrong passwords from anyone slow everyone down.
+
+### Metrics (Prometheus)
+
+`/metrics` is off (404) until a bearer token is set, so a scraper can't be
+pointed at it by accident. The pieces are in `monitoring/kubernetes/`:
+
+1. **Create the Secret** `mcp-gateway-metrics` from a random value (never
+   commit a real token; `metrics-token-secret.yaml` is a template):
+
+   ```sh
+   kubectl -n mcp-gateway create secret generic mcp-gateway-metrics \
+     --from-literal=token="$(openssl rand -base64 32)"
+   ```
+
+   The token must be at least 16 characters, or the program refuses to start.
+
+2. **Give it to every gateway and control container**, as
+   `MCPGW_METRICS_TOKEN` from the Secret (a patch in your overlay):
+
+   ```yaml
+   env:
+     - name: MCPGW_METRICS_TOKEN
+       valueFrom:
+         secretKeyRef: {name: mcp-gateway-metrics, key: token}
+   ```
+
+   Or mount the Secret and set `MCPGW_METRICS_TOKEN_FILE` to the file, as the
+   compose setup does. Set one of the two, not both.
+
+3. **Point Prometheus at it.** With the Prometheus Operator, apply
+   `servicemonitor.yaml` in the same namespace: it selects the Services
+   labelled `app.kubernetes.io/name: mcp-gateway` (both `gateway` and
+   `control`) on their `http` port and sends the token from the Secret.
+   Your Prometheus must pick up ServiceMonitors from this namespace (its
+   `serviceMonitorNamespaceSelector` and `serviceMonitorSelector`). Without
+   the Operator, add the job in `prometheus-scrape.yaml` to `prometheus.yml`
+   and mount the Secret into the Prometheus pod at
+   `/etc/prometheus/secrets/mcp-gateway-metrics`.
+
+The NetworkPolicy accepts connections to port 8080 only from the gateway's
+own namespace and namespaces labelled `mcp-gateway/client=true`, so label
+Prometheus's namespace (step 5 above). Settings › This installation shows
+whether metrics are on, never the token.
+
+### Token files and client certificates
+
+The "Token file from the platform" sign-in and client certificate files
+(mTLS) are read from one folder only: `MCPGW_SECRETS_DIR`, default
+`/run/secrets/mcpgw`. A path in a sign-in is relative to it, such as
+`tickets/token` or `tickets/tls.crt`, and must stay inside it, also after
+following links (the `..data` links of a mounted Secret work). The files are
+read again when they change, so a rotated Secret or projected token needs no
+restart.
+
+Mount them under that folder in **both** `gateway` (it calls the servers)
+and `control` (it tests servers and lists their tools), for example with a
+patch in your overlay:
+
+```yaml
+# In the gateway and control containers
+volumeMounts:
+  - {name: tickets-tls, mountPath: /run/secrets/mcpgw/tickets, readOnly: true}
+  - {name: tickets-token, mountPath: /run/secrets/mcpgw/tickets-sa, readOnly: true}
+# In the pod
+volumes:
+  - name: tickets-tls          # a kubernetes.io/tls Secret: tls.crt and tls.key
+    secret: {secretName: tickets-client-cert, defaultMode: 0440}
+  - name: tickets-token        # a service account token meant for the tickets server
+    projected:
+      sources:
+        - serviceAccountToken: {path: token, audience: tickets, expirationSeconds: 3600}
+```
+
+The sign-ins then use `tickets/tls.crt` with `tickets/tls.key`, and
+`tickets-sa/token`. On OpenShift the pods run as a random user in group 0,
+so give the files group read (`0440`) as above. Settings › This installation
+shows the folder the gateway uses.
 
 ### Things that matter
 
@@ -105,8 +199,17 @@ passwords from anyone slow everyone down.
 - **Network rules** (`base/networkpolicy.yaml`). Label your MCP servers' pods
   `mcp-gateway/server: "true"` and only gateway and control pods can reach
   them, so nobody skips the gateway's rules. Gateway and control accept
-  connections only on their port, and may connect anywhere except the
-  link-local range with the cloud metadata service. Your network plugin must
+  connections only on their port, from their own namespace and namespaces
+  labelled `mcp-gateway/client=true`, and may connect anywhere except the
+  link-local range and the cloud metadata services. **Notification
+  webhooks** (Slack or your own) are sent by the control pods and leave
+  through these same egress rules: the `ipBlock` rule (`0.0.0.0/0` and
+  `::/0` except link-local and metadata) for a receiver outside the cluster, such as
+  `hooks.slack.com`, the `namespaceSelector: {}` rule for one inside it, and
+  the DNS rule to look its name up. If you narrow the egress rules, keep a
+  way out to your webhook hosts, or the channel fails and shows on Overview.
+  With a company proxy (`MCPGW_PROXY`), public hosts, webhooks included, are
+  reached through the proxy, so the proxy is what must be reachable. Your network plugin must
   enforce NetworkPolicy for any of this to happen. The rules trust pod
   labels, and anyone who can create pods in the gateway's namespace can copy
   them, so keep that namespace for the gateway.
@@ -116,8 +219,9 @@ passwords from anyone slow everyone down.
 The OpenShift overlay is checked against the Route schema in CI
 (`kubeconform`), but **has not been tested on a real OpenShift cluster**
 yet. The parts that differ are small: Routes instead of an Ingress, the router
-timeout annotation, DNS on port 5353 in the network rules, and the random
-user, which the image supports (group 0 owns its files).
+timeout annotation, DNS on port 5353 and the router's namespaces in the
+network rules, and the random user, which the image supports (group 0 owns
+its files).
 
 ## Dev: kind and CI
 

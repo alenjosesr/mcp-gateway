@@ -56,30 +56,30 @@ function open(b: AppBudget, props: { rulesDirty?: boolean } = {}) {
 describe("levels", () => {
   it("shows a light list as light, with both thresholds on the meters", async () => {
     open(budget());
-    expect(await screen.findByText("Light")).toBeTruthy();
+    expect(await screen.findByText("Lean")).toBeTruthy();
     const tools = screen.getByRole("meter", { name: "Tools" });
     expect(tools.getAttribute("aria-valuenow")).toBe("4");
-    expect(tools.getAttribute("aria-valuetext")).toContain("Heavy above 30, too heavy above 50");
-    expect(screen.getByRole("meter", { name: "Estimated tokens" }).getAttribute("aria-valuetext")).toContain("≈1.4k: light");
+    expect(tools.getAttribute("aria-valuetext")).toContain("Heavy above 30, over budget above 50");
+    expect(screen.getByRole("meter", { name: "Estimated tokens" }).getAttribute("aria-valuetext")).toContain("≈1.4k: lean");
     expect(screen.queryByText(/too heavy for many clients/)).toBeNull();
   });
 
   it("warns at 'getting heavy' and explains why", async () => {
     open(budget({ tool_count: 34, level: "warn" }));
-    expect(await screen.findByText("Getting heavy")).toBeTruthy();
+    expect(await screen.findByText("Heavy")).toBeTruthy();
     expect(screen.getByText("This list is getting heavy")).toBeTruthy();
     expect(screen.getByText(/less reliably past about 30 to 50 tools/)).toBeTruthy();
-    expect(screen.getByRole("meter", { name: "Tools" }).getAttribute("aria-valuetext")).toMatch(/^34: getting heavy/);
+    expect(screen.getByRole("meter", { name: "Tools" }).getAttribute("aria-valuetext")).toMatch(/^34: heavy/);
   });
 
   it("flags 'too heavy' when either measure is past the upper mark", async () => {
     open(budget({ tokens: 31000, level: "high" }));
-    expect(await screen.findByText("Too heavy")).toBeTruthy();
+    expect(await screen.findByText("Over budget")).toBeTruthy();
     expect(screen.getByText("This list is too heavy for many clients")).toBeTruthy();
     // Few tools, but long ones: the advice is about size, not count.
     expect(screen.getByText(/spend about 31k tokens of the model's context/)).toBeTruthy();
     expect(screen.queryByText(/less reliably past/)).toBeNull();
-    expect(screen.getByRole("meter", { name: "Estimated tokens" }).getAttribute("aria-valuetext")).toMatch(/^≈31k: too heavy/);
+    expect(screen.getByRole("meter", { name: "Estimated tokens" }).getAttribute("aria-valuetext")).toMatch(/^≈31k: over budget/);
   });
 
   it("says the token figure is an estimate", async () => {

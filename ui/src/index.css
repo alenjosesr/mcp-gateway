@@ -182,8 +182,14 @@ kbd,
 pre,
 .mono {
   font-family: var(--font-mono);
+  /* Identifiers and addresses read literally: no "://" or "->" ligatures. */
+  font-variant-ligatures: none;
   font-size: 0.9em;
   letter-spacing: 0;
+}
+
+.font-mono {
+  font-variant-ligatures: none;
 }
 
 }
@@ -195,6 +201,27 @@ pre,
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+/* A table with more columns to one side fades out on that edge (components/Table.tsx). */
+.table-scroll {
+  --fade: 36px;
+  scrollbar-width: thin;
+}
+.table-scroll[data-more-right] {
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--fade)), transparent);
+}
+.table-scroll[data-more-left] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade));
+}
+.table-scroll[data-more-left][data-more-right] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
+}
+
+/* The page heading takes focus after navigation (Layout.tsx) so screen readers start there;
+   it isn't a control, so it draws no focus ring. */
+h1[tabindex="-1"]:focus {
+  outline: none;
 }
 
 .skip-link {

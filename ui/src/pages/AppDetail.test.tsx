@@ -129,3 +129,42 @@ it("shows the traffic of this app only", async () => {
   expect(asked.map((p) => [p.get("app"), p.get("window"), p.get("server")])).toEqual([["support-assistant", "1h", null]]);
   expect(within(traffic).getByRole("link", { name: "See the calls" }).getAttribute("href")).toBe("/activity?app=support-assistant");
 });
+
+describe("saving the rules", () => {
+  it("shows the stored rules afterwards, with nothing left to save", async () => {
+    // The server stores what was sent, sorted, and returns it on the next GET,
+    // a little later, as a real network would.
+    let saved = false;
+    let stored: AppDetail = { ...APP, rules: [{ server: "tickets", tools: ["get_ticket"] }] };
+    const tool = (name: string) => ({ id: name, name, exposed_name: `tickets_${name}`, state: "approved", offered: true, description: "", may_change_data: false, destructive: false, decided_by: null, decided_at: null });
+    const backend = fakeBackend({
+      "GET /api/apps/support-assistant": () => (saved ? new Promise((done) => setTimeout(() => done(stored), 50)) : stored),
+      "GET /api/apps/support-assistant/budget": () => {
+        throw new Error("not needed");
+      },
+      "GET /api/servers": [],
+      "GET /api/servers/tickets": { name: "tickets", tools: [tool("get_ticket"), tool("create_ticket")], apps: [], token: null, problem: null },
+      "GET /api/activity/stats": STATS,
+      "PUT /api/apps/support-assistant/rules": (body: unknown) => {
+        const rules = (body as AppDetail["rules"]).map((r) => ({ ...r, tools: r.tools === "all-approved" ? r.tools : [...r.tools].sort() }));
+        stored = { ...stored, rules };
+        saved = true;
+        return rules;
+      },
+    });
+    renderPage(<AppDetailPage />, { path: "/apps/:name", url: "/apps/support-assistant" });
+
+    const create = (await screen.findByRole("checkbox", { name: /tickets_create_ticket/ })) as HTMLInputElement;
+    expect(create.checked).toBe(false);
+    fireEvent.click(create);
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    const save = screen.getByRole("button", { name: "Save rules" }) as HTMLButtonElement;
+    fireEvent.click(save);
+
+    await waitFor(() => expect(backend.calls.some((c) => c.method === "PUT")).toBe(true));
+    await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
+    expect((screen.getByRole("checkbox", { name: /tickets_create_ticket/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: /tickets_get_ticket/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("button", { name: "Save rules" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});

@@ -29,6 +29,8 @@ configMapGenerator:
       - MCPGW_DRAIN=10s
       # Where the key Secret is mounted (the image's default, written out).
       - MCPGW_ENCRYPTION_KEYS_FILE=/var/lib/mcpgw/keys/encryption.key
+      # Where the database Secret's key "url" is mounted (MCPGW_DATABASE_URL_FILE).
+      - MCPGW_DATABASE_URL_FILE=/var/lib/mcpgw/db/url
 
 # Built from this repo's Containerfile (target "runtime"). Point it at your
 # registry and an exact tag in your overlay, e.g.

@@ -28,7 +28,7 @@ export interface FieldSpec {
 export const LABELS: Record<string, string> = {
   token_url: "Token URL",
   client_id: "Client ID",
-  send_credentials: "Send the client ID and secret as",
+  send_credentials: "How the gateway proves who it is",
   credential_names: "Names of the ID and secret fields",
   "credential_names.id": "Client ID field or header",
   "credential_names.secret": "Secret field or header",
@@ -61,7 +61,7 @@ export const LABELS: Record<string, string> = {
 
 export const HELP: Record<string, string> = {
   token_url: "Where the gateway gets a token, for example https://tokens.example.com/oauth/token",
-  send_credentials: "Most OAuth services use HTTP Basic. In-house token services often use custom headers.",
+  send_credentials: "Most OAuth services take the secret in an HTTP Basic header. In-house token services often use custom headers.",
   "response.token": "Dotted path, for example access_token or data.token",
   prefix: "Leave empty for API keys sent as the bare value.",
   "attach.prefix": "Usually \"Bearer \" with a trailing space.",
@@ -70,11 +70,11 @@ export const HELP: Record<string, string> = {
   new_token_cancels_old: "Switch on if fetching a token makes the previous one stop working.",
   extra_fields: "Sent with the token request, such as scope.",
   path: "A file in the gateway's secrets folder (MCPGW_SECRETS_DIR, usually /run/secrets/mcpgw), for example tickets/token. The platform replaces it; the gateway reads it again when it changes.",
-  client_cert_pem: "For servers that check who connects (mTLS). Paste the certificate; its private key is asked for above.",
+  client_cert_pem: "For servers that check who connects (mTLS). Paste the certificate; its own private key goes in the next field.",
   client_cert_file: "Or a file in the secrets folder that your platform keeps up to date, for example tickets/tls.crt. Leave empty when you paste the certificate.",
   client_key_file: "The private key file next to it, for example tickets/tls.key.",
-  signing_alg: "Only for a signed assertion. RS256 for an RSA key, ES256 for an EC key on P-256.",
-  key_id: "Only for a signed assertion, if the token service asks which key signed it.",
+  signing_alg: "RS256 for an RSA key, ES256 for an EC key on P-256.",
+  key_id: "Only if the token service asks which key signed the assertion.",
 };
 
 /** Order of the fields in "More settings": the ones people change most come first. */
@@ -92,11 +92,11 @@ export function byOrder(a: FieldSpec, b: FieldSpec): number {
 
 const OPTION_LABELS: Record<string, Record<string, string>> = {
   send_credentials: {
-    basic: "HTTP Basic header",
-    form: "Form fields",
-    json: "JSON body",
-    headers: "Custom headers",
-    query: "URL query (ends up in logs)",
+    basic: "Client secret in an HTTP Basic header",
+    form: "Client secret in form fields",
+    json: "Client secret in a JSON body",
+    headers: "Client secret in custom headers",
+    query: "Client secret in the URL query (ends up in logs)",
     private_key_jwt: "Signed with a private key (private_key_jwt, no shared secret)",
   },
 };
@@ -106,9 +106,44 @@ export const PRIMARY: Record<SignInType, string[]> = {
   none: [],
   fixed: ["header", "prefix"],
   basic: ["username"],
-  service_token: ["token_url", "client_id"],
+  service_token: ["token_url", "client_id", "send_credentials"],
   token_file: ["path", "header", "prefix"],
 };
+
+/**
+ * Where each field goes for the settings as they are now. A choice sits next
+ * to the fields it changes, and fields that do nothing are left out:
+ *
+ * - `primary`: before the secrets. For a token service this ends with how the
+ *   gateway proves who it is, because that choice decides the secret asked
+ *   for right below it (a client secret, or a private key).
+ * - `afterSecrets`: right under the secrets: the signing algorithm and key ID,
+ *   which only a signed assertion uses, or the header names, which custom
+ *   headers almost always need changed.
+ * - `hidden`: dotted paths not shown. HTTP Basic uses no field names; a
+ *   signed assertion sends no secret, so it has no secret field name.
+ * - `secretAfter`: a secret shown right after a field in "More settings":
+ *   a pasted client certificate's private key goes under the certificate.
+ */
+export function layout(type: SignInType, settings: Record<string, unknown> | undefined) {
+  const send = settings?.send_credentials;
+  const signed = type === "service_token" && send === "private_key_jwt";
+  const afterSecrets = signed ? ["signing_alg", "key_id"] : type === "service_token" && send === "headers" ? ["credential_names"] : [];
+  const hidden = new Set<string>();
+  if (type === "service_token") {
+    if (!signed) hidden.add("signing_alg").add("key_id");
+    if (send === "basic" || send === undefined) hidden.add("credential_names");
+    if (signed) hidden.add("credential_names.secret");
+  }
+  return { primary: PRIMARY[type], afterSecrets, hidden, secretAfter: { client_key: "client_cert_pem" } as Record<string, string> };
+}
+
+/** The help under "How the gateway proves who it is" for the current choice. */
+export function sendHelp(send: unknown): string {
+  return send === "private_key_jwt"
+    ? "No shared secret travels: the gateway signs a short assertion with the private key below, and the token service checks it with your public key."
+    : HELP.send_credentials;
+}
 
 export const SECRET_LABELS: Record<string, { label: string; help?: string }> = {
   client_secret: { label: "Client secret" },
@@ -118,8 +153,15 @@ export const SECRET_LABELS: Record<string, { label: string; help?: string }> = {
     label: "Private key (PEM)",
     help: "Signs a short assertion for each token request; the token service checks it with your public key. Stored encrypted. Nobody can read it back.",
   },
-  client_key: { label: "Client certificate's private key (PEM)", help: "Stored encrypted. Nobody can read it back, including you." },
+  client_key: { label: "Client certificate's private key (PEM)", help: "The key that belongs to the certificate above, not a signing key. Stored encrypted. Nobody can read it back, including you." },
 };
+
+/** "the client secret", "the value of X-Api-Key": a missing secret in "Still needed". */
+export function secretNeeded(key: string): string {
+  if (key.startsWith("header:")) return `the value of ${key.slice(7)}`;
+  const label = SECRET_LABELS[key]?.label.replace(/ \(PEM\)$/, "") ?? key.replaceAll("_", " ");
+  return `the ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+}
 
 /** Secrets that are PEM text: typed into a text area, because a one-line field drops line breaks. */
 export const MULTILINE_SECRETS = new Set(["private_key", "client_key"]);

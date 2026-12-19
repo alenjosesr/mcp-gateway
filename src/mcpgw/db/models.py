@@ -364,6 +364,8 @@ class NotifyChannel(Base):
     The address often carries its own secret (a Slack webhook URL is enough to
     post), so it is stored encrypted and never returned by the API; the UI
     shows only ``host``. ``last_*`` is the outcome of the latest delivery.
+    ``secret``, if set, signs each webhook message (encrypted, never returned
+    after it was first shown).
     """
 
     __tablename__ = "notify_channel"
@@ -371,6 +373,7 @@ class NotifyChannel(Base):
     name: Mapped[str] = mapped_column(String(40), unique=True)
     kind: Mapped[str] = mapped_column(String(10))  # webhook, slack
     url: Mapped[bytes] = mapped_column(LargeBinary)
+    secret: Mapped[bytes | None] = mapped_column(LargeBinary)
     host: Mapped[str] = mapped_column(String(255))
     events: Mapped[list[str]] = mapped_column(ARRAY(String(30)))
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)

@@ -69,7 +69,7 @@ export function AppsPage() {
                     >
                       {a.budget.level !== "ok" && <Dot tone={LEVEL[a.budget.level].tone} />}
                       <span className="tabular-nums">
-                        {a.budget.tools} {a.budget.tools === 1 ? "tool" : "tools"} · {approxTokens(a.budget.tokens)}
+                        {a.budget.tools} {a.budget.tools === 1 ? "tool" : "tools"} · {approxTokens(a.budget.tokens)} tokens
                       </span>
                       {a.budget.level !== "ok" && <span className="visually-hidden">, {LEVEL[a.budget.level].label.toLowerCase()}</span>}
                     </Badge>
