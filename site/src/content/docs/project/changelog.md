@@ -134,6 +134,34 @@ Also fixed in code that 1.1 shipped:
   only the `-webkit-` property).
 - A tool whose definitions were all rejected said "waiting for review".
 
+### Code audit of 2026-12-19
+
+A second read-through of release 2 found 27 problems
+([write-up](https://github.com/alenjosesr/mcp-gateway/blob/main/docs/audits/2026-12-19.md)). The six that had to be fixed before
+release are fixed, each with a test:
+
+- Security: many login attempts sent at once all got a guess before the wait
+  started, and the password check stalled other requests
+  ([#33](https://github.com/alenjosesr/mcp-gateway/issues/33)).
+- Security: a server's progress text, and its questions on older protocols,
+  reached the app unmasked. Progress now goes on as numbers only, and a
+  question that contains the call's credential anywhere is not passed on
+  ([#38](https://github.com/alenjosesr/mcp-gateway/issues/38)).
+- An expiry from a token service without a time zone, or in a format like
+  `"3600s"`, broke calls or skipped the backoff
+  ([#34](https://github.com/alenjosesr/mcp-gateway/issues/34)).
+- Client certificates (mTLS) failed on Kubernetes, OpenShift and Docker,
+  which had no writable `/tmp`
+  ([#35](https://github.com/alenjosesr/mcp-gateway/issues/35)).
+- A server copy that failed the egress check failed the call instead of
+  trying the next copy ([#36](https://github.com/alenjosesr/mcp-gateway/issues/36)).
+- After control was down for over a week, it could not start again; call-log
+  partitions are now made one day at a time, and housekeeping failures are
+  warnings ([#37](https://github.com/alenjosesr/mcp-gateway/issues/37)).
+
+The other 21 are open issues, tracked in
+[#60](https://github.com/alenjosesr/mcp-gateway/issues/60).
+
 ### Deferred
 
 - Self-service access requests: release 3.

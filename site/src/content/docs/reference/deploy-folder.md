@@ -185,6 +185,13 @@ The sign-ins then use `tickets/tls.crt` with `tickets/tls.key`, and
 so give the files group read (`0440`) as above. Settings › This installation
 shows the folder the gateway uses.
 
+Client certificates also need a writable `/tmp`: Python's `ssl` loads a
+certificate only from files, so the gateway writes it there for a moment,
+with its key encrypted. The root filesystem is read-only, so the base
+manifests mount a small in-memory `emptyDir` (`tmp`, 16 MiB) at `/tmp` in
+every gateway and control container, and `compose.yaml` gives the gateway a
+`tmpfs`. Keep it if you replace the manifests with your own.
+
 ### Things that matter
 
 - **60 s to stop.** On SIGTERM a copy reports "not ready" but keeps taking
