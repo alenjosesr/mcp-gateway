@@ -79,8 +79,9 @@ calls through `/mcp`, some of them refused. A small traffic service keeps the
 apps calling, so the charts move. Open the address it prints and log in as
 `admin` / `mcp-gateway-demo`. `make down` stops everything.
 
-Then connect Claude Code with the key from the app's page (*Apps*,
-`support-assistant`, *How to connect*):
+Then connect Claude Code. `make demo` prints this command with the
+`support-assistant` app's key filled in (the demo keys are in
+`.local/demo-keys.json`, never in Git):
 
 ```sh
 claude mcp add --transport http gateway http://localhost:8080/mcp \
@@ -560,9 +561,10 @@ make up            # or: podman compose up -d --build
 ```
 
 The command prints a one-time admin link. Open it, set a password, and follow
-*Getting started*. The local setup includes two sample servers that the add
-form offers: `tickets` (signs in with a client ID and secret against a sample
-token service) and `docs` (a fixed API key).
+*Getting started*: add a server, approve its tools, create an app and copy
+the connect command from its page. The local setup includes two sample
+servers that the add form offers: `tickets` (signs in with a client ID and
+secret against a sample token service) and `docs` (a fixed API key).
 
 | Port (localhost only) | What |
 |---|---|
