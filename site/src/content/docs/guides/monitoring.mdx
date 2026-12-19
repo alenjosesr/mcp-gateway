@@ -123,6 +123,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 podman compose --profile 
 | Prometheus, with the alert rules loaded | `http://localhost:9090` (`PROMETHEUS_PORT`) |
 | The collector's logs, one line per batch | `podman compose logs otel-collector` |
 
+<Screenshot name="grafana" alt="The MCP gateway dashboard in Grafana: calls per second, error rate, p95 call time, the gateway's own time, servers not working and tools waiting for review, then charts of calls by app and by result, p95 time by server and the gateway's own time" caption="The dashboard with the demo's traffic: about 1.7 calls a second, no errors, and the gateway adding under half a millisecond." />
+
 Without the `OTEL_` variable, only Prometheus scraping runs. Anyone on your
 computer may look at Grafana. Changes need Grafana's admin login, which
 starts as `admin`/`admin` and asks you to change it.
