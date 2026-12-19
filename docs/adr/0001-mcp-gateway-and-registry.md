@@ -260,7 +260,7 @@ All ways end in the same table, and all go through tool approval.
 - Everything in one `apply` happens in one transaction: one problem anywhere, and nothing changes. `--dry-run` is the same transaction, rolled back, so its plan is exactly what a real run does. A second `apply` of the same files changes nothing, and an unchanged sign-in keeps its token.
 - An app's rules are always replaced as a whole. If you delete a rule from the file, the access is gone after the next `apply`.
 
-**What a team's file may do.** `apply` signs in to `control` with an admin key made for one source. With that key, a file can change only its own source's entries; entries made in the UI or by another source are refused by name. Taking over an entry made in the UI into files was deferred from release 2: today the UI entry has to be deleted first. Its rules may name only servers from the same source, plus servers an admin added to the key. Without this, a team could give its own app access to another team's server. App keys never live in files: they are secrets, made in the UI. Company-token client IDs are made in the UI too for now; reading them from files was deferred. Review settings, allowed hosts and direct access stay in the UI; there is no key permission for them.
+**What a team's file may do.** `apply` signs in to `control` with an admin key made for one source. With that key, a file can change only its own source's entries; entries made in the UI or by another source are refused by name. Taking over an entry made in the UI into files was deferred from release 2: today the UI entry has to be deleted first, and its approvals start over. Its rules may name only servers from the same source, plus servers an admin added to the key. Without this, a team could give its own app access to another team's server. App keys never live in files: they are secrets, made in the UI. Company-token client IDs are made in the UI too for now; reading them from files was deferred. Review settings, allowed hosts and direct access stay in the UI; there is no key permission for them.
 
 A file uses the same shapes and checks as the API, with unknown fields refused, so a typo can't silently widen a rule. A folder is read as one document; all files must name the same source, and every problem names the file and line.
 
@@ -1017,12 +1017,12 @@ Deferred, each with the reason it can wait:
 
 | Deferred | Why it can wait | When |
 |---|---|---|
-| Self-service access requests (a person asks for a tool, its owner approves) | Admins can give access today; it needs the server owner role first | Release 3 |
+| Self-service access requests (a person asks for a tool, its owner approves) | Admins give access today; requests need their own design (who may approve what) | Release 3 |
 | Company login fetches (discovery, keys) through `MCPGW_PROXY` or with a custom certificate authority | Most company logins are reachable directly with a public certificate | Later, if asked for |
 | Multi-tenant Entra ID | One issuer per gateway covers one company | Later, if asked for |
 | Answering a tool's mid-call questions (elicitation) from Try it | Running a tool works; a form question gets "not supported", as from many apps | Later |
 | A server owner role (section 15) | Admins and viewers cover the first companies; it changes who may approve tools, so it needs its own review | Later |
-| Taking over entries made in the UI into files in Git | Delete and apply again works, with a short gap | Later |
+| Taking over entries made in the UI into files in Git | Teams can start new entries in Git; moving an existing one means deleting it in the UI and applying the file, which starts its approvals over | Later |
 | App keys and company-token client IDs from files | Keys are secrets and made in the UI; client IDs take one click | Later |
 | Try it's explanation considering groups | Running uses the real call path, groups included | Later |
 
