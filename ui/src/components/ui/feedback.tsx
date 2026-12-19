@@ -342,6 +342,8 @@ export const RESULTS: Record<string, { kind: ResultKind; label: string }> = {
   upstream_error: { kind: "error", label: "upstream error" },
   too_large: { kind: "error", label: "result too large" },
   bad_encoding: { kind: "error", label: "compressed answer" },
+  // The caller went away mid-call (an app hung up, or Cancel on Try it).
+  cancelled: { kind: "refused", label: "cancelled" },
 };
 
 export function resultKind(result: string): ResultKind | null {

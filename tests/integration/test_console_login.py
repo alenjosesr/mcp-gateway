@@ -21,9 +21,10 @@ import pytest
 
 from mcpgw.console_login import ConsoleLogin, LoginRefused
 from mcpgw.crypto import Vault
+from mcpgw.gateway.calllog import person_label
 from mcpgw.settings import Settings
 from tests.conftest import LOGS
-from tests.helpers import PASSWORD, Stack, free_port, tickets_body
+from tests.helpers import PASSWORD, Stack, eventually, free_port, tickets_body
 from tests.keycloak import AUDIENCE, Keycloak
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -175,6 +176,36 @@ async def test_viewer_reads_everything_and_changes_nothing(gw):
     # Nothing a viewer tried has changed anything.
     assert gw.stack.api("GET", "/api/apps/support-assistant").status_code == 200
     assert gw.stack.api("GET", "/api/servers/tickets").json()["state"] == "on"
+
+
+async def test_only_company_admins_run_tools_and_the_log_names_them(gw):
+    """Try it runs are for admins: a viewer gets 403; an admin's run is logged as them."""
+    body = {"app": "support-assistant", "tool": "tickets_get_ticket", "arguments": {"number": 2}}
+    body["confirm"] = body["tool"]
+    dave, _, _ = sign_in(gw, "dave")
+    r = dave.post("/api/try/run", json=body)
+    assert r.status_code == 403, r.text
+    assert "Viewers can't change this" in r.json()["detail"]
+    assert not any(c["action"] == "run-tool" for c in dave.get("/api/activity/changes").json())
+
+    carol, _, _ = sign_in(gw, "carol")
+    r = carol.post("/api/try/run", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["result"] == "ok"
+    call_id = r.json()["call_id"]
+
+    async def row():
+        rows = carol.get(f"/api/activity/calls?call={call_id}").json()
+        return rows[0] if rows else None
+
+    logged = await eventually(row)
+    # The person is the company admin's login name, named as MCPGW_LOG_PEOPLE
+    # says: by default a keyed hash, never the name itself.
+    key = Vault.from_file(gw.stack.keys_file).derive("log-people")[0]
+    assert (logged["via"], logged["person"]) == ("try_it", person_label("carol", "hash", key))
+    changes = carol.get("/api/activity/changes").json()
+    entry = next(c for c in changes if c["action"] == "run-tool")
+    assert (entry["actor"], entry["after"]["call_id"]) == ("carol", call_id)
 
 
 async def test_no_access_gets_a_friendly_page_and_no_session(gw):

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonSchema } from "../api/types";
-import { cleanSettings, defaultsFor, fieldsOf, layout, mergeDeep, secretKeys, secretNeeded, sendHelp } from "./schemaForm";
+import { argFields, argsFromForm, cleanSettings, defaultsFor, fieldsOf, formFromArgs, layout, mergeDeep, secretKeys, secretNeeded, sendHelp } from "./schemaForm";
 
 // A trimmed copy of the backend's ServiceTokenSettings schema (GET /api/sign-ins/types).
 const schema: JsonSchema = {
@@ -114,4 +114,59 @@ it("names a missing secret the way the form labels it", () => {
   expect(secretNeeded("private_key")).toBe("the private key");
   expect(secretNeeded("client_key")).toBe("the client certificate's private key");
   expect(secretNeeded("header:X-Api-Key")).toBe("the value of X-Api-Key");
+});
+
+describe("tool arguments from a schema form", () => {
+  const tool: JsonSchema = {
+    type: "object",
+    properties: {
+      number: { type: "integer", title: "Number", description: "The ticket number" },
+      ratio: { type: "number" },
+      path: { type: "string" },
+      type: { type: "string" },
+      urgent: { type: "boolean" },
+      level: { enum: [1, 2, 3] },
+      tags: { type: "array", items: { type: "string" } },
+      meta: { type: "object" },
+      note: { anyOf: [{ type: "string" }, { type: "null" }], default: null },
+    },
+    required: ["number"],
+  };
+  const fields = argFields(tool);
+
+  it("uses the tool's own words and keeps every argument", () => {
+    const byKey = Object.fromEntries(fields.map((f) => [f.key, f]));
+    expect(Object.keys(byKey)).toContain("type"); // only sign-ins choose their type separately
+    expect(byKey.path.label).toBe("Path"); // not the sign-in's "Token file"
+    expect(byKey.number.help).toBe("The ticket number");
+  });
+
+  it("turns form values into typed JSON and leaves empty optional fields out", () => {
+    const { args, errors } = argsFromForm(fields, {
+      number: "7",
+      ratio: "0.5",
+      path: "a/b",
+      type: "",
+      urgent: "false",
+      level: "2",
+      tags: '["x", "y"]',
+      meta: '{"k": 1}',
+      note: "",
+    });
+    expect(errors).toEqual({});
+    expect(args).toEqual({ number: 7, ratio: 0.5, path: "a/b", urgent: false, level: 2, tags: ["x", "y"], meta: { k: 1 } });
+  });
+
+  it("names fields that can't be read", () => {
+    const { errors } = argsFromForm(fields, { number: "", ratio: "lots", tags: "[oops" });
+    expect(errors).toEqual({ number: "Required", ratio: "Enter a number", tags: "This isn't valid JSON" });
+  });
+
+  it("goes back from JSON to the form", () => {
+    const values = formFromArgs(fields, { number: 3, urgent: true, tags: ["a"] });
+    expect(values.number).toBe("3");
+    expect(values.urgent).toBe("true");
+    expect(JSON.parse(values.tags)).toEqual(["a"]);
+    expect(values.path).toBe("");
+  });
 });

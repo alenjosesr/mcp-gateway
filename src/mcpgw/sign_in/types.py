@@ -288,6 +288,20 @@ SECRET_FIELDS: dict[str, tuple[str, ...]] = {
 
 TYPES = ("none", "fixed", "basic", "service_token", "token_file")
 
+#: Sign-in types that act as the gateway itself, never as a person: the same
+#: credential whoever calls. Try it runs tools only behind these, so an admin
+#: can never act with another person's account (ADR section 15). A client
+#: certificate is a setting of every type and is service-level too. Types that
+#: sign in as the calling person (release 4: ``user_account``,
+#: ``token_exchange``, or passing on the caller's own token) must never be
+#: added here; anything not listed is refused, so a new type fails closed.
+SERVICE_LEVEL: frozenset[str] = frozenset(TYPES)
+
+
+def acts_as_person(sign_in_type: str | None) -> bool:
+    """Whether a sign-in of this type would act as the calling person (fails closed)."""
+    return sign_in_type is not None and sign_in_type not in SERVICE_LEVEL
+
 
 def secret_fields(settings: AnySettings) -> tuple[str, ...]:
     """The secrets these settings need, besides secret extra headers.

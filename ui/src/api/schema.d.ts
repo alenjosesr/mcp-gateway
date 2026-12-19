@@ -561,6 +561,8 @@ export interface paths {
         /**
          * Calls
          * @description The newest calls, with filters. Arguments and results are never stored.
+         *
+         *     ``call`` is one call's ID, for Try it's link to the row of the run it made.
          */
         get: operations["calls_api_activity_calls_get"];
         put?: never;
@@ -785,6 +787,162 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Admin Keys
+         * @description Every admin key, never the key itself.
+         */
+        get: operations["list_admin_keys_api_admin_keys_get"];
+        put?: never;
+        /**
+         * Add Admin Key
+         * @description Make an admin key. The answer holds the key once; it is never shown again.
+         */
+        post: operations["add_admin_key_api_admin_keys_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin-keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Admin Key
+         * @description Revoke an admin key. The next request with it is refused.
+         */
+        delete: operations["revoke_admin_key_api_admin_keys__key_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/whoami": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whoami
+         * @description The key's name, source, permissions and expiry, so a pipeline can check its setup.
+         */
+        get: operations["whoami_api_whoami_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Files
+         * @description Make the source's entries match the files. ``dry_run`` shows the plan, changes nothing.
+         *
+         *     Problems come back as 422 with a location per problem, and nothing changes.
+         *     A ``plan`` key may only make dry runs: a pull request's pipeline runs code
+         *     nobody reviewed yet, so the key it holds must not be able to change anything.
+         */
+        post: operations["apply_files_api_apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/propose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose
+         * @description Put definitions up for review before the rollout, through the normal approval queue.
+         *
+         *     The pipeline reads the tools from its test address itself, so ``control``
+         *     never connects there and never sends a secret to it. A definition that is
+         *     already known keeps its state; a new one is ``pending`` like a changed
+         *     tool, and is approved on the Approvals page.
+         */
+        post: operations["propose_api_propose_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export
+         * @description The approved definitions of the source's servers, for ``mcpgw export`` (the lockfile).
+         *
+         *     Each holds only the fields its fingerprint covers. Sorted by server, tool
+         *     and fingerprint, so the same approvals always give the same file.
+         */
+        get: operations["export_api_export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/try/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Tool
+         * @description Run one tool as the chosen app, after the admin confirmed, and return what it answered.
+         */
+        post: operations["run_tool_api_try_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/unknown-clients": {
         parameters: {
             query?: never;
@@ -812,6 +970,28 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AdminKeyIn
+         * @description A new admin key: who it is for, its source, what it may do, how long it lives.
+         */
+        AdminKeyIn: {
+            /** Name */
+            name: string;
+            /** Source */
+            source: string;
+            /** Permissions */
+            permissions: ("plan" | "apply" | "propose")[];
+            /**
+             * Days
+             * @default 90
+             */
+            days: number;
+            /**
+             * Servers
+             * @description Servers of other sources that this key's rules may name too
+             */
+            servers?: string[];
+        };
         /**
          * AppIn
          * @description A new app, its rules and the lifetime of its first key.
@@ -962,7 +1142,7 @@ export interface components {
         };
         /**
          * HostIn
-         * @description An allowed host.
+         * @description An allowed host, and the sources whose files may use it (``ui`` is the web UI).
          */
         HostIn: {
             /** Host */
@@ -978,6 +1158,11 @@ export interface components {
              * @default false
              */
             allow_http: boolean;
+            /**
+             * Sources
+             * @description Keep the current list when left out; new hosts get ['ui']
+             */
+            sources?: string[] | null;
         };
         /**
          * KeyIn
@@ -1016,6 +1201,23 @@ export interface components {
             logout_url?: string | null;
         };
         /**
+         * ProposeIn
+         * @description Tool definitions read from a test address before a rollout.
+         */
+        ProposeIn: {
+            /** Server */
+            server: string;
+            /**
+             * Url
+             * @description Where the pipeline read them, for reviewers
+             */
+            url: string;
+            /** Tools */
+            tools: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
          * RuleIn
          * @description App may use ``tools`` (original names) on ``server``, or ``all-approved``.
          *
@@ -1032,6 +1234,26 @@ export interface components {
             tools: string[] | "all-approved";
             /** Groups */
             groups?: string[] | null;
+        };
+        /**
+         * RunIn
+         * @description What to run: the app, the tool as apps see it, its arguments, and the typed confirmation.
+         */
+        RunIn: {
+            /** App */
+            app: string;
+            /** Tool */
+            tool: string;
+            /** Arguments */
+            arguments?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Confirm
+             * @description The tool's name again, as the confirmation
+             * @default
+             */
+            confirm: string;
         };
         /**
          * ServerIn
@@ -2310,6 +2532,7 @@ export interface operations {
                 server?: string | null;
                 tool?: string | null;
                 result?: string | null;
+                call?: string | null;
                 before?: string | null;
                 limit?: number;
             };
@@ -2699,6 +2922,259 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TestResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_admin_keys_api_admin_keys_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+        };
+    };
+    add_admin_key_api_admin_keys_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminKeyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_admin_key_api_admin_keys__key_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    whoami_api_whoami_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    apply_files_api_apply_post: {
+        parameters: {
+            query?: {
+                prune?: boolean;
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_api_propose_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_api_export_get: {
+        parameters: {
+            query?: {
+                source?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_tool_api_try_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

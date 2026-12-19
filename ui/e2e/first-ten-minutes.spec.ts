@@ -147,6 +147,22 @@ test("first ten minutes: tickets sample to a connected app", async ({ page, cont
   await page.getByRole("button", { name: "Explain" }).click();
   await expect(page.getByRole("heading", { name: "Allowed" })).toBeVisible();
   await shot(page, "12-try-allowed");
+
+  // Run it for real, as the app: asks first, shows what is sent, logs it as the admin.
+  await page.getByLabel(/number/).fill("1");
+  await page.getByRole("button", { name: `Run as ${APP}…` }).click();
+  const confirm = page.getByRole("dialog");
+  await expect(confirm.getByLabel("Arguments, exactly as sent")).toHaveText(JSON.stringify({ number: 1 }, null, 2));
+  await expect(confirm.getByText("read-only")).toBeVisible();
+  await shot(page, "12b-try-run-confirm");
+  await confirm.getByRole("button", { name: "Run it" }).click();
+  await expect(page.getByRole("heading", { name: "The tool answered" })).toBeVisible();
+  await expect(page.getByLabel("Text 1")).toContainText("Printer on fire");
+  await shot(page, "12c-try-run-result");
+  await page.getByRole("link", { name: "See it in Activity" }).click();
+  await expect(page.getByTitle("An admin ran this from Try it")).toBeVisible({ timeout: 20_000 });
+  await page.goto(`/try?app=${APP}`);
+  await expect(page.getByRole("heading", { level: 1, name: "Try it" })).toBeVisible();
   await page.getByLabel("Tool, as apps see it").fill("tickets_delete_ticket");
   await page.getByRole("button", { name: "Explain" }).click();
   await expect(page.getByRole("heading", { name: "Refused" })).toBeVisible();

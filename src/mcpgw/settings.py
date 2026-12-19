@@ -83,6 +83,13 @@ class Settings(BaseSettings):
         ge=1024,
         description="Largest tool result the gateway passes on, in bytes (ADR section 6)",
     )
+    try_it_runs_per_minute: int = Field(
+        default=10,
+        ge=0,
+        le=600,
+        description="Tools each admin may run from Try it per minute, per control copy. "
+        "0 switches running tools from Try it off",
+    )
     reload_interval: timedelta = timedelta(seconds=10)
     health_interval: timedelta = timedelta(seconds=30)
     tools_interval: timedelta = timedelta(minutes=5)

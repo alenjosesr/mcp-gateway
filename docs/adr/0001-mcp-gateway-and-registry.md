@@ -614,12 +614,12 @@ This route gives up real protection. The UI says so when you switch it on:
 | **Apps** | What can this app use? Rules, keys, limits, how to connect it, and how much of the model's context its tools take |
 | **Sign-ins** | Which secrets do we hold, who uses them, which ones are failing? |
 | **Activity** | Every call and every settings change, live, with filters |
-| **Try it** | Why can or can't this app call this tool? |
+| **Try it** | Why can or can't this app call this tool? And, for admins, what does it answer? |
 | **Settings** | Allowed hosts, company login state, versions, the health of our own copies |
 
 **Overview** answers "is anything wrong?" first. Numbers come second.
 
-**Context budget.** Many clients put every listed tool into the model's context before the first question; about 58 tools cost about 55k tokens, and tool choice gets worse past roughly 30 to 50 tools. The app page shows the tools `/mcp` serves the app, an estimate of their tokens (about 4 characters per token of the list as the gateway sends it, no tokenizer, because every model counts differently), and the tools the app hasn't called in the call-count window (30 days, or `MCPGW_LOG_DAYS` if shorter). Removing one goes through the normal rules update, so it is in the change log and apps are told their list changed. Removing from an `all-approved` rule turns it into a list, after a warning. Thresholds and sources are in `mcpgw/budget.py`.
+**Context budget.** Many clients put every listed tool into the model's context before the first question; about 58 tools cost about 55k tokens, and tool choice gets worse past roughly 30 to 50 tools. The app page shows the tools `/mcp` serves the app, an estimate of their tokens (about 4 characters per token of the list as the gateway sends it, no tokenizer, because every model counts differently), and the tools the app hasn't called in the call log's window (30 days, or `MCPGW_LOG_DAYS` if shorter). Only the app's own calls count, not an admin's Try it runs: those are subtracted from the per-minute counts, found through a partial index (`ix_call_log_try_it`) so a busy app's call log is never read in full. Removing one goes through the normal rules update, so it is in the change log and apps are told their list changed. Removing from an `all-approved` rule turns it into a list, after a warning. Thresholds and sources are in `mcpgw/budget.py`.
 
 ```text
 ┌ Overview ────────────────────────────── last hour ▾ ──┐
@@ -675,6 +675,17 @@ This route gives up real protection. The UI says so when you switch it on:
 - Light and dark mode, full keyboard use, WCAG AA contrast. Phone width follows in release 2.
 
 **Try it** explains the decision without calling anything. From release 2, admins can also run the tool from there. It always asks first, because "read-only" is only the server's own claim. It never uses another person's account, and the call is logged under the admin's own name.
+
+**Running tools in Try it (release 2).** `POST /api/try/run`, its own route, so it can never hide behind explain's "changes nothing" status.
+
+- **Not a side door.** The run goes through the same FastMCP server that serves `/mcp`, in the same process, with FastMCP's in-memory client, as the chosen app. The rule check, limits, approved definition, egress check, sign-in, result size cap, server time limit and call log are the ones the app's own call meets. A refusal comes back with explain's steps, so it reads the same. A `control` copy builds that call path without serving `/mcp`; with `all` both share it, the app's rate limit included. The token the in-process client carries is made in the process; nothing on `/mcp` accepts its Try it fields from outside.
+- **Never another person's account.** Only sign-ins that act as the gateway itself may run: `none`, `fixed`, `basic`, `service_token` and `token_file`, with or without a client certificate (`SERVICE_LEVEL` in `sign_in/types.py`). Anything else, such as release 4's `user_account` and `token_exchange` or passing on the caller's own token, is refused before anything is sent. A new type is refused until someone lists it on purpose.
+- **Asks first.** The page shows the server, the tool, the app, the arguments exactly as sent and the tool's annotations (read-only, may delete data, may reach outside). A tool not marked read-only needs its name typed. The API needs the tool's name back as `confirm` in every case, so a script can't run one by accident.
+- **Logged as the admin.** The call log row has `via = try_it` and the admin as `person`, named as `MCPGW_LOG_PEOPLE` says: the principal's name, so the local admin's name or a company admin's login name (`preferred_username`, else email, else `sub`), hashed by default. Not the display name, which two people can share. The change log gets a `run-tool` entry (who, which tool, as which app, the call ID), written before the call, without arguments and without a reload notice.
+- **Abuse.** Admins only: the route needs `current_editor`, so viewers and admin keys get 403, and the route walk in `tests/unit/test_routes.py` covers it with no exception. The CSRF header and `Origin` check of every change. Its own limit per admin and copy, `MCPGW_TRY_IT_RUNS_PER_MINUTE` (10), where `0` switches running off. The server's own time limit, plus a 5-second guard.
+- **Cancel.** The page's Cancel aborts the request; the backend sees the disconnect, ends the in-process session, and so the call to the server, like an app hanging up. The call log says `cancelled`, also for an app that hangs up mid-call, because the server may have done the work.
+- **The result** is untrusted data. Text is shown as text, never as HTML. Images only as PNG, JPEG, GIF or WebP `data:` URLs (the CSP allows nothing else; SVG can carry script) up to 2 MB. Links are shown with a copy button, never opened or fetched. Audio and binary resources are described, not played. Long text is cut, with Show all. The page links to the run's row in Activity.
+- **Arguments** come from a form built from the tool's input schema, or a JSON editor checked against it first. The check is our own small one: Ajv compiles schemas with `new Function`, which the console's CSP blocks. The server checks the arguments again.
 
 **Alerts** are a banner on Overview and a log line with `level=alert`. From release 2 they are also a metric, so your existing monitoring can send the message (section 16).
 
@@ -792,7 +803,7 @@ Twenty-one small tables. The OAuth proxy in release 4 adds its own encrypted sto
 | `admin_user` | The local admin's password hash, and the hash of the current one-time link | 1 |
 | `ui_session` | Who is logged in to the UI, until when | 1 |
 | `signing_key` | Encrypted keys for tokens the gateway signs | 3 |
-| `call_log` | One row per call, one partition per day | 1 |
+| `call_log` | One row per call, one partition per day. `via` is `try_it` for a run from the console (release 2) | 1 |
 | `call_stats` | Counts and timing per minute, for charts | 1 |
 | `change_log` | Who changed which setting, before and after, never secrets | 1 |
 | `notify_channel` | Notification channels: name, Slack or webhook, encrypted address and its host, encrypted signing secret (webhooks, optional), events, on or off, last delivery | 1.2 |
@@ -829,7 +840,8 @@ There are two kinds, kept apart on purpose.
 | `MCPGW_LOG_DAYS` | `7` | How long Activity keeps calls |
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB), at least `1024` | Largest tool result passed on. Counted while reading; compressed answers are refused, because their size can't be counted before unpacking |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls; then it closes list-change streams and running calls get 35 s |
-| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names people: `hash` (keyed, section 10), `id` or `none` |
+| `MCPGW_LOG_PEOPLE` | `hash` | How the call log names people, and the admin behind a Try it run: `hash` (keyed, section 10), `id` or `none` |
+| `MCPGW_TRY_IT_RUNS_PER_MINUTE` | `10` | Tools each admin may run from Try it per minute, per control copy. `0` switches running off (section 15) |
 | `MCPGW_METRICS_TOKEN` | empty | Bearer token for `/metrics`; empty means `/metrics` is off. Or `MCPGW_METRICS_TOKEN_FILE` (release 2) |
 | `MCPGW_TRACE_LINK` | empty | Address of a trace in your tool, with `{trace_id}` in it (release 2) |
 | `OTEL_…` | empty | Where telemetry goes. OpenTelemetry's own names, sent over OTLP/HTTP (port 4318) (release 2) |
@@ -916,6 +928,8 @@ Plain Kustomize first, because `kubectl` and `oc` include it.
 | The database is stolen | Secrets and tokens are encrypted, and the key isn't in the database. Keys and sessions are stored as hashes |
 | A secret appears in an error or a log | Every credential we sent is replaced with `***` in results, errors, UI messages and logs. Secrets have their own type that prints as `***`. The HTTP library's request log is off. A test searches all output for known secrets |
 | A server uses the app's model, or sends the user a link | Both are refused. Form questions always start with the server's name |
+| Try it becomes a way around the rules, or a way to act as someone | A run takes the app's own call path, so the same rules, limits and log apply. Only service-level sign-ins run; a per-person one is refused. Admins only, confirmed, limited per admin, logged under the admin's name |
+| A tool result attacks the admin's browser | Results are shown as text; images only as checked `data:` URLs, never SVG; links are never opened |
 | An older copy misreads a newer rule during an upgrade | It leaves out entries it is too old for (section 17) |
 | Someone registers a fake `payments` server | The name must exist first. Identity and address must match |
 | A compromised library | Exact versions with hashes, automated updates, a software list and signature for each image |

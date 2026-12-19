@@ -50,6 +50,7 @@ from mcpgw.api import (
     servers,
     sign_ins,
     system,
+    try_run,
 )
 from mcpgw.api.deps import ControlState
 from mcpgw.console_login import console_login_from_settings
@@ -253,17 +254,26 @@ def create_app(settings: Settings) -> FastAPI:
     )
     ready = {"ok": False, "stopping": False}
 
-    gateway_state = mcp_app = None
+    # The call path: served on /mcp by gateway copies. A control copy builds it
+    # too, without serving it, so Try it runs tools through the very same code
+    # (api/try_run.py); with role ``all`` both share it, limits included.
+    calllog = CallLogWriter(
+        db, people=settings.log_people, people_key=vault.derive("log-people")[0]
+    )
+    gateway_state = GatewayState(
+        settings,
+        holder,
+        keeper,
+        Limits(),
+        calllog,
+        copy_id,
+        verifier_from_settings(settings) if settings.runs_gateway else None,
+    )
+    mcp, provider = build_mcp(gateway_state)
+    holder.on_change(snapshot_listener(gateway_state, mcp, provider))
+    mcp_app = None
     close_listen_streams = lambda: None  # noqa: E731
     if settings.runs_gateway:
-        calllog = CallLogWriter(
-            db, people=settings.log_people, people_key=vault.derive("log-people")[0]
-        )
-        gateway_state = GatewayState(
-            settings, holder, keeper, Limits(), calllog, copy_id, verifier_from_settings(settings)
-        )
-        mcp, provider = build_mcp(gateway_state)
-        holder.on_change(snapshot_listener(gateway_state, mcp, provider))
         close_listen_streams = listen_stream_closer(mcp)
         mcp_app = mcp.http_app(
             path="/",
@@ -272,16 +282,10 @@ def create_app(settings: Settings) -> FastAPI:
             max_request_body_size=4 * 1024 * 1024,
         )
     checker = HealthChecker(settings, db, vault, keeper)
-    telemetry.watch(holder, keeper, gateway_state.calllog if gateway_state else None)
+    telemetry.watch(holder, keeper, calllog)
     # Only control sends notifications: gateway copies never wait for a webhook.
     notifier = Notifier(settings, db, vault)
     refresher = SecretRefresher(db, vault, settings.secret_refresh.total_seconds())
-    if not settings.runs_gateway:
-
-        async def keep_hosts(new, old) -> None:
-            keeper.hosts = new.hosts
-
-        holder.on_change(keep_hosts)
     housekeeper = Housekeeper(
         db,
         copy_id,
@@ -302,8 +306,7 @@ def create_app(settings: Settings) -> FastAPI:
             if mcp_app is not None:
                 await stack.enter_async_context(mcp_app.lifespan(mcp_app))
             await holder.start()
-            if gateway_state:
-                gateway_state.calllog.start()
+            calllog.start()
             if settings.runs_control:
                 checker.start()
                 notifier.start()
@@ -323,8 +326,7 @@ def create_app(settings: Settings) -> FastAPI:
                 await notifier.stop()
                 await refresher.stop()
                 await holder.stop()
-                if gateway_state:
-                    await gateway_state.calllog.stop()
+                await calllog.stop()
                 telemetry.shutdown()
         await db.close()
 
@@ -409,6 +411,7 @@ def create_app(settings: Settings) -> FastAPI:
             checker,
             console=console_login_from_settings(settings, vault),
         )
+        app.state.try_it = try_run.TryIt(gateway_state, mcp)
         for module in (
             auth,
             servers,
@@ -420,6 +423,7 @@ def create_app(settings: Settings) -> FastAPI:
             notifications,
             admin_keys,
             gitops,
+            try_run,
         ):
             app.include_router(module.router)
         app.include_router(apps.unknown_router)

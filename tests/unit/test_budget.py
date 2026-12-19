@@ -159,3 +159,22 @@ def test_estimates_are_worked_out_once_per_snapshot():
     first = budget.tool_tokens(snapshot)
     assert budget.tool_tokens(snapshot) is first
     assert budget.tool_tokens(_snapshot(_tool(TICKETS, "tickets", "get_ticket"))) is not first
+
+
+def test_try_it_runs_are_read_with_the_partial_index_predicate():
+    """Postgres uses ``ix_call_log_try_it`` only if the query repeats its predicate literally.
+
+    A bound parameter for ``via`` would not match it in a generic plan.
+    """
+    from sqlalchemy.dialects import postgresql
+
+    from mcpgw.api.apps import _try_it_runs
+    from mcpgw.db.models import CallLog
+
+    (index,) = [i for i in CallLog.__table__.indexes if i.name == "ix_call_log_try_it"]
+    predicate = str(index.dialect_options["postgresql"]["where"])
+    assert [c.name for c in index.columns] == ["app", "ts"]
+    sql = str(_try_it_runs("busy", datetime.now(UTC)).compile(dialect=postgresql.dialect()))
+    assert predicate == "via = 'try_it'"
+    assert "call_log.via = 'try_it'" in sql
+    assert "call_log.app = " in sql and "call_log.ts >= " in sql
