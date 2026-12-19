@@ -577,6 +577,53 @@ def test_login_throttle_memory_is_bounded():
     assert len(t._failures) <= 100
 
 
+async def test_login_attempts_sent_at_once_are_all_counted(monkeypatch):
+    """Audit finding 1 (#33): a burst of guesses must not all pass the wait check.
+
+    Before the fix, every attempt passed ``wait_s`` before any failure was counted,
+    so 20 attempts at once got 20 password checks.
+    """
+    import asyncio
+    import threading
+
+    from mcpgw import identity
+
+    now = [1000.0]
+    throttle = identity.LoginThrottle(free=3, max_wait_s=300, clock=lambda: now[0])
+    checked: list[str] = []
+
+    async def fake_admin(session):
+        await asyncio.sleep(0)  # a real database round trip yields here
+        return types.SimpleNamespace(username="admin", password_hash="stored")
+
+    loop_thread = threading.get_ident()
+
+    def fake_verify(password: str, stored: str) -> bool:
+        assert threading.get_ident() != loop_thread, "scrypt must not run on the event loop"
+        checked.append(password)
+        return password == "right"
+
+    monkeypatch.setattr(identity, "admin", fake_admin)
+    monkeypatch.setattr(identity, "verify_password", fake_verify)
+
+    async def guess(password: str):
+        return await identity.check_password(
+            None, "admin", password, throttle=throttle, address="1.2.3.4"
+        )
+
+    results = await asyncio.gather(*(guess("wrong") for _ in range(20)), return_exceptions=True)
+    assert len(checked) == throttle.free + 1  # the free typos, then one that starts the wait
+    blocked = [r for r in results if isinstance(r, identity.TooManyAttempts)]
+    assert len(blocked) == 20 - len(checked)
+    assert all(isinstance(r, identity.LoginError) for r in results)
+
+    with pytest.raises(identity.TooManyAttempts):
+        await guess("right")  # still waiting
+    now[0] += 2
+    assert await guess("right") == "admin"  # after the wait, the right password works
+    assert throttle.wait_s("1.2.3.4") == 0  # and clears the address
+
+
 # -- admin API pieces ---------------------------------------------------------------------
 
 
@@ -653,3 +700,23 @@ async def test_api_bodies_are_limited():
                 yield b"x" * 65536
 
         assert (await client.post("/api/x", content=chunks())).status_code == 413
+
+
+def test_housekeeping_failures_are_warnings_but_not_every_15_seconds(caplog):
+    """Audit finding 5 (#37): failures were logged at DEBUG, so nobody saw them coming."""
+    import logging
+
+    from mcpgw.maintenance import Housekeeper
+
+    keeper = Housekeeper(None, "c1", "control", None, control=True, log_days=30)
+    with caplog.at_level(logging.DEBUG, logger="mcpgw.maintenance"):
+        for second in range(0, 600, 15):  # the same failure for almost 10 minutes
+            keeper._warn("Housekeeping failed: boom", float(second))
+        keeper._warn("Housekeeping failed: other", 600.0)  # a new failure is shown at once
+        keeper._warn("Housekeeping failed: other", 1200.0)  # and again after 10 minutes
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        "Housekeeping failed: boom",
+        "Housekeeping failed: other",
+        "Housekeeping failed: other",
+    ]

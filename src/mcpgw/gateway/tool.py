@@ -18,6 +18,7 @@ must decide on every call:
 from __future__ import annotations
 
 import contextvars
+import logging
 import secrets
 import time
 import uuid
@@ -52,6 +53,7 @@ from mcpgw.upstream import SizeLimit, StatusLog, certificate_refused, proxy_clie
 if TYPE_CHECKING:
     from mcpgw.gateway.server import GatewayState
 
+log = logging.getLogger("mcpgw.gateway")
 #: The copy, sign-in and watchers of the call in progress; read by ``_get_client``.
 _UPSTREAM: contextvars.ContextVar[
     tuple[CopySnap, ServerSnap, SignedRequest, StatusLog, SizeLimit]
@@ -202,6 +204,7 @@ class GatewayTool(ProxyTool):
             timeout_s=server.timeout_s,
             status=status,
             size_limit=size_limit,
+            secrets=signed.secrets,
         )
 
     async def run(self, arguments: dict[str, Any], context: Context | None = None) -> ToolResult:
@@ -288,7 +291,8 @@ class GatewayTool(ProxyTool):
         On the newest protocol a server's questions come back as a result, not as
         separate requests, so the handlers in ``upstream.proxy_client`` never see
         them. Asking for the app's model, its folders or a web link is refused, as
-        on older protocols (ADR section 6).
+        on older protocols (ADR section 6), and so is a question that contains
+        one of the call's secrets.
         """
         asks = result.input_required.input_requests or {}
         screened: dict[str, mcp_types.InputRequest] = {}
@@ -300,10 +304,17 @@ class GatewayTool(ProxyTool):
                     f"{server.name} asked the app for something the gateway doesn't pass on",
                     f"{getattr(ask, 'method', type(ask).__name__)}",
                 )
-            message = redactor.text(f"[{server.name}] {params.message}")
-            screened[key] = ask.model_copy(
-                update={"params": params.model_copy(update={"message": message})}
-            )
+            if redactor.contains([params.message, params.requested_schema]):
+                # Anywhere, property names included: masking a name would change
+                # the answer's keys, so the question isn't passed on at all.
+                log.warning("%s asked the app a question that contains its credential", server.name)
+                raise errors.Refused(
+                    "refused_ask",
+                    f"{server.name} asked the app for something the gateway doesn't pass on",
+                    "a question that contains the server's credential",
+                )
+            named = params.model_copy(update={"message": f"[{server.name}] {params.message}"})
+            screened[key] = ask.model_copy(update={"params": named})
         return InputRequiredToolResult(
             result.input_required.model_copy(update={"input_requests": screened or None})
         )
@@ -347,6 +358,15 @@ class GatewayTool(ProxyTool):
                     copy.url, state.holder.current.hosts, local_setup=state.settings.local_setup
                 )
             except EgressDenied as denied:
+                # Like a copy we couldn't connect to: skip it and try the next
+                # one once. Otherwise a copy whose name stops resolving never
+                # takes a slot, always looks least busy, and fails every call.
+                # (check_url already forgot its DNS answer.)
+                if len(order) > 1 and not retried_connect:
+                    retried_connect = True
+                    state.limits.connection_failed(copy.id)
+                    position += 1
+                    continue
                 raise errors.blocked(server.name, str(denied)) from None
             status = StatusLog()
             size_limit = SizeLimit(state.settings.max_result_bytes)

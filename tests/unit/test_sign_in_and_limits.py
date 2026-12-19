@@ -82,6 +82,54 @@ def test_error_with_status_200_is_an_error():
         read_answer(_st(), {"error": "invalid_client"}, NOW)
 
 
+def test_read_answer_expiry_formats_from_real_token_services():
+    """Audit finding 2 (#34): a date without an offset is UTC; an unreadable value is a FetchError.
+
+    A naive datetime used to make every later ``usable_until`` comparison raise
+    TypeError, and ``"3600s"`` raised ValueError outside FetchError.
+    """
+    at = _st(response={"token": "access_token", "expires_in": None, "expires_at": "exp"})
+    got = read_answer(at, {"access_token": "t", "exp": "2026-12-18T01:00:00"}, NOW)
+    assert got.expires_at == NOW + timedelta(hours=1) and got.expires_at.tzinfo is not None
+    cached = Cached(got.token, got.issued_at, got.expires_at, 1, "v")
+    assert NOW < cached.usable_until() < got.expires_at
+
+    for body in (
+        {"access_token": "t", "expires_in": "3600s"},
+        {"access_token": "t", "expires_in": "inf"},
+    ):
+        with pytest.raises(FetchError, match="can't read when the token expires"):
+            read_answer(_st(), body, NOW)
+    for raw in ("next tuesday", 1e20):
+        with pytest.raises(FetchError, match="'exp'"):
+            read_answer(at, {"access_token": "t", "exp": raw}, NOW)
+    in_ms = _st(response={"token": "access_token", "expires_in": None, "expires_in_ms": "ms"})
+    with pytest.raises(FetchError):
+        read_answer(in_ms, {"access_token": "t", "ms": [1]}, NOW)
+
+    huge = base64.urlsafe_b64encode(json.dumps({"exp": 1e20}).encode()).decode().rstrip("=")
+    no_expiry = _st(response={"token": "access_token", "expires_in": None})
+    fallback = read_answer(no_expiry, {"access_token": f"e30.{huge}.sig"}, NOW)
+    assert fallback.expires_at == NOW + timedelta(seconds=300)  # a hint we can't read is ignored
+
+
+async def test_unreadable_expiry_is_backed_off_not_fetched_on_every_call():
+    """Audit finding 2 (#34): the failure is stored with a backoff like any failed fetch."""
+    keeper = TokenKeeper(_DatabaseAway(), vault=None, resource=None)
+    snap = _snap()
+
+    async def fetch(sign_in: SignInSnap) -> Fetched:
+        keeper.fetches += 1
+        body = {"access_token": "t", "expires_in": "3600s"}
+        return read_answer(sign_in.settings, body, datetime.now(UTC))
+
+    keeper._fetch = fetch
+    for _ in range(3):
+        with pytest.raises(SignInFailed, match="can't read when the token expires"):
+            await keeper.get(snap)
+    assert keeper.fetches == 1
+
+
 def test_renewal_timing():
     short = Cached(None, NOW, NOW + timedelta(minutes=2), 1, "v")
     assert short.usable_until() == NOW + timedelta(seconds=108)  # 10% early under 5 minutes

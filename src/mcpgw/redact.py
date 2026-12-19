@@ -44,6 +44,21 @@ class Redactor:
                 value = value.replace(secret, MASK)
         return value
 
+    def contains(self, value: Any) -> bool:
+        """Whether a secret appears anywhere in ``value``: strings, dict keys and values, lists.
+
+        For text that can't be masked without changing what it means, such as
+        the property names of a question's schema: then it isn't passed on at all.
+        """
+        if not self._values:
+            return False
+        if isinstance(value, dict):
+            return any(self.contains(k) or self.contains(v) for k, v in value.items())
+        if isinstance(value, list | tuple):
+            return any(self.contains(v) for v in value)
+        text = value if isinstance(value, str) else str(value)
+        return any(secret in text for secret in self._values)
+
     def deep(self, value: Any) -> Any:
         """Mask secrets in strings inside dicts, lists and tuples."""
         if not self._values:

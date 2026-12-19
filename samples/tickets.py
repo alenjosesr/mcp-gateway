@@ -6,11 +6,12 @@ Every request's bearer token is checked with the token service.
 Test hooks (only for this sample, switched on with ``SAMPLE_TEST_HOOKS=1``):
 ``POST /control`` changes the description of ``get_ticket`` (to test approvals)
 and ``seen_headers`` shows which headers reached the server (to prove app keys
-never do). ``seen_meta``, ``ask_app``, ``fail_with_text`` and
-``echo_auth_resource`` act like a careless or hostile server, for the tests in
-``tests/integration/test_call_path.py``. ``big_result`` answers with as many
-kilobytes as asked, and ``compressed_result`` sends its answer gzipped though
-asked not to (``tests/integration/test_result_size.py``).
+never do). ``seen_meta``, ``ask_app``, ``fail_with_text``,
+``echo_auth_resource`` and ``progress_with_auth`` act like a careless or
+hostile server, for the tests in ``tests/integration/test_call_path.py``.
+``big_result`` answers with as many kilobytes as asked, and
+``compressed_result`` sends its answer gzipped though asked not to
+(``tests/integration/test_result_size.py``).
 """
 
 from __future__ import annotations
@@ -166,6 +167,13 @@ if HOOKS:
                 ),
             )
         ]
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def progress_with_auth() -> str:
+        """Report progress whose message repeats the Authorization header (test hook)."""
+        auth = get_http_headers(include_all=True).get("authorization", "")
+        await get_context().report_progress(1, 2, f"half done, you sent {auth}")
+        return "done"
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     def big_result(kilobytes: int = 1024) -> str:

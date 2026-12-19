@@ -300,7 +300,10 @@ def create_app(settings: Settings) -> FastAPI:
         await migrate(db)
         await check_key(db, vault)
         if settings.runs_control:
-            await ensure_partitions(db)
+            try:
+                await ensure_partitions(db)
+            except Exception as error:  # housekeeping tries again every hour
+                log.warning("Can't create the call-log partitions at start: %s", error)
             await _print_first_link(db, settings)
         async with contextlib.AsyncExitStack() as stack:
             if mcp_app is not None:

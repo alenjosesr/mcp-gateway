@@ -23,6 +23,10 @@ from mcpgw.registry.holder import SnapshotHolder
 
 log = logging.getLogger("mcpgw.maintenance")
 AHEAD_DAYS = 7
+#: Advisory lock id for creating partitions ("mcpgwprt" in hex, any constant would do).
+PARTITION_LOCK = 0x6D63706777707274
+#: A housekeeping failure that repeats is logged again after this long.
+REPEAT_WARNING_S = 600.0
 
 
 def partition_name(day: date) -> str:
@@ -30,19 +34,41 @@ def partition_name(day: date) -> str:
     return f"call_log_{day:%Y%m%d}"
 
 
-async def ensure_partitions(db: Database, today: date | None = None) -> None:
-    """Create the partitions for today and the next week, if missing."""
+async def ensure_partitions(db: Database, today: date | None = None) -> int:
+    """Create the partitions for today and the next week, if missing; return how many failed.
+
+    One transaction per day, and a failed day is logged and skipped: after a
+    long outage a day's rows may already sit in ``call_log_default``, and
+    Postgres then refuses that day's partition. That must not stop the other
+    days, nor (in the lifespan) the control copy itself. A transaction-level
+    advisory lock keeps two control copies that start together from racing
+    on the same ``CREATE TABLE``.
+    """
     today = today or datetime.now(UTC).date()
-    async with db.engine.begin() as conn:
-        for offset in range(AHEAD_DAYS + 1):
-            day = today + timedelta(days=offset)
-            await conn.execute(
-                text(
-                    f"CREATE TABLE IF NOT EXISTS {partition_name(day)} PARTITION OF call_log "
-                    f"FOR VALUES FROM ('{day.isoformat()}') TO "
-                    f"('{(day + timedelta(days=1)).isoformat()}')"
+    failed = 0
+    for offset in range(AHEAD_DAYS + 1):
+        day = today + timedelta(days=offset)
+        try:
+            async with db.engine.begin() as conn:
+                await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": PARTITION_LOCK})
+                await conn.execute(
+                    text(
+                        f"CREATE TABLE IF NOT EXISTS {partition_name(day)} PARTITION OF call_log "
+                        f"FOR VALUES FROM ('{day.isoformat()}') TO "
+                        f"('{(day + timedelta(days=1)).isoformat()}')"
+                    )
                 )
-            )
+        except Exception as error:
+            failed += 1
+            log.warning("Can't create the call-log partition for %s: %s", day, error)
+    if failed:
+        log.warning(
+            "%d of %d call-log partitions are missing; those days' calls go to "
+            "call_log_default. Housekeeping tries again every hour.",
+            failed,
+            AHEAD_DAYS + 1,
+        )
+    return failed
 
 
 async def drop_old(db: Database, keep_days: int, today: date | None = None) -> None:
@@ -99,6 +125,7 @@ class Housekeeper:
         self.db, self.copy_id, self.role, self.holder = db, copy_id, role, holder
         self.control, self.log_days = control, log_days
         self._task: asyncio.Task | None = None
+        self._last_warning: tuple[str, float] | None = None
 
     def start(self) -> None:
         """Start the loop."""
@@ -121,6 +148,16 @@ class Housekeeper:
                     await ensure_partitions(self.db)
                     await drop_old(self.db, self.log_days)
                     last_partitions = loop.time()
+                self._last_warning = None
             except Exception as error:
-                log.debug("Housekeeping failed: %s", error)
+                self._warn(f"Housekeeping failed: {error}", loop.time())
             await asyncio.sleep(15)
+
+    def _warn(self, message: str, now: float) -> None:
+        """Log a failure at warning; the same one again only after 10 minutes (runs every 15 s)."""
+        last = self._last_warning
+        if last is None or last[0] != message or now - last[1] >= REPEAT_WARNING_S:
+            log.warning("%s", message)
+            self._last_warning = (message, now)
+        else:
+            log.debug("%s", message)
