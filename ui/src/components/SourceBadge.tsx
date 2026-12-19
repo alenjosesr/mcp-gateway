@@ -37,7 +37,7 @@ export function switchState(source: string, state: string): { canSwitch: boolean
 /** Whether an admin may delete this entry here. */
 export function canDelete(source: string, state: string): { ok: boolean; why?: string } {
   if (!fromFile(source) || state === "pruned") return { ok: true };
-  return { ok: false, why: `Still in the files of ${source}. Switch it off here, or remove it from the files and apply with --prune.` };
+  return { ok: false, why: `Managed by ${source}; remove it from the files and apply with --prune, or switch it off.` };
 }
 
 export function PrunedBadge({ source }: { source: string }) {

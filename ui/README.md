@@ -45,6 +45,8 @@ These come from ADR section 15.
 - Charts cover 1 hour, 24 hours and 7 days.
 - Both themes meet WCAG AA contrast (checked with a script; see the build log). Every control is a real button, link or input. Dialogs keep focus inside and close on Esc. Accordions use `aria-expanded` and `aria-controls`.
 - `prefers-reduced-motion` turns off the glow drift and every movement, and keeps only opacity changes.
+- Icons come from `components/ui/icons.tsx` (`Icon`), never inline per page. Each moves once, in the icon itself, on hover, keyboard focus, or when its page opens. Under reduced motion they render without their motion classes.
+- Anything that can be deleted can be deleted from its list: a "⋯" row menu (`Menu`) opens the same confirmation as the detail page, and the detail page ends with a `DangerZone`. What can't be done stays in the menu, dimmed, with the reason.
 - The CSP is `default-src 'self'`. The fonts are self-hosted through `@fontsource/*`. There are no inline scripts and no CDNs.
 
 ## End-to-end tests

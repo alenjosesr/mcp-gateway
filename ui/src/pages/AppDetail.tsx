@@ -13,7 +13,8 @@ import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
 import { Traffic } from "../components/Traffic";
 import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
-import { CopyButton, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
+import { CopyButton, DangerZone, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
+import { DeleteAppDialog } from "../components/DeleteApp";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Dot, Field, Input, LoadingRows, Panel, Switch } from "../components/ui/primitives";
 import { ago, dateTime, until } from "../lib/format";
@@ -59,10 +60,10 @@ export function AppDetailPage() {
     queryClient.invalidateQueries({ queryKey: ["tools"] });
     queryClient.invalidateQueries({ queryKey: ["overview"] });
   };
+  // Returned, so a mutation that returns it stays busy until the page shows the change.
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ["app", name] });
-    queryClient.invalidateQueries({ queryKey: ["budget", name] });
     refreshOthers();
+    return Promise.all([queryClient.invalidateQueries({ queryKey: ["app", name] }), queryClient.invalidateQueries({ queryKey: ["budget", name] })]);
   };
   const saveRules = useMutation({
     mutationFn: () => put(`/api/apps/${enc(name)}/rules`, rules),
@@ -80,7 +81,7 @@ export function AppDetailPage() {
     mutationFn: (state: "on" | "off") => patch(`/api/apps/${enc(name)}`, { state }),
     onSuccess: (_, s) => {
       toast(s === "on" ? `${name} is switched on.` : `${name} is switched off. Its calls are refused.`);
-      refresh();
+      return refresh();
     },
     onError: (e) => toast(`Switching ${name} didn't work: ${(e as ApiError).detail}`, "bad"),
   });
@@ -107,16 +108,6 @@ export function AppDetailPage() {
       refresh();
     },
   });
-  const remove = useMutation({
-    mutationFn: () => del(`/api/apps/${enc(name)}`),
-    onSuccess: () => {
-      toast(`${name} is deleted.`);
-      queryClient.invalidateQueries({ queryKey: ["apps"] });
-      guard.allowLeave(); // the app is gone; there is nothing left to save
-      navigate("/apps");
-    },
-  });
-
   if (app.isPending) return <LoadingRows rows={6} />;
   if (app.isError)
     return (
@@ -145,7 +136,7 @@ export function AppDetailPage() {
         actions={
           <>
             <span className="mr-2 flex items-center gap-2 text-[13px] text-muted" title={toggle.why}>
-              <Switch checked={a.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${a.name} switched on`} disabled={setState.isPending || !toggle.canSwitch} edits />
+              <Switch checked={a.state === "on"} onChange={(v) => setState.mutate(v ? "on" : "off")} label={`${a.name} switched on`} busy={setState.isPending} disabled={!toggle.canSwitch} edits />
               {a.state === "on" ? "On" : a.state === "pruned" ? "Pruned" : "Off"}
             </span>
             <ButtonLink variant="quiet" to={`/try?app=${enc(a.name)}`}>
@@ -166,7 +157,7 @@ export function AppDetailPage() {
             </Badge>
           ) : (
             <Badge tone="info">
-              <Dot tone="info" pulse fast /> Not connected yet
+              <Dot tone="info" breathe /> Not connected yet
             </Badge>
           )}
           <SourceBadge source={a.source} />
@@ -331,10 +322,23 @@ export function AppDetailPage() {
         <ErrorBox error={removeKey.error} what="Deleting the key" className="mt-3" />
       </ConfirmDialog>
       {guard.dialog}
-      <ConfirmDialog open={deleting} onClose={() => setDeleting(false)} onConfirm={() => remove.mutate()} busy={remove.isPending} title={`Delete ${a.name}?`} confirmLabel={`Delete ${a.name}`}>
-        <p>Its rules and keys are deleted. Anything using its keys gets 401 within seconds.</p>
-        <ErrorBox error={remove.error} what="Deleting the app" className="mt-3" />
-      </ConfirmDialog>
+      <DangerZone
+        title="Delete this app"
+        text={`Deletes ${a.name} with its rules and keys. Anything using its keys gets 401 within seconds. This can't be undone.`}
+        action="Delete this app…"
+        onAction={() => setDeleting(true)}
+        why={deletable.why}
+      />
+      <DeleteAppDialog
+        app={a}
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        onDeleted={() => {
+          queryClient.invalidateQueries({ queryKey: ["apps"] });
+          guard.allowLeave(); // the app is gone; there is nothing left to save
+          navigate("/apps");
+        }}
+      />
     </>
   );
 }

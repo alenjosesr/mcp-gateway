@@ -11,7 +11,7 @@
  */
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { del, enc, get, patch, post } from "../api/client";
+import { ApiError, del, enc, get, patch, post } from "../api/client";
 import type { ChannelIn, ChannelKind, ChannelPatch, ChannelSecret, Delivery, NotificationsPage, NotifyChannel, NotifyEvent } from "../api/types";
 import { CodeBlock, CopyButton, Cross, Empty, ErrorBox, SectionTitle, Tick } from "./ui/feedback";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "./ui/overlay";
@@ -131,8 +131,9 @@ function ChannelRow({ c, events, onEdit, onDelete }: { c: NotifyChannel; events:
     mutationFn: (enabled: boolean) => patch(`/api/notifications/${enc(c.name)}`, { enabled } satisfies ChannelPatch),
     onSuccess: (_, enabled) => {
       toast(enabled ? `${c.name} is on.` : `${c.name} is off. Messages waiting for it were dropped.`);
-      refresh();
+      return refresh();
     },
+    onError: (e) => toast(`Switching ${c.name} didn't work: ${e instanceof ApiError ? e.detail : String(e)}`, "bad"),
   });
   const s = status(c);
   const label = (id: string) => events.find((e) => e.id === id)?.label ?? id;
@@ -167,7 +168,7 @@ function ChannelRow({ c, events, onEdit, onDelete }: { c: NotifyChannel; events:
         }
         aside={
           <div className="flex flex-none basis-full items-center justify-end gap-2 sm:basis-auto">
-            <Switch checked={c.enabled} onChange={(on) => toggle.mutate(on)} label={`Send to ${c.name}`} disabled={toggle.isPending} edits />
+            <Switch checked={c.enabled} onChange={(on) => toggle.mutate(on)} label={`Send to ${c.name}`} busy={toggle.isPending} edits />
             <Button variant="quiet" size="sm" onClick={() => test.mutate()} busy={test.isPending} edits>
               Send test
             </Button>
