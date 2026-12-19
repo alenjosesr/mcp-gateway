@@ -35,6 +35,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
+from mcpgw import telemetry
 from mcpgw.crypto import Secret, Vault
 from mcpgw.db.engine import Database
 from mcpgw.db.models import AllowedHost, SignIn, SignInToken
@@ -43,7 +44,7 @@ from mcpgw.logs import alert
 from mcpgw.notify import messages
 from mcpgw.notify.outbox import enqueue
 from mcpgw.registry.snapshot import SignInSnap
-from mcpgw.sign_in.service_token import Fetched, FetchError, fetch_token
+from mcpgw.sign_in.service_token import Fetched, FetchError, credential, fetch_token
 
 _DB_DOWN = (DBAPIError, OSError, TimeoutError, PoolTimeout)
 log = logging.getLogger("mcpgw.renewal")
@@ -232,6 +233,16 @@ class TokenKeeper:
         return {h.host: HostRule(h.host, h.kind, h.allow_http) for h in rows}
 
     async def _fetch(self, sign_in: SignInSnap) -> Fetched:
+        """Every token fetch passes here, so renewals and failures are counted here."""
+        try:
+            fetched = await self._fetch_unmetered(sign_in)
+        except FetchError:
+            telemetry.token_fetched(sign_in.name, ok=False)
+            raise
+        telemetry.token_fetched(sign_in.name, ok=True)
+        return fetched
+
+    async def _fetch_unmetered(self, sign_in: SignInSnap) -> Fetched:
         settings = sign_in.settings
         url = str(settings.token_url)
         try:
@@ -246,7 +257,7 @@ class TokenKeeper:
             except _DB_DOWN:
                 raise FetchError(f"the token URL is not allowed: {denied}") from None
         self.fetches += 1
-        return await fetch_token(settings, sign_in.values["client_secret"], self.resource)
+        return await fetch_token(settings, credential(settings, sign_in.values), self.resource)
 
     def _remember(self, sign_in_id: uuid.UUID, token: Cached) -> Cached:
         """Keep a token in memory. Postgres answered or a fetch worked: no more local backoff."""
@@ -366,6 +377,7 @@ class TokenKeeper:
                     row.updated_at = now
                     if error.refused and row.failures == REFUSED_LIMIT:
                         alert(
+                            "sign_in_refused",
                             "A sign-in keeps being refused; trying every 15 minutes",
                             sign_in=sign_in.name,
                             error=row.last_error,

@@ -40,7 +40,14 @@ from mcpgw.registry.snapshot import _sign_in, binding_problem
 from mcpgw.settings import Settings
 from mcpgw.sign_in.headers import sign
 from mcpgw.sign_in.renewal import SignInFailed, TokenKeeper
-from mcpgw.upstream import StatusLog, check_client, negotiated_protocol
+from mcpgw.tls import TLS
+from mcpgw.upstream import (
+    StatusLog,
+    certificate_refused,
+    check_client,
+    diagnose_certificate,
+    negotiated_protocol,
+)
 
 log = logging.getLogger("mcpgw.health")
 FAILURES_TO_DOWN = 3
@@ -144,19 +151,24 @@ async def probe(
     except SignInFailed as failed:
         result.signed_in = False
         result.error = f"can't sign in: {failed}"
+        fetches = sign_in.type == "service_token"
         result.steps.append(
             Step(
                 False,
-                f"Couldn't get a token: {failed}",
-                "Check the token URL, client ID and secret.",
+                f"Couldn't get a token: {failed}" if fetches else f"Couldn't sign in: {failed}",
+                "Check the token URL, client ID and secret."
+                if fetches
+                else "Check the sign-in's files and certificate.",
             )
         )
-    ca_pem = sign_in.settings.ca_pem if sign_in else None
+    # Without a working sign-in, the server is still checked with the company
+    # authority only, to tell "can't sign in" from "down".
+    tls = signed.tls if result.signed_in else TLS(sign_in.settings.ca_pem) if sign_in else None
     for attempt in (1, 2):
         status = StatusLog()
         mark = len(result.steps)
         try:
-            async with check_client(url, headers, ca_pem=ca_pem, status=status) as client:
+            async with check_client(url, headers, tls=tls, status=status) as client:
                 result.reachable = True
                 result.protocol = negotiated_protocol(client)
                 info = client.server_info
@@ -182,6 +194,24 @@ async def probe(
         except Exception as error:
             code = status.error() or _status_code(error)
             message = redact.text(str(error) or type(error).__name__)[:300]
+            refused = certificate_refused(error)
+            if refused:
+                refused = f"The server refused the client certificate ({refused})"
+            elif code is None and result.signed_in:  # a sign-in failure already says why
+                refused = await diagnose_certificate(url, tls)
+            if refused:
+                result.reachable, result.signed_in = True, False
+                result.error = refused[0].lower() + refused[1:]
+                result.steps.append(
+                    Step(
+                        False,
+                        refused,
+                        "Add the client certificate the server expects to the sign-in."
+                        if tls is None or not tls.cert_pem
+                        else "Check that the server trusts this client certificate.",
+                    )
+                )
+                break
             if code == 401 and attempt == 1 and token is not None and sign_in is not None:
                 # Same rule as for calls: a refused token is renewed once.
                 try:
@@ -510,6 +540,7 @@ class HealthChecker:
         if doubt and not self._self_doubt_alerted:
             self._self_doubt_alerted = True
             alert(
+                "servers_failing_together",
                 "More than half of all servers failed within a minute. Suspecting our own "
                 "network; no server is marked down until they recover or an admin decides.",
                 failing=failing,

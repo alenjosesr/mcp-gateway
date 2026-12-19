@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 
-from mcpgw import identity
+from mcpgw import budget, identity
 from mcpgw.api.deps import Admin, Session, State
-from mcpgw.db.models import ApiKey, App, Rule, Server
+from mcpgw.db.models import ApiKey, App, CallStats, Rule, Server
 from mcpgw.names import check_name
 from mcpgw.registry.changes import record
 
@@ -157,9 +157,11 @@ async def _rules_out(session, app: App) -> list[dict]:
 
 
 @router.get("")
-async def list_apps(session: Session, _: Admin) -> list[dict]:
-    """Every app with its rules and when it last connected."""
+async def list_apps(session: Session, state: State, _: Admin) -> list[dict]:
+    """Every app with its rules, when it last connected, and its context budget."""
     apps = (await session.scalars(select(App).order_by(App.name))).all()
+    rules = await budget.stored_rules(session)
+    snapshot = state.holder.current
     used = dict(
         (
             await session.execute(
@@ -177,6 +179,7 @@ async def list_apps(session: Session, _: Admin) -> list[dict]:
             "source": a.source,
             "last_used_at": used.get(a.id),
             "rules": await _rules_out(session, a),
+            "budget": budget.summary(snapshot, budget.app_snap(a.id, a.name, rules.get(a.id, ()))),
         }
         for a in apps
     ]
@@ -256,6 +259,92 @@ async def app_detail(name: str, session: Session, state: State, _: Admin) -> dic
         "connect_servers": connect_by_server(
             state.settings.public_url, "<your key>", (r["server"] for r in rules)
         ),
+    }
+
+
+@router.get("/{name}/budget")
+async def app_budget(name: str, session: Session, state: State, _: Admin) -> dict:
+    """How much of a model's context this app's tool list takes, and which tools go unused.
+
+    The tools are exactly what ``tools/list`` on ``/mcp`` gives the app; the
+    tokens are an estimate (``mcpgw.budget``). Calls come from the per-minute
+    counts, which are kept for ``MCPGW_LOG_DAYS``, so the window is the shorter
+    of that and 30 days. "Unused" is only claimed when the app is older than
+    the window; otherwise ``unused_known`` is false and the UI says so.
+    """
+    app = await _get(session, name)
+    rules = (await budget.stored_rules(session, app.id)).get(app.id, ())
+    snap = budget.app_snap(app.id, app.name, rules)
+    snapshot = state.holder.current
+    now = datetime.now(UTC)
+    days = min(budget.WINDOW_DAYS, state.settings.log_days)
+    since = now - timedelta(days=days)
+    usage = {
+        (server, tool): (int(calls), last)
+        for server, tool, calls, last in (
+            await session.execute(
+                select(
+                    CallStats.server,
+                    CallStats.tool,
+                    func.sum(CallStats.count),
+                    func.max(CallStats.minute),
+                )
+                .where(CallStats.app == app.name, CallStats.minute >= since)
+                .group_by(CallStats.server, CallStats.tool)
+            )
+        ).all()
+    }
+    tools = budget.served(snapshot, snap) if snapshot else []
+    tokens = budget.tool_tokens(snapshot) if snapshot else {}
+    unused_known = app.created_at <= since
+    listed = []
+    by_server: dict[str, dict] = {}
+    for t in tools:
+        calls, last = usage.get((t.server, t.original_name), (0, None))
+        n = tokens.get(t.exposed_name, 0)
+        listed.append(
+            {
+                "name": t.exposed_name,
+                "server": t.server,
+                "tool": t.original_name,
+                "tokens": n,
+                "calls": calls,
+                "last_called_at": last,
+                "unused": calls == 0,
+            }
+        )
+        entry = by_server.setdefault(
+            t.server,
+            {"server": t.server, "tools": 0, "tokens": 0, "covers": []},
+        )
+        entry["tools"] += 1
+        entry["tokens"] += n
+    if snapshot:
+        for entry in by_server.values():
+            entry["covers"] = budget.covers(snapshot, snap, snapshot.servers[entry["server"]].id)
+    total = sum(t["tokens"] for t in listed)
+    return {
+        "app": app.name,
+        "state": app.state,
+        "tool_count": len(listed),
+        "tokens": total,
+        "level": budget.level(len(listed), total),
+        "estimate": budget.ESTIMATE_NOTE,
+        "chars_per_token": budget.CHARS_PER_TOKEN,
+        "thresholds": {
+            "warn": {"tools": budget.WARN_TOOLS, "tokens": budget.WARN_TOKENS},
+            "high": {"tools": budget.HIGH_TOOLS, "tokens": budget.HIGH_TOKENS},
+        },
+        "window": {
+            "days": days,
+            "wanted_days": budget.WINDOW_DAYS,
+            "since": since,
+            "app_created_at": app.created_at,
+        },
+        "unused_known": unused_known,
+        "servers": sorted(by_server.values(), key=lambda s: -s["tokens"]),
+        "rules": await _rules_out(session, app),
+        "tools": sorted(listed, key=lambda t: (-t["tokens"], t["name"])),
     }
 
 

@@ -22,7 +22,7 @@ from sqlalchemy import func, literal_column, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
-from mcpgw import latency
+from mcpgw import latency, telemetry
 from mcpgw.db.engine import Database
 from mcpgw.db.models import ApiKey, CallLog, CallStats
 
@@ -102,8 +102,17 @@ class CallLogWriter:
         self._used_keys: set[uuid.UUID] = set()
         self._task: asyncio.Task | None = None
 
-    def write(self, record: CallRecord) -> None:
-        """Record one call. Never blocks and never fails the call."""
+    def write(
+        self, record: CallRecord, *, exposed: str | None = None, upstream_s: float = 0.0
+    ) -> None:
+        """Record one call. Never blocks and never fails the call.
+
+        Every call passes here, so the metrics are counted here too
+        (``telemetry.call_done``). ``exposed`` is the tool's name in the
+        snapshot, ``None`` for a name the caller made up; ``upstream_s`` is the
+        time spent waiting for the server.
+        """
+        telemetry.call_done(record, exposed=exposed, upstream_s=upstream_s)
         for name, limit in _LIMITS.items():
             value = getattr(record, name)
             if isinstance(value, str) and len(value) > limit:

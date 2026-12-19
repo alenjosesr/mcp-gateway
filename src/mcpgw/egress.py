@@ -18,6 +18,20 @@ cost a lookup on every call. Every check still applies the current rules to
 the answer it uses, an answer that fails is dropped, and the request connects
 to exactly the addresses that check approved. Tool calls reuse connections
 through ``mcpgw.connections``, whose pools are bound to those addresses.
+
+**The company proxy** (``MCPGW_PROXY``, release 2) carries requests to hosts
+marked *public*, and only those; internal hosts are always reached directly.
+For a proxied host the gateway can't pin an address: the proxy looks up the
+name and connects, and in many networks the gateway can't even resolve public
+names. So for those hosts ``check_url`` applies every host rule (allowed
+host, HTTPS, an address in the URL must be public, no addresses in disguise),
+and, when our DNS knows the name, refuses it if any address it gets is
+private, loopback, link-local or metadata. Then it leaves the connection to
+the proxy, as ADR section 21 says: "Public hosts behind a company proxy are
+checked by that proxy instead." The cost: the proxy may resolve the name
+differently from us (or we can't resolve it at all), so **the proxy itself
+must block metadata and internal ranges**. Internal hosts keep the full
+check and the pinning, and never reach the proxy.
 """
 
 from __future__ import annotations
@@ -25,40 +39,61 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import ipaddress
+import re
 import socket
-import ssl
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import lru_cache
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
 import httpx2
 from fastmcp.server.auth.ssrf import is_ip_allowed
 
+from mcpgw.tls import TLS
+
 #: Names Podman and Docker give "this computer" inside a container.
 LOCAL_HOST_NAMES = {"host.containers.internal", "host.docker.internal"}
+#: Cloud metadata services outside link-local space: AWS IPv6, GCP IPv6 and
+#: Alibaba Cloud. (169.254.169.254 is link-local anyway; listed for clarity.)
 _METADATA = {
     ipaddress.ip_address("169.254.169.254"),
     ipaddress.ip_address("fd00:ec2::254"),
+    ipaddress.ip_address("fd20:ce::254"),
     ipaddress.ip_address("100.100.100.200"),
 }
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
 
+
+@dataclass(frozen=True)
+class ViaProxy:
+    """``check_url``'s answer for a public host reached through the company proxy.
+
+    There is no address to pin: the proxy resolves the name (see the module text).
+    """
+
+    proxy: str
+
+
 #: Addresses ``check_url`` approved, per host name, for the requests that follow
 #: it in the same task (and the tasks it starts). Never changed in place.
-_PINNED: contextvars.ContextVar[Mapping[str, tuple[str, ...]]] = contextvars.ContextVar(
+_PINNED: contextvars.ContextVar[Mapping[str, tuple[str, ...] | ViaProxy]] = contextvars.ContextVar(
     "mcpgw_pinned", default=MappingProxyType({})
 )
+#: ``MCPGW_PROXY``, set once at start (``use_proxy``).
+_PROXY: str | None = None
 
 
 #: How long an approved DNS answer is reused. Short, so a server that moves is
 #: followed soon; long enough that busy servers don't ask DNS on every call.
 DNS_CACHE_S = 30.0
-#: (host, port) -> (expires, addresses). Only answers ``check_url`` approved.
+#: (host, port) -> (expires, addresses). Only answers ``check_url`` approved,
+#: never empty: these are the addresses direct calls connect to.
 _DNS: dict[tuple[str, int], tuple[float, tuple[str, ...]]] = {}
+#: The same for public hosts behind the proxy, where an answer may be empty
+#: (our DNS doesn't know the name). Kept apart so it never reaches a direct call.
+_PROXIED_DNS: dict[tuple[str, int], tuple[float, tuple[str, ...]]] = {}
 
 
 class EgressDenied(Exception):
@@ -111,6 +146,63 @@ def _always_blocked(ip) -> bool:
     return any(a.is_link_local or a in _METADATA for a in embedded_ipv4(ip))
 
 
+def use_proxy(proxy: str | None) -> None:
+    """Send requests to public hosts through ``proxy`` from now on (``MCPGW_PROXY``)."""
+    global _PROXY
+    _PROXY = proxy or None
+
+
+def _ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+#: One label of an address in a form ``inet_aton`` accepts but ``ipaddress``
+#: doesn't: decimal, hex (``0x7f``) or octal (``0177``).
+_NUMERIC_LABEL = re.compile(r"(0x[0-9a-f]*|[0-9]+)")
+
+
+async def _check_proxied(host: str, port: int, rule: HostRule, local_setup: bool) -> None:
+    """The checks we can still make for a public host the proxy will reach.
+
+    * An address in the URL is checked as it is.
+    * A name made only of numbers (``2130706433``, ``0x7f.1``, ``0177.0.0.1``,
+      ``127.1``) is an address in disguise: a proxy may read it as 127.0.0.1.
+      It is refused.
+    * If the gateway can resolve the name, every address must pass the same
+      rules as a direct call (public, never metadata or link-local). If it
+      can't, the proxy may be the only resolver, so we carry on: from there
+      the proxy's own rules must block metadata and internal ranges.
+
+    Answers, and failed lookups, are kept for ``DNS_CACHE_S`` in a cache of
+    their own (``_PROXIED_DNS``), so a network without public DNS doesn't wait
+    for a failed lookup on every call. Never in ``_DNS``: an empty answer
+    there could later look approved to a direct call.
+    """
+    if _ip_literal(host):
+        _approve(host, rule, [host], local_setup)
+        return
+    if all(_NUMERIC_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")):
+        raise EgressDenied(f"{host} looks like an address in an unusual form; write it plainly")
+    cached = _PROXIED_DNS.get((host, port))
+    if cached is not None and cached[0] > time.monotonic():
+        addresses = list(cached[1])
+    else:
+        try:
+            addresses = await _resolve(host, port)
+        except EgressDenied:
+            addresses = []  # not in our DNS: the proxy resolves it
+        _PROXIED_DNS[(host, port)] = (time.monotonic() + DNS_CACHE_S, tuple(addresses))
+    try:
+        _approve(host, rule, addresses, local_setup)
+    except EgressDenied:
+        _PROXIED_DNS.pop((host, port), None)
+        raise
+
+
 async def check_url(url: str, hosts: dict[str, HostRule], *, local_setup: bool) -> None:
     """Raise ``EgressDenied`` unless the gateway may connect to ``url`` right now."""
     parts = urlsplit(url)
@@ -123,10 +215,16 @@ async def check_url(url: str, hosts: dict[str, HostRule], *, local_setup: bool) 
     if parts.scheme not in ("http", "https"):
         raise EgressDenied(f"{parts.scheme}:// addresses are not supported")
     port = parts.port or (443 if parts.scheme == "https" else 80)
+    if _PROXY and rule.kind == "public":
+        await _check_proxied(host, port, rule, local_setup)
+        _PINNED.set({**_PINNED.get(), host: ViaProxy(_PROXY)})
+        return
     cached = _DNS.get((host, port))
     hit = cached is not None and cached[0] > time.monotonic()
     addresses = list(cached[1]) if hit else await _resolve(host, port)
     try:
+        if not addresses:
+            raise EgressDenied(f"can't find the address of {host}")
         _approve(host, rule, addresses, local_setup)
     except EgressDenied:
         _DNS.pop((host, port), None)
@@ -150,8 +248,11 @@ def _approve(host: str, rule: HostRule, addresses: list[str], local_setup: bool)
             )
 
 
-def approved_addresses(host: str) -> tuple[str, ...] | None:
-    """The addresses ``check_url`` approved for ``host`` in this task, if it checked it."""
+def approved_addresses(host: str) -> tuple[str, ...] | ViaProxy | None:
+    """The addresses ``check_url`` approved for ``host`` in this task, if it checked it.
+
+    ``ViaProxy`` for a public host that goes through the company proxy.
+    """
     return _PINNED.get().get(host.lower())
 
 
@@ -165,16 +266,7 @@ def forget_address(url: str) -> None:
 def forget_addresses() -> None:
     """Drop every remembered DNS answer (tests, and nothing else, need this)."""
     _DNS.clear()
-
-
-@lru_cache(maxsize=64)
-def ssl_context(ca_pem: str | None) -> ssl.SSLContext | bool:
-    """System trust, plus the company certificate authority if one is given."""
-    if not ca_pem:
-        return True
-    context = ssl.create_default_context()
-    context.load_verify_locations(cadata=ca_pem)
-    return context
+    _PROXIED_DNS.clear()
 
 
 class PinnedTransport(httpx2.AsyncHTTPTransport):
@@ -186,22 +278,40 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
     This is how FastMCP pins its own fetches (``fastmcp.server.auth.ssrf``).
     If an address refuses the connection, the next approved one is tried, like
     a normal connection would. Hosts that weren't checked in this task, and IP
-    addresses, connect as usual.
+    addresses, connect as usual. A checked host with no approved address is
+    refused; it never falls back to a fresh DNS answer.
 
     A transport made for a shared pool is bound to one host and its approved
     addresses instead (``host`` and ``addresses``): it connects only there,
     whatever the task checked, and refuses requests for any other host.
+
+    A host ``check_url`` approved as ``ViaProxy`` goes through a second
+    transport with the proxy set, made with the same TLS settings, so the
+    certificate check (and a client certificate) still covers the server.
     """
 
     def __init__(
         self,
         *args,
         host: str | None = None,
-        addresses: tuple[str, ...] | None = None,
+        addresses: tuple[str, ...] | ViaProxy | None = None,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
-        self.bound = (host, addresses) if host and addresses else None
+        self.bound = (host, addresses) if host and addresses is not None else None
+        self._settings = kwargs
+        self._via_proxy: httpx2.AsyncHTTPTransport | None = None
+
+    def _proxied(self, proxy: str) -> httpx2.AsyncHTTPTransport:
+        if self._via_proxy is None:
+            self._via_proxy = httpx2.AsyncHTTPTransport(proxy=proxy, **self._settings)
+        return self._via_proxy
+
+    async def aclose(self) -> None:
+        """Close the direct connections and, if any, those through the proxy."""
+        await super().aclose()
+        if self._via_proxy is not None:
+            await self._via_proxy.aclose()
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         """Send the request to the first approved address that accepts a connection."""
@@ -212,8 +322,13 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
             pinned = self.bound[1]
         else:
             pinned = _PINNED.get().get(host)
-        if not pinned:
+        if pinned is None:  # never checked in this task: an IP address, or not a server
             return await super().handle_async_request(request)
+        if not pinned:
+            # Checked, but nothing to connect to: refuse rather than ask DNS again.
+            raise EgressDenied(f"no approved address for {host}")
+        if isinstance(pinned, ViaProxy):
+            return await self._proxied(pinned.proxy).handle_async_request(request)
         original = request.url
         request.extensions = {**request.extensions, "sni_hostname": host}
         for index, address in enumerate(pinned):
@@ -229,7 +344,11 @@ class PinnedTransport(httpx2.AsyncHTTPTransport):
 
 
 def http_client(**kwargs) -> httpx2.AsyncClient:
-    """Our HTTP client: pinned addresses, no redirects, no proxy settings from the environment."""
+    """Our HTTP client: pinned addresses, no redirects, no proxy settings from the environment.
+
+    ``trust_env=False``: ``HTTPS_PROXY`` and friends would send internal hosts
+    through a proxy too. The only proxy is ``MCPGW_PROXY``, for public hosts.
+    """
     verify = kwargs.pop("verify", True)
     return httpx2.AsyncClient(
         transport=PinnedTransport(verify=verify, trust_env=False),
@@ -239,13 +358,13 @@ def http_client(**kwargs) -> httpx2.AsyncClient:
     )
 
 
-def make_http_client_factory(ca_pem: str | None = None):
+def make_http_client_factory(tls: TLS | None = None):
     """An MCP-transport client factory: no redirects, no proxy settings from the environment.
 
     FastMCP's transport follows redirects within the same origin by itself; we
     never follow them across origins, so a key header can't reach another site.
     """
-    verify = ssl_context(ca_pem)
+    verify = tls.context() if tls else True
 
     def factory(headers=None, timeout=None, auth=None, **_ignored) -> httpx2.AsyncClient:
         return http_client(

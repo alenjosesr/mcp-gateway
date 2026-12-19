@@ -85,7 +85,7 @@ class ToolSnap:
     server: str
     original_name: str
     exposed_name: str
-    state: str  # ok, needs_review, server_down, sign_in_failed, blocked
+    state: str  # ok, needs_review, rejected, server_down, sign_in_failed, blocked
     definition_id: uuid.UUID | None = None
     definition: dict[str, Any] | None = None
     copies: tuple[uuid.UUID, ...] = ()
@@ -131,6 +131,14 @@ class Snapshot:
     keys: dict[str, KeySnap] = field(default_factory=dict)
     hosts: dict[str, HostRule] = field(default_factory=dict)
     left_out: tuple[tuple[str, str, str], ...] = ()
+    #: Server name → tool definitions waiting for review, for the metric of that
+    #: name. Read with the rest, so no copy has to ask the database for it.
+    pending_review: dict[str, int] = field(default_factory=dict)
+
+
+#: Types whose token comes from elsewhere (a token service, a file the platform
+#: replaces): a new address needs an admin's confirmation, not the secret again.
+TOKEN_TYPES = ("service_token", "token_file")
 
 
 def binding_problem(sign_in: SignInSnap, server: str, url: str) -> str | None:
@@ -144,9 +152,9 @@ def binding_problem(sign_in: SignInSnap, server: str, url: str) -> str | None:
     if server not in sign_in.used_by:
         return f"The sign-in {sign_in.name} may not be used by this server."
     if bound.get("servers", {}).get(server) != url and (
-        has_sent_secret or sign_in.type == "service_token"
+        has_sent_secret or sign_in.type in TOKEN_TYPES
     ):
-        if sign_in.type == "service_token" and not sign_in.header_secrets:
+        if sign_in.type in TOKEN_TYPES and not sign_in.header_secrets:
             return "The server address changed. An admin must confirm the new address."
         return "The server address changed. Enter the secret again."
     return None
@@ -209,8 +217,12 @@ def _tools_for(
         elif not working:
             failed = any(c.status == "sign_in_failed" for c in server.copies)
             state = "sign_in_failed" if failed else "server_down"
-        else:
+        elif any(d.state == "pending" for d in versions):
             state = "needs_review"
+        else:
+            # Only rejected or withdrawn definitions: nobody is asked to review it,
+            # so the UI must not say it is waiting (ADR section 12).
+            state = "rejected"
         out.append(
             ToolSnap(server.id, server.name, name, newest.exposed_name, state, ever_approved=ever)
         )
@@ -248,7 +260,10 @@ async def load(conn: AsyncConnection, vault: Vault, code_format: int = m.CODE_FO
 
     servers: dict[str, ServerSnap] = {}
     tools: dict[str, ToolSnap] = {}
+    pending: dict[str, int] = {}
     for s in await rows(m.Server):
+        if waiting := sum(d.state == "pending" for d in defs.get(s.id, ())):
+            pending[s.name] = waiting  # as the Overview counts them: every server
         if s.state != "on":
             continue
         if s.min_format > code_format:
@@ -306,4 +321,4 @@ async def load(conn: AsyncConnection, vault: Vault, code_format: int = m.CODE_FO
     hosts = {h.host: HostRule(h.host, h.kind, h.allow_http) for h in await rows(m.AllowedHost)}
     for kind, name, why in left_out:
         log.warning("Left %s %s out of the snapshot: %s", kind, name, why)
-    return Snapshot(datetime.now(UTC), servers, tools, apps, keys, hosts, tuple(left_out))
+    return Snapshot(datetime.now(UTC), servers, tools, apps, keys, hosts, tuple(left_out), pending)

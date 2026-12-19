@@ -124,6 +124,9 @@ async def test_p95_value_through_the_api(stack):
     must not change it.
     """
     db = stack.db_url.rsplit("/", 1)[-1]
+    # One fixed minute for every row: with now() per INSERT, a minute boundary
+    # between two INSERTs put two rows of one app in the same minute.
+    anchor = stack.pg.sql("SELECT date_trunc('minute', now())::text", db=db).strip()
 
     def row(ago: str, app: str, count: int, max_ms: float, durations: list[float] | None):
         buckets = (
@@ -134,7 +137,7 @@ async def test_p95_value_through_the_api(stack):
         stack.pg.sql(  # the values are this test's own constants
             "INSERT INTO call_stats "  # noqa: S608
             "(minute, app, server, tool, result, count, total_ms, max_ms, buckets) "
-            f"VALUES (date_trunc('minute', now()) - interval '{ago}', '{app}', 'tickets', "
+            f"VALUES (timestamptz '{anchor}' - interval '{ago}', '{app}', 'tickets', "
             f"'get_ticket', 'ok', {count}, 0, {max_ms}, {buckets})",
             db=db,
         )

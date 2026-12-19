@@ -1,0 +1,25 @@
+# OpenTelemetry collector for the local setup (ADR section 16).
+#
+# The gateway sends traces and metrics here when OTEL_EXPORTER_OTLP_ENDPOINT
+# is http://otel-collector:4318. This one only prints a line per batch
+# (`podman compose logs otel-collector`). For real use, replace `debug` with
+# an exporter for your tool, e.g. `otlphttp` to Grafana Tempo, Elastic APM or
+# a Datadog agent, or use your vendor's collector distribution.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]
+    metrics:
+      receivers: [otlp]
+      exporters: [debug]

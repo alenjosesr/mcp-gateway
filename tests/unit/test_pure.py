@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import types
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -18,7 +19,15 @@ from mcpgw.crypto import (
 )
 from mcpgw.gateway.server import what_apps_see
 from mcpgw.redact import Redactor
-from mcpgw.registry.snapshot import AppSnap, RuleSnap, Snapshot, ToolSnap
+from mcpgw.registry.snapshot import (
+    AppSnap,
+    CopySnap,
+    RuleSnap,
+    ServerSnap,
+    Snapshot,
+    ToolSnap,
+    _tools_for,
+)
 from mcpgw.rules import decide, explain, rule_matches
 from mcpgw.settings import Settings, parse_duration
 
@@ -152,6 +161,40 @@ def test_explain_says_why():
     )
     steps = explain(snap, app.id, "tickets_get_ticket")
     assert steps[-1] == {"ok": False, "text": "The tool is waiting for approval"}
+
+
+def test_explain_names_a_rejected_tool():
+    snap, app = _snapshot(
+        [RuleSnap(SERVER, frozenset({"get_ticket"}), None)], tool_state="rejected"
+    )
+    steps = explain(snap, app.id, "tickets_get_ticket")
+    assert steps[-1]["ok"] is False and "rejected" in steps[-1]["text"]
+
+
+def test_a_tool_with_only_rejected_definitions_is_rejected_not_waiting():
+    """The Tools page said "waiting for review" for a tool nobody was asked to review."""
+    copy = CopySnap(uuid.uuid4(), "http://t/mcp", "up", None, None)
+    server = ServerSnap(SERVER, "tickets", "", "", 30, 10, False, None, (copy,))
+    now = datetime.now(UTC)
+
+    def definition(state):
+        return types.SimpleNamespace(
+            id=uuid.uuid4(),
+            original_name="get_ticket",
+            exposed_name="tickets_get_ticket",
+            state=state,
+            decided_at=now,
+            first_seen_at=now,
+            definition={},
+        )
+
+    rejected = definition("rejected")
+    offered = {rejected.id: {copy.id}}
+    [tool] = _tools_for(server, [rejected], offered)
+    assert tool.state == "rejected" and not tool.ever_approved
+    # Something new is waiting: that one wins, the tool is back in review.
+    [tool] = _tools_for(server, [rejected, definition("pending")], offered)
+    assert tool.state == "needs_review"
 
 
 def test_what_apps_see_matches_checking_every_app_against_every_tool():
@@ -298,6 +341,65 @@ def test_drain_defaults_to_10s_and_is_capped():
 def test_host_names_include_local_variants():
     hosts = _settings(public_url="http://localhost:8080").host_names()
     assert "localhost:8080" in hosts and "127.0.0.1:8080" in hosts
+
+
+_PASSWORDS = ["pa/ss", "p#w", "p?w", "p@w", "p'w", 'p"w', "p w", "p:w"]
+
+
+@pytest.mark.parametrize("password", _PASSWORDS)
+@pytest.mark.parametrize(
+    "template",
+    [
+        {"database_url": "mysql://app:{pw}hunter2@db/x"},
+        {"database_url": "app:{pw}hunter2@db/x"},
+        {"database_url": "{pw}hunter2"},
+        {"public_url": "ftp://app:{pw}hunter2@gw.example.com"},
+        {"ui_url": "app:{pw}hunter2@gw.example.com"},
+    ],
+)
+def test_settings_errors_hide_passwords(template, password):
+    """A wrong address must not print its password at start (it ends up in pod logs)."""
+    from pydantic import ValidationError
+
+    from mcpgw.settings import explain
+
+    env = {k: v.format(pw=password) for k, v in template.items()}
+    with pytest.raises(ValidationError) as caught:
+        _settings(**env)
+    message = explain(caught.value)
+    assert "hunter2" not in message
+    assert "MCPGW_" in message and "value hidden" in message
+
+
+def test_settings_errors_show_the_scheme_only():
+    from pydantic import ValidationError
+
+    from mcpgw.settings import explain
+
+    with pytest.raises(ValidationError) as caught:
+        _settings(database_url="mysql://app:pw@db/x")
+    assert "found mysql://… (value hidden)" in explain(caught.value)
+    with pytest.raises(ValidationError) as caught:
+        _settings(database_url="app:pw://db/x")
+    assert "found no scheme" in explain(caught.value)
+
+
+def test_database_url_from_a_file(monkeypatch, tmp_path):
+    """MCPGW_DATABASE_URL_FILE: the address comes from a mounted Secret, not the environment."""
+    url_file = tmp_path / "url"
+    url_file.write_text("postgresql://u:p@db/x\n")
+    monkeypatch.delenv("MCPGW_DATABASE_URL", raising=False)
+    monkeypatch.setenv("MCPGW_DATABASE_URL_FILE", str(url_file))
+    monkeypatch.setenv("MCPGW_ENCRYPTION_KEYS_FILE", "/tmp/k")
+    assert Settings().database_url == "postgresql://u:p@db/x"
+
+    monkeypatch.setenv("MCPGW_DATABASE_URL", "postgresql://u:p@other/x")
+    with pytest.raises(ValueError, match="not both"):
+        Settings()
+    monkeypatch.delenv("MCPGW_DATABASE_URL")
+    monkeypatch.setenv("MCPGW_DATABASE_URL_FILE", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="can't read"):
+        Settings()
 
 
 # -- egress: hidden IPv4 and pinned addresses ---------------------------------------------

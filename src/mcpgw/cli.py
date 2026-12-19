@@ -86,19 +86,27 @@ def cmd_serve(args: argparse.Namespace) -> None:
 
 
 def cmd_keygen(args: argparse.Namespace) -> None:
-    """Print a new key, or write it to a file that doesn't exist yet."""
+    """Print a new key, or write it to a file that doesn't exist yet.
+
+    ``--token`` makes a random bearer token instead, for ``MCPGW_METRICS_TOKEN_FILE``.
+    Its file can be read by others (mode 644): the local setup shares it with
+    Prometheus, which runs as another user, through a volume only the two mount.
+    """
+    import secrets
+
     from mcpgw.crypto import Vault
 
-    key = Vault.new_key()
+    key = secrets.token_urlsafe(32) if args.token else Vault.new_key()
+    what = "metrics token" if args.token else "encryption key"
     if args.output:
         path = Path(args.output)
         if path.exists() and path.read_text().strip():
-            print(f"{path} already has a key; leaving it alone.")
+            print(f"{path} already has a {what}; leaving it alone.")
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(key + "\n")
-        path.chmod(0o600)
-        print(f"Wrote a new encryption key to {path}")
+        path.chmod(0o644 if args.token else 0o600)
+        print(f"Wrote a new {what} to {path}")
     else:
         print(key)
 
@@ -186,6 +194,7 @@ def main(argv: list[str] | None = None) -> None:
     serve.set_defaults(func=cmd_serve)
     keygen = sub.add_parser("keygen", help="create an encryption key")
     keygen.add_argument("--output", help="write to this file if it has no key yet")
+    keygen.add_argument("--token", action="store_true", help="a metrics token instead")
     keygen.set_defaults(func=cmd_keygen)
     sub.add_parser("migrate", help="update the database schema").set_defaults(func=cmd_migrate)
     sub.add_parser("admin-link", help="print a one-time admin link").set_defaults(

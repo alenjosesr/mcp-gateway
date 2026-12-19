@@ -1,0 +1,78 @@
+# Network rules (ADR sections 19 and 21). They only work if your cluster's
+# network plugin enforces NetworkPolicy (Calico, Cilium, OVN-Kubernetes on
+# OpenShift, and kind's kindnet since kind 0.24 do; some others ignore them).
+#
+# 1. Your MCP servers: only gateway and control pods may reach them. This
+#    closes the back door around the gateway's rules, approvals and call log.
+#    Label each server's pods with  mcp-gateway/server: "true"
+#    This rule covers servers in this namespace. For a server in another
+#    namespace, copy it there and add a namespaceSelector to the "from" peer:
+#      kubernetes.io/metadata.name: <the gateway's namespace>
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-servers-only-from-gateway
+spec:
+  podSelector:
+    matchLabels:
+      mcp-gateway/server: "true"
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mcp-gateway
+---
+# 2. Gateway and control pods.
+#    In: only on their port, and only from pods in this namespace and from
+#    namespaces you label  mcp-gateway/client: "true"  — your ingress
+#    controller's, Prometheus's, and any whose apps call the Services
+#    directly. Label them before the first apply, for example
+#      kubectl label namespace ingress-nginx mcp-gateway/client=true
+#    The OpenShift overlay adds the router's namespaces itself. Because only
+#    these can connect, FORWARDED_ALLOW_IPS can name the controller's
+#    addresses and nobody else can fake X-Forwarded-For (deploy/README.md).
+#    Out: DNS, Postgres, your servers, token services, the company login and
+#    proxy, which can be anywhere on any port, so out is open except for the
+#    link-local range and the cloud metadata services (169.254.169.254,
+#    Alibaba's 100.100.100.200, AWS's fd00:ec2::254 and GCP's fd20:ce::254).
+#    The gateway refuses those addresses itself (ADR section 21,
+#    src/mcpgw/egress.py); this is the second lock.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mcp-gateway
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              mcp-gateway/client: "true"
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    # DNS on any address, including a node-local cache on 169.254.20.10.
+    # OpenShift's DNS pods listen on 5353 behind the usual port 53.
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+        - {port: 5353, protocol: UDP}
+        - {port: 5353, protocol: TCP}
+    # Pods anywhere in the cluster: Postgres, MCP servers, token services.
+    - to:
+        - namespaceSelector: {}
+    # Everything outside the cluster except link-local and cloud metadata:
+    # a managed Postgres, public servers, the company login.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [169.254.0.0/16, 100.100.100.200/32]
+        - ipBlock:
+            cidr: ::/0
+            except: [fe80::/10, fd00:ec2::254/128, fd20:ce::254/128]

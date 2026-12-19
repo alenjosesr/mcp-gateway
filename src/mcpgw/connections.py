@@ -9,12 +9,15 @@ headers, cookies and status log, and its own MCP session (ADR section 6).
 What keeps this safe:
 
 * A pool belongs to one server copy address (scheme, host, port and path, so
-  two servers on one host never share a connection), one certificate
-  authority and one set of addresses ``egress.check_url`` approved. A
+  two servers on one host never share a connection), one TLS setting (the
+  certificate authority and the client certificate, ``tls.TLS``) and one set
+  of addresses ``egress.check_url`` approved (or the company proxy). A
   connection opened for one of them is never used for another, so after the
-  server's address, its DNS answer or its certificate authority changes,
-  calls go through a new pool. The pool's transport is bound to that host and
-  those addresses (``egress.PinnedTransport``), whatever a task checked.
+  server's address, its DNS answer, its certificate authority or its client
+  certificate changes, calls go through a new pool. A connection that
+  presented one client certificate is never used for a server that expects
+  another. The pool's transport is bound to that host and those addresses
+  (``egress.PinnedTransport``), whatever a task checked.
 * The shared part holds no headers and no cookies. Sign-in headers live on
   the per-call client, so they can't reach another server or another app.
 * The MCP SDK closes the HTTP client it was given when the session ends. That
@@ -22,7 +25,7 @@ What keeps this safe:
 * An idle connection is kept for ``KEEPALIVE_S``, below the 5 s that common
   servers (uvicorn, Node) wait before closing it themselves, so we rarely send
   on a connection the server is closing. Pools nobody used for ``POOL_IDLE_S``,
-  and pools another address or certificate authority replaced, are closed.
+  and pools another address or TLS setting replaced, are closed.
 """
 
 from __future__ import annotations
@@ -33,7 +36,8 @@ from dataclasses import dataclass, field
 
 import httpx2
 
-from mcpgw.egress import PinnedTransport, approved_addresses, http_client, ssl_context
+from mcpgw.egress import PinnedTransport, approved_addresses, http_client
+from mcpgw.tls import TLS
 
 KEEPALIVE_S = 4.0
 POOL_IDLE_S = 60.0
@@ -46,7 +50,7 @@ _LIMITS = httpx2.Limits(
 
 @dataclass(eq=False)
 class _Pool:
-    """Open connections to one copy address, with one certificate authority and approved IPs."""
+    """Open connections to one copy address, with one TLS setting and approved IPs."""
 
     key: tuple
     transport: PinnedTransport
@@ -78,33 +82,43 @@ class _Lease(httpx2.AsyncBaseTransport):
 
 
 class Pools:
-    """The shared pools of one process, by copy address, certificate authority and IPs."""
+    """The shared pools of one process, by copy address, TLS setting and IPs."""
 
     def __init__(self) -> None:
         self.pools: dict[tuple, _Pool] = {}
         self._closing: set[asyncio.Task] = set()
 
-    def client(self, url: str, ca_pem: str | None, **kwargs) -> httpx2.AsyncClient:
+    @staticmethod
+    def key(url: str, tls: TLS | None) -> tuple | None:
+        """The pool a call to ``url`` uses, or ``None`` when ``check_url`` didn't approve it.
+
+        ``tls`` is part of it whole: authority, certificate and key.
+        """
+        parsed = httpx2.URL(url)
+        addresses = approved_addresses(parsed.host.lower())
+        if addresses is None:
+            return None
+        return ((parsed.scheme, parsed.host.lower(), parsed.port, parsed.path), tls, addresses)
+
+    def client(self, url: str, tls: TLS | None, **kwargs) -> httpx2.AsyncClient:
         """An HTTP client for one call to ``url``, over a shared pool.
 
         ``check_url`` must have approved the URL's host in this task. If it
         didn't, the client gets its own connections, as before pools existed.
         """
-        parsed = httpx2.URL(url)
-        host = parsed.host.lower()
-        addresses = approved_addresses(host)
-        if not addresses:
-            return http_client(verify=ssl_context(ca_pem), **kwargs)
-        place = (parsed.scheme, host, parsed.port, parsed.path)
-        key = (place, ca_pem, addresses)
+        verify = tls.context() if tls else True
+        key = self.key(url, tls)
+        if key is None:
+            return http_client(verify=verify, **kwargs)
+        place, _, addresses = key
         self._sweep(place, key)
         pool = self.pools.get(key)
         if pool is None:
             transport = PinnedTransport(
-                verify=ssl_context(ca_pem),
+                verify=verify,
                 trust_env=False,
                 limits=_LIMITS,
-                host=host,
+                host=place[1],
                 addresses=addresses,
             )
             pool = self.pools[key] = _Pool(key, transport)
@@ -113,7 +127,7 @@ class Pools:
         )
 
     def _sweep(self, place: tuple, keep: tuple) -> None:
-        """Close unused pools that are idle, or that another address or authority replaced."""
+        """Close unused pools that are idle, or that another address or TLS setting replaced."""
         now = time.monotonic()
         for key, pool in list(self.pools.items()):
             replaced = key[0] == place and key != keep

@@ -15,7 +15,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mcpgw.db.models import ChangeLog
 
 CHANNEL = "mcpgw_changes"
-_SECRET_KEYS = {"secret", "secrets", "password", "client_secret", "value", "token", "hash"}
+_SECRET_KEYS = {
+    "secret",
+    "secrets",
+    "password",
+    "client_secret",
+    "private_key",
+    "client_key",
+    "value",
+    "token",
+    "hash",
+}
 
 
 def scrub(value: Any) -> Any:

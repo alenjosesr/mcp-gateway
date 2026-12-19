@@ -17,7 +17,8 @@ function fill(series: Stats["series"], window: Window) {
   return out;
 }
 
-export default function CallsChart({ stats, window }: { stats: Stats; window: Window }) {
+/** `height` in pixels: the server and app pages use a smaller chart than Overview. */
+export default function CallsChart({ stats, window, height = 200 }: { stats: Stats; window: Window; height?: number }) {
   const data = fill(stats.series, window);
   const fmt = (t: number) => {
     const d = new Date(t);
@@ -30,7 +31,7 @@ export default function CallsChart({ stats, window }: { stats: Stats; window: Wi
       <figcaption className="visually-hidden">
         Calls and errors over the last {WINDOWS.find((w) => w.id === window)?.label}: {stats.calls} calls, {stats.errors} errors.
       </figcaption>
-      <div className="h-[200px]" aria-hidden="true">
+      <div style={{ height }} aria-hidden="true">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
             <defs>

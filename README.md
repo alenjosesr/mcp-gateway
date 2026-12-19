@@ -44,6 +44,11 @@ Claude Code to it.
   (`/mcp/tickets`) as well as one for everything (`/mcp`), and a notice when
   its tools change. Results are capped at 1 MB so one call can't flood a
   model's context.
+- **Context budget per app.** How many tools each app is served and about how
+  many tokens their definitions take in the model's context (an estimate: 4
+  characters of JSON per token), which tools it never calls, and one click to
+  take them out of its rules. Overview flags apps past 50 tools or about 30k
+  tokens, where models start picking the wrong tool.
 - **Health checks and a call log.** Who called what, the result and how long
   it took. Arguments and results are never logged.
 - **Notifications.** Slack or any webhook hears when tools wait for review
@@ -55,7 +60,8 @@ Claude Code to it.
   app, copy the connect command.
 
 Postgres is the only dependency. One image runs as `gateway` (calls), `control`
-(UI, registry, checks) or `all`.
+(UI, registry, checks) or `all`. For Kubernetes and OpenShift, see
+[deploy/README.md](deploy/README.md).
 
 ## See it in one command
 
@@ -102,6 +108,18 @@ token service) and `docs` (a fixed API key).
 | 9000 / 9001 | Sample token service and tickets server |
 
 Port 8080 taken? `MCPGW_HTTP_PORT=8090 make up`.
+
+**A second copy.** The compose file names its stack `mcp-gateway`, so `make up`
+or `make demo` in a second clone on the same computer takes over the first
+one's containers and data. Give the second copy its own name and ports:
+
+```sh
+export COMPOSE_PROJECT_NAME=mcp-gateway-2 SAMPLE_TOKENS_PORT=9100 SAMPLE_TICKETS_PORT=9101
+MCPGW_HTTP_PORT=8180 make up     # make demo takes DEMO_PORT=8180 instead
+```
+
+`make demo` also builds the images; set `MCPGW_IMAGE` and `MCPGW_SAMPLES_IMAGE`
+too if the two clones hold different code.
 
 Connect Claude Code with the key from the *Apps* page:
 
@@ -156,6 +174,7 @@ checks without starting.
 | Variable | Default | What |
 |---|---|---|
 | `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN` |
+| `MCPGW_DATABASE_URL_FILE` | | A file holding that address instead, such as a mounted Secret, so the password isn't in the environment. Set one of the two |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required | One Fernet key per line, newest first. `mcpgw keygen` makes one |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use. Must be HTTPS unless it is `localhost` |
 | `MCPGW_ROLE` | `all` | `gateway`, `control` or `all` |
@@ -166,10 +185,30 @@ checks without starting.
 | `MCPGW_MAX_RESULT_BYTES` | `1048576` (1 MB) | Largest tool result passed on, at least 1024. Larger results, and compressed ones, are refused with a clear message |
 | `MCPGW_DRAIN` | `10s`, at most `5m` | On SIGTERM: how long a copy reports not ready while still taking calls. Then running calls get 35 s, so allow drain + 35 s and a margin to stop (compose sets `stop_grace_period: 50s`) |
 | `MCPGW_UI_URL` | the public URL | Where people open the UI, if not the public URL. The admin API only accepts requests from this origin (for the Vite dev server: `http://localhost:5173`). Links in notifications point here |
+| `MCPGW_METRICS_TOKEN` | | Bearer token Prometheus must send for `/metrics`, at least 16 characters. Unset, `/metrics` is off (404). `MCPGW_METRICS_TOKEN_FILE` reads it from a file, such as a mounted secret |
+| `MCPGW_TRACE_LINK` | | Address of a trace in your tracing tool, with `{trace_id}` in it. Activity then links each call's trace ID there |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | | Where traces and metrics go, over OTLP/HTTP (`http://collector:4318`). Nothing is sent without it. `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` and the other standard `OTEL_` variables work as usual |
+| `MCPGW_PROXY` | | Company HTTP(S) proxy, such as `http://proxy.example.com:3128`. Only hosts marked *public* go through it, token services included; internal hosts never do. The gateway refuses public names its own DNS resolves to private, loopback, link-local or metadata addresses, but the proxy resolves them itself, so **the proxy must block cloud metadata (169.254.169.254 and friends) and internal ranges** |
+| `MCPGW_SECRETS_DIR` | `/run/secrets/mcpgw` | The only folder token files and client certificate files are read from. Paths must stay inside it, also after following links (Kubernetes `..data` links work) |
 | `MCPGW_NOTIFY_RETRY` | `30s` | Wait before retrying a failed notification. Doubles each time, up to 1 hour |
 | `MCPGW_NOTIFY_ATTEMPTS` | `6` | Attempts per notification before it is marked failed. A 4xx answer (except 408 and 429) fails at once |
 | `MCPGW_NOTIFY_REPEAT` | `30m` | The same alert goes to a channel at most once in this time |
-| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy, or wrong passwords from anyone slow down everyone behind it |
+| `FORWARDED_ALLOW_IPS` | | uvicorn's setting: the proxy addresses whose `X-Forwarded-For` is trusted. Set it behind a proxy to the proxy's own addresses (never `*` when other pods can reach the gateway: they could claim any address), or wrong passwords from anyone slow down everyone behind it |
+
+**Monitoring.** With `MCPGW_METRICS_TOKEN` set, every copy serves Prometheus
+metrics at `/metrics` (`mcpgw_calls_total`, `mcpgw_call_duration_seconds`,
+`mcpgw_servers`, `mcpgw_token_expires_in_seconds`, ...) to requests with
+`Authorization: Bearer <token>`. They hold no secrets or people, but they do
+name apps, servers and tools and show traffic, so without the token `/metrics`
+is off. The compose setup makes a random token at the first start
+(`podman compose exec gateway cat /var/lib/mcpgw/metrics/token`).
+[`deploy/monitoring/`](deploy/monitoring/) has a Grafana dashboard,
+Prometheus alert rules, a collector config, and for Kubernetes a Secret and a
+ServiceMonitor or scrape job;
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 podman compose --profile monitoring up`
+runs them locally (Grafana on port 3000, Prometheus on 9090). Traces export
+only a fixed list of fields: never arguments, results, credentials or the
+caller (ADR section 16).
 
 To change the encryption key: add the new key at the top of the file and
 restart the copies (they decrypt with either key, and encrypt with the first).
@@ -236,7 +275,9 @@ src/mcpgw/
 ui/                             the React admin UI (built into the image)
 samples/                        sample token service, MCP servers and demo traffic (local setup and tests only)
 scripts/seed_demo.py            fills a running local setup for `make demo`
-tests/                          unit, integration (Podman), e2e (compose)
+tests/                          unit, integration (Podman), e2e (compose or kind)
+deploy/                         Kustomize for Kubernetes and OpenShift, and a dev overlay for kind
+deploy/monitoring/              Grafana dashboard, Prometheus alert rules, collector config
 docs/adr/                       the design
 docs/build-log.md               what broke and how it was fixed
 docs/images/                    logo, social preview, screenshots (ui/scripts/ renders them)
