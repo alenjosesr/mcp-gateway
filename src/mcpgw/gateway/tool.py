@@ -202,6 +202,7 @@ class GatewayTool(ProxyTool):
             timeout_s=server.timeout_s,
             status=status,
             size_limit=size_limit,
+            secrets=signed.secrets,
         )
 
     async def run(self, arguments: dict[str, Any], context: Context | None = None) -> ToolResult:
@@ -300,10 +301,15 @@ class GatewayTool(ProxyTool):
                     f"{server.name} asked the app for something the gateway doesn't pass on",
                     f"{getattr(ask, 'method', type(ask).__name__)}",
                 )
-            message = redactor.text(f"[{server.name}] {params.message}")
-            screened[key] = ask.model_copy(
-                update={"params": params.model_copy(update={"message": message})}
+            masked = params.model_copy(
+                update={
+                    "message": redactor.text(f"[{server.name}] {params.message}"),
+                    # A field's title, description, default or choices can carry
+                    # the credential as well as the message can.
+                    "requested_schema": redactor.deep(params.requested_schema),
+                }
             )
+            screened[key] = ask.model_copy(update={"params": masked})
         return InputRequiredToolResult(
             result.input_required.model_copy(update={"input_requests": screened or None})
         )

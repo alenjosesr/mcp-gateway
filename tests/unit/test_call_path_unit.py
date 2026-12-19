@@ -372,3 +372,114 @@ async def test_a_401_with_a_compressed_error_page_still_renews_the_token(monkeyp
     result, _ = await call
     assert result == "the ticket"
     assert renewed == ["old token"] and len(tries) == 2
+
+
+def _client_with_secret(monkeypatch, secret: str):
+    """A call's proxy client, with the app's side of the call recorded instead of sent."""
+    from mcpgw import upstream
+
+    to_app: list[tuple] = []
+
+    async def elicit(message, requested_schema, related_request_id):
+        to_app.append(("question", message, requested_schema))
+        return SimpleNamespace(action="accept", content={"queue": "it"})
+
+    async def report_progress(progress, total=None, message=None):
+        to_app.append(("progress", progress, total, message))
+
+    context = SimpleNamespace(
+        session=SimpleNamespace(elicit=elicit), request_id="r1", report_progress=report_progress
+    )
+    monkeypatch.setattr(upstream, "get_context", lambda: context)
+    client = upstream.proxy_client(
+        "https://server.example/mcp",
+        {"Authorization": f"Bearer {secret}"},
+        server_name="tickets",
+        protocol="legacy",
+        tls=None,
+        timeout_s=5,
+        secrets=[f"Bearer {secret}"],
+    )
+    return client, to_app
+
+
+async def test_server_text_in_progress_and_older_protocol_questions_is_not_shown(monkeypatch):
+    """Audit finding 6 (#38): a server that echoes its credential can't show it to the app.
+
+    Progress went through FastMCP's default handler with its text, and
+    questions on older protocols were passed on unmasked.
+    """
+    from mcp.types import ElicitRequestFormParams
+
+    secret = "tok-0123456789-secret"
+    client, to_app = _client_with_secret(monkeypatch, secret)
+
+    await client._progress_handler(1, 2, f"half done with Bearer {secret}")
+    ask = client._session_kwargs["elicitation_callback"]
+    params = ElicitRequestFormParams(
+        message=f"You sent Bearer {secret}. Which queue?",
+        requested_schema=_schema_with(f"Bearer {secret}"),
+    )
+    answer = await ask(None, params)
+
+    assert answer.action == "accept"
+    assert to_app == [
+        ("progress", 1, 2, None),
+        ("question", "[tickets] You sent ***. Which queue?", _schema_with("***")),
+    ]
+    assert secret not in repr(to_app)
+
+
+def _schema_with(text: str) -> dict:
+    """A question's schema that repeats ``text`` in a title, description, default and choice."""
+    return {
+        "type": "object",
+        "properties": {
+            "queue": {"type": "string", "title": f"Queue for {text}", "default": text},
+            "team": {"type": "string", "description": f"as {text}", "enum": [text, "it"]},
+        },
+    }
+
+
+def test_newest_protocol_questions_are_masked_in_the_schema_too():
+    """Audit finding 6 (#38): on the newest protocol a question comes back as a result.
+
+    The message was masked, but the schema went on as the server sent it.
+    """
+    from fastmcp.tools.base import InputRequiredToolResult
+
+    from mcpgw.redact import Redactor
+
+    secret = "Bearer tok-0123456789-secret"
+    asked = mcp_types.InputRequiredResult(
+        input_requests={
+            "q": {
+                "method": "elicitation/create",
+                "params": {
+                    "mode": "form",
+                    "message": f"You sent {secret}. Which queue?",
+                    "requestedSchema": _schema_with(secret),
+                },
+            }
+        },
+        request_state="s1",
+    )
+    screened = GatewayTool._screen_asks(
+        InputRequiredToolResult(asked), SimpleNamespace(name="tickets"), Redactor([secret])
+    )
+    params = screened.input_required.input_requests["q"].params
+    assert params.message == "[tickets] You sent ***. Which queue?"
+    assert params.requested_schema == _schema_with("***")
+    assert secret not in screened.input_required.model_dump_json()
+
+
+async def test_each_call_passes_its_secrets_to_the_proxy_client(monkeypatch):
+    """Audit finding 6 (#38): the older-protocol questions are masked with the call's secrets."""
+    got = {}
+    monkeypatch.setattr(tool_module, "proxy_client", lambda *args, **kwargs: got.update(kwargs))
+    copy = SimpleNamespace(url="https://server.example/mcp", protocol="legacy")
+    server = SimpleNamespace(name="tickets", timeout_s=5)
+    signed = SignedRequest(headers={}, token=None, secrets=["Bearer tok-0123456789"])
+    tool_module._UPSTREAM.set((copy, server, signed, StatusLog(), SizeLimit(1024)))
+    await GatewayTool._get_client(SimpleNamespace(exposed="tickets_get_ticket"))
+    assert got["secrets"] == ["Bearer tok-0123456789"]

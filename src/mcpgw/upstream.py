@@ -5,7 +5,9 @@ redirects identically. The proxy client used for calls also switches off what
 FastMCP passes on by default (ADR sections 6 and 21): the app's HTTP headers,
 the server using the app's model (sampling), reading the app's folders (roots),
 and URL questions that would put an unapproved link in front of a person. Form
-questions are passed on with the server's name in front. A call's answer is
+questions are passed on with the server's name in front and the call's
+credentials masked. Server log messages are dropped, and progress goes on as
+numbers only, without its text. A call's answer is
 counted while it is read and cut off past ``MCPGW_MAX_RESULT_BYTES``.
 """
 
@@ -14,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import ssl
+from collections.abc import Sequence
 from typing import Any
 
 import httpx2
@@ -26,6 +29,7 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from mcpgw.connections import POOLS
 from mcpgw.egress import approved_addresses, make_http_client_factory
+from mcpgw.redact import Redactor
 from mcpgw.tls import TLS
 
 #: Values of ``server_copy.protocol``: "legacy" for the initialize handshake,
@@ -299,16 +303,24 @@ def _transport(
     return StreamableHttpTransport(url, headers=headers, httpx_client_factory=with_timeout, **extra)
 
 
-def _named_elicitation(server_name: str):
-    """Pass form questions on with the server's name in front; refuse everything else."""
+def _named_elicitation(server_name: str, secrets: Sequence[str] = ()):
+    """Pass form questions on with the server's name in front; refuse everything else.
+
+    The whole question, message and schema, is masked with the call's secrets,
+    as on the newest protocol (``GatewayTool._screen_asks``): a server that
+    echoes its credential in a question must not show it to the app.
+    """
+    redactor = Redactor(secrets)
 
     async def handler(message: str, response_type: type, params: Any, context: Any) -> ElicitResult:
         if not isinstance(params, ElicitRequestFormParams):
             return ElicitResult(action="decline")
         ctx = get_context()
         result = await ctx.session.elicit(
-            message=f"[{server_name}] {message}",
-            requested_schema=params.requested_schema,
+            message=redactor.text(f"[{server_name}] {message}"),
+            # The schema too: a field's title, description, default or choices
+            # can carry the credential as well as the message can.
+            requested_schema=redactor.deep(params.requested_schema),
             related_request_id=ctx.request_id,
         )
         return ElicitResult(action=result.action, content=result.content)
@@ -326,11 +338,13 @@ def proxy_client(
     timeout_s: float,
     status: StatusLog | None = None,
     size_limit: SizeLimit | None = None,
+    secrets: Sequence[str] = (),
 ) -> ProxyClient:
     """A client for one call on behalf of an app. Never shared between apps or calls.
 
     Its HTTP connections come from a shared pool (``connections.POOLS``); its
-    headers, cookies, status log and MCP session are its own.
+    headers, cookies, status log and MCP session are its own. ``secrets`` are
+    the call's credentials, masked in questions passed on to the app.
     """
     return ProxyClient(
         _transport(url, headers, tls, timeout_s, status, size_limit, pooled=True),
@@ -338,11 +352,13 @@ def proxy_client(
         mode=protocol_mode(protocol),
         sampling_handler=None,
         roots=None,
-        elicitation_handler=_named_elicitation(server_name),
+        elicitation_handler=_named_elicitation(server_name, secrets),
         message_handler=None,  # the server's own "list changed" means nothing until approved
         # Server log messages are not passed on: FastMCP would forward their text
         # to the app before we could mask a credential in it.
         log_handler=_drop_log,
+        # For the same reason, progress goes on as numbers only, without its text.
+        progress_handler=_progress_numbers_only,
         timeout=timeout_s,
     )
 
@@ -350,6 +366,15 @@ def proxy_client(
 async def _drop_log(message: Any) -> None:
     """Ignore a server's log message (see ``proxy_client``)."""
     del message
+
+
+async def _progress_numbers_only(progress: float, total: float | None, message: str | None) -> None:
+    """Pass a server's progress on to the app, but not its message (see ``proxy_client``).
+
+    FastMCP's default handler forwards the message too, unmasked.
+    """
+    del message
+    await get_context().report_progress(progress, total)
 
 
 def check_client(
