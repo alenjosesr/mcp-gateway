@@ -99,6 +99,18 @@ token service) and `docs` (a fixed API key).
 
 Port 8080 taken? `MCPGW_HTTP_PORT=8090 make up`.
 
+**A second copy.** The compose file names its stack `mcp-gateway`, so `make up`
+or `make demo` in a second clone on the same computer takes over the first
+one's containers and data. Give the second copy its own name and ports:
+
+```sh
+export COMPOSE_PROJECT_NAME=mcp-gateway-2 SAMPLE_TOKENS_PORT=9100 SAMPLE_TICKETS_PORT=9101
+MCPGW_HTTP_PORT=8180 make up     # make demo takes DEMO_PORT=8180 instead
+```
+
+`make demo` also builds the images; set `MCPGW_IMAGE` and `MCPGW_SAMPLES_IMAGE`
+too if the two clones hold different code.
+
 Connect Claude Code with the key from the *Apps* page:
 
 ```sh
