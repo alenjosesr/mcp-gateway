@@ -132,6 +132,11 @@ jobs:
           sys.path.insert(0, "/app/samples")
           import docs, key_secret, tickets, tokens, traffic
           print("samples import")'
+      # The same SBOM the publish job signs: one that is too big to sign fails
+      # here, on the pull request, not after the tag.
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - name: Make the SBOM and check its size
+        run: .github/sbom.sh "docker:$IMAGE" "$RUNNER_TEMP/sbom.spdx.json"
 
   publish:
     name: Publish ${{ matrix.image }}
@@ -246,7 +251,7 @@ jobs:
           for arch in amd64 arm64; do
             digest=$(docker buildx imagetools inspect --raw "$NAME@$DIGEST" |
               jq -er --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest')
-            syft scan "registry:$NAME@$digest" -o "spdx-json=sbom-$arch.spdx.json"
+            .github/sbom.sh "registry:$NAME@$digest" "sbom-$arch.spdx.json"
             .github/retry.sh cosign attest --yes --type spdxjson --predicate "sbom-$arch.spdx.json" "$NAME@$digest"
             echo "- linux/$arch \`$digest\`: signed, SBOM attached" >> "$GITHUB_STEP_SUMMARY"
           done
