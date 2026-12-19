@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject, type ThHTMLAttributes, type TdHTMLAttributes } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject, type ThHTMLAttributes, type TdHTMLAttributes } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { cx } from "./ui/primitives";
+import { useReducedMotion } from "./ui/icons";
 
 /**
  * Dense, readable tables. Rows never blur; only the panel around them does.
@@ -108,4 +110,38 @@ export function Td({ children, className, primary, actions, ...rest }: TdHTMLAtt
       <div className="td-value">{children}</div>
     </td>
   );
+}
+
+/**
+ * A row deleted from a list leaves visibly: `exit(key)` marks it (give the row
+ * the `row-out` class while `leaving(key)`), it slides out and fades, and then
+ * it is dropped from the cached list and the list is fetched again. With
+ * reduced motion it goes at once.
+ */
+export function useRowExit<T>(queryKey: readonly unknown[], keyOf: (row: T) => string) {
+  const queryClient = useQueryClient();
+  const reduced = useReducedMotion();
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
+  const keyRef = useRef({ queryKey, keyOf });
+  keyRef.current = { queryKey, keyOf };
+  const exit = useCallback(
+    (key: string) => {
+      setGone((g) => new Set(g).add(key));
+      window.setTimeout(
+        () => {
+          const { queryKey: qk, keyOf: k } = keyRef.current;
+          queryClient.setQueryData<T[]>(qk, (rows) => rows?.filter((r) => k(r) !== key));
+          setGone((g) => {
+            const next = new Set(g);
+            next.delete(key);
+            return next;
+          });
+          queryClient.invalidateQueries({ queryKey: qk });
+        },
+        reduced ? 0 : 320,
+      );
+    },
+    [queryClient, reduced],
+  );
+  return { leaving: (key: string) => gone.has(key), exit };
 }

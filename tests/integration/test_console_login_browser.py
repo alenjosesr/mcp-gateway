@@ -103,9 +103,11 @@ def test_viewer_sees_everything_and_can_change_nothing(chrome, stack, keycloak):
         expect(page.get_by_role("link", name="tickets")).to_be_visible()
         expect(page.get_by_role("link", name="Add a server")).to_have_count(0)
         page.goto(stack.url() + "/servers/tickets")
-        delete = page.get_by_role("button", name="Delete")
-        expect(delete).to_have_attribute("aria-disabled", "true")
-        expect(delete).to_have_attribute("title", "Viewers can't change this")
+        # The header button and the one in the danger zone at the foot of the page.
+        for name in ("Delete", "Delete this server…"):
+            delete = page.get_by_role("button", name=name, exact=True)
+            expect(delete).to_have_attribute("aria-disabled", "true")
+            expect(delete).to_have_attribute("title", "Viewers can't change this")
         expect(page.get_by_role("switch", name="tickets switched on")).to_have_attribute(
             "aria-disabled", "true"
         )
