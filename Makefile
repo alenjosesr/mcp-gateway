@@ -5,16 +5,19 @@ COMPOSE ?= $(CONTAINER) compose
 # Image names; change them to build and test two versions side by side.
 export MCPGW_IMAGE ?= localhost/mcp-gateway:dev
 export MCPGW_SAMPLES_IMAGE ?= localhost/mcp-gateway-samples:dev
+# Local manifest lists that `make image-multiarch` fills; never pushed.
+MULTIARCH_IMAGE ?= localhost/mcp-gateway:multiarch
+MULTIARCH_SAMPLES_IMAGE ?= localhost/mcp-gateway-samples:multiarch
 DEMO_PORT ?= 8080
 E2E_ENV := MCPGW_HTTP_PORT=18080 MCPGW_HTTP_PORT_2=18082 SAMPLE_TOKENS_PORT=19000 \
            SAMPLE_TICKETS_PORT=19001 SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-e2e
 UI_E2E_ENV := MCPGW_HTTP_PORT=28080 SAMPLE_TOKENS_PORT=29000 SAMPLE_TICKETS_PORT=29001 \
               SAMPLE_TEST_HOOKS=1 COMPOSE_PROJECT_NAME=mcpgw-ui-e2e
 
-.PHONY: help install lint test ui api-types image up demo down logs admin-link e2e up-e2e down-e2e ui-e2e
+.PHONY: help install lint test ui api-types image image-multiarch up demo down logs admin-link e2e up-e2e down-e2e ui-e2e
 
 help:  ## List the commands
-	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
 install:  ## Install Python and UI dependencies
 	uv sync
@@ -36,6 +39,12 @@ api-types:  ## Regenerate ui/src/api/schema.d.ts from the API (CI checks it matc
 image:  ## Build the gateway and samples images
 	$(CONTAINER) build -f Containerfile -t $(MCPGW_IMAGE) --target runtime .
 	$(CONTAINER) build -f Containerfile -t $(MCPGW_SAMPLES_IMAGE) --target samples .
+
+image-multiarch:  ## Both images for amd64 and arm64 as local manifest lists (Podman; one arch emulated; no push)
+	podman manifest rm $(MULTIARCH_IMAGE) 2>/dev/null || true
+	podman build -f Containerfile --platform linux/amd64,linux/arm64 --manifest $(MULTIARCH_IMAGE) --target runtime .
+	podman manifest rm $(MULTIARCH_SAMPLES_IMAGE) 2>/dev/null || true
+	podman build -f Containerfile --platform linux/amd64,linux/arm64 --manifest $(MULTIARCH_SAMPLES_IMAGE) --target samples .
 
 up:  ## Start the local setup (gateway, Postgres, two sample servers)
 	$(COMPOSE) up -d --build

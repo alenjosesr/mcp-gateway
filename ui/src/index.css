@@ -298,6 +298,22 @@ pre,
   .table-cards td[data-actions] {
     padding-top: 0.4rem;
   }
+  /* A row's "⋯" menu sits in the card's top right corner, beside its title. */
+  .table-cards tr:has(> td[data-row-menu]) {
+    position: relative;
+  }
+  .table-cards td[data-row-menu] {
+    position: absolute;
+    top: 0.45rem;
+    right: 0.5rem;
+    display: block;
+  }
+  .table-cards td[data-row-menu]::before {
+    content: none;
+  }
+  .table-cards tr:has(> td[data-row-menu]) td[data-primary] {
+    padding-right: 3rem;
+  }
   /* A column hidden on narrow screens stays hidden on a card. */
   .table-cards td.hidden {
     display: none;
@@ -681,6 +697,374 @@ html:has(dialog.drawer[open]) {
   overflow: hidden;
 }
 
+
+/* ---------- In-icon motion (components/ui/icons.tsx) ----------
+   An icon's parts move when an `icon-host` around it is hovered or has keyboard
+   focus, and once while the icon has data-play (its page just opened). Each is
+   one short ease-out gesture that ends where it started, so nothing waits for it. */
+.ia * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.icon-host:hover .ia-overview .i-bar,
+.icon-host:focus-visible .ia-overview .i-bar,
+.ia-overview[data-play] .i-bar {
+  transform-origin: bottom;
+  animation: ic-rise 0.42s var(--ease-out) backwards;
+}
+.ia-overview .i-bar:nth-of-type(2) { animation-delay: 50ms !important; }
+.ia-overview .i-bar:nth-of-type(3) { animation-delay: 100ms !important; }
+@keyframes ic-rise {
+  from { transform: scaleY(0.2); }
+}
+.icon-host:hover .ia-servers .i-light,
+.icon-host:focus-visible .ia-servers .i-light,
+.ia-servers[data-play] .i-light {
+  animation: ic-blink 0.36s ease-out;
+}
+.ia-servers .i-light:nth-of-type(2) { animation-delay: 90ms !important; }
+@keyframes ic-blink {
+  40% { opacity: 0.1; }
+}
+.ia .i-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+.icon-host:hover .ia .i-draw,
+.icon-host:focus-visible .ia .i-draw,
+.ia[data-play] .i-draw {
+  animation: ic-draw 0.42s var(--ease-out) backwards;
+}
+@keyframes ic-draw {
+  from { stroke-dashoffset: 1; }
+}
+.icon-host:hover .ia-tools .i-turn,
+.icon-host:focus-visible .ia-tools .i-turn,
+.ia-tools[data-play] .i-turn {
+  animation: ic-wrench 0.42s var(--ease-out);
+}
+@keyframes ic-wrench {
+  45% { transform: rotate(-20deg); }
+}
+/* The four tiles step once round the grid, clockwise. */
+.ia-apps .i-tile:nth-of-type(1) { --tx: 1.5px; --ty: 0px; }
+.ia-apps .i-tile:nth-of-type(2) { --tx: 0px; --ty: 1.5px; }
+.ia-apps .i-tile:nth-of-type(3) { --tx: -1.5px; --ty: 0px; }
+.ia-apps .i-tile:nth-of-type(4) { --tx: 0px; --ty: -1.5px; }
+.icon-host:hover .ia-apps .i-tile,
+.icon-host:focus-visible .ia-apps .i-tile,
+.ia-apps[data-play] .i-tile {
+  animation: ic-shift 0.4s var(--ease-out);
+}
+@keyframes ic-shift {
+  45% { transform: translate(var(--tx), var(--ty)); }
+}
+/* The key turns in its lock: round the centre of its head. */
+.ia-signins .i-key {
+  transform-box: view-box;
+  transform-origin: 7px 8px;
+}
+.icon-host:hover .ia-signins .i-key,
+.icon-host:focus-visible .ia-signins .i-key,
+.ia-signins[data-play] .i-key {
+  animation: ic-key 0.44s var(--ease-out);
+}
+@keyframes ic-key {
+  45% { transform: rotate(-28deg); }
+}
+.icon-host:hover .ia .i-nudge,
+.icon-host:focus-visible .ia .i-nudge,
+.ia[data-play] .i-nudge {
+  animation: ic-nudge 0.32s var(--ease-out);
+}
+@keyframes ic-nudge {
+  40% { transform: translateX(2px); }
+}
+/* An eighth of a turn: the gear's teeth land where they began. */
+.ia-settings .i-gear {
+  transform-box: view-box;
+  transform-origin: 10px 10px;
+}
+.icon-host:hover .ia-settings .i-gear,
+.icon-host:focus-visible .ia-settings .i-gear,
+.ia-settings[data-play] .i-gear {
+  animation: ic-gear 0.45s var(--ease-out);
+}
+@keyframes ic-gear {
+  from { transform: rotate(-45deg); }
+}
+.icon-host:hover .ia-more .i-dot,
+.icon-host:focus-visible .ia-more .i-dot,
+.icon-host[aria-expanded="true"] .ia-more .i-dot {
+  animation: ic-wave 0.36s var(--ease-out);
+}
+.ia-more .i-dot:nth-of-type(2) { animation-delay: 45ms !important; }
+.ia-more .i-dot:nth-of-type(3) { animation-delay: 90ms !important; }
+@keyframes ic-wave {
+  40% { transform: translateY(-1.5px); }
+}
+.icon-host:hover .ia-open .i-out,
+.icon-host:focus-visible .ia-open .i-out {
+  animation: ic-out 0.34s var(--ease-out);
+}
+@keyframes ic-out {
+  40% { transform: translate(1.5px, -1.5px); }
+}
+/* The bin's lid lifts and tips. */
+.ia-trash .i-lid {
+  transform-box: view-box;
+  transform-origin: 15px 5.5px;
+}
+.icon-host:hover .ia-trash .i-lid,
+.icon-host:focus-visible .ia-trash .i-lid {
+  animation: ic-lid 0.4s var(--ease-out);
+}
+@keyframes ic-lid {
+  45% { transform: translateY(-1.5px) rotate(10deg); }
+}
+
+/* Theme glyph: the chosen one turns in, the others turn and shrink away. */
+.theme-glyph g {
+  transform-box: view-box;
+  transform-origin: 10px 10px;
+}
+.theme-glyph g[data-show="false"] {
+  opacity: 0;
+  transform: rotate(-60deg) scale(0.4);
+}
+.theme-glyph.morph g {
+  transition:
+    opacity 0.3s var(--ease-out),
+    transform 0.42s var(--ease-out);
+}
+
+/* Copy: the sheets shrink away and a tick draws in (CopyButton). */
+.copy-sheets {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.copy-tick {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+[data-copied] .copy-sheets {
+  opacity: 0;
+  transform: scale(0.6);
+}
+[data-copied] .copy-tick {
+  stroke-dashoffset: 0;
+}
+.copy-glyph.morph .copy-sheets {
+  transition:
+    opacity 0.2s,
+    transform 0.25s var(--ease-out);
+}
+.copy-glyph.morph .copy-tick {
+  transition: stroke-dashoffset 0.3s var(--ease-out);
+}
+
+/* A dot that breathes: being checked, or waiting for something. */
+.dot.breathe {
+  animation: breathe 1.8s ease-in-out infinite;
+}
+@keyframes breathe {
+  50% {
+    transform: scale(0.7);
+    opacity: 0.45;
+  }
+}
+
+/* ---------- Switch (primitives.tsx) ----------
+   Track 44 × 24; the accent fills it from behind the thumb as the thumb slides.
+   The thumb's dot becomes a tick; a padlock when it can't be used. */
+.switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  width: 44px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-2);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+[data-theme="light"] .switch {
+  box-shadow: inset 0 1px 2px rgb(20 40 20 / 0.12);
+}
+/* A 44 px tall target on touch screens, without a bigger switch. */
+@media (pointer: coarse) {
+  .switch::before {
+    content: "";
+    position: absolute;
+    inset: -11px -1px;
+  }
+}
+.switch:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.switch-fill {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, #fff), var(--accent));
+  clip-path: inset(0 calc(100% - 24px) 0 0 round 999px);
+  opacity: 0;
+}
+.switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.18);
+}
+.switch-glyph {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  overflow: visible;
+}
+.sw-dot {
+  fill: currentColor;
+  stroke: none;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.sw-tick {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.switch[aria-checked="true"] {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent),
+    0 0 18px -4px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+/* The glow is a dark-room thing; on paper, a plain filled track. */
+[data-theme="light"] .switch[aria-checked="true"] {
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.18);
+}
+.switch[aria-checked="true"] .switch-fill {
+  clip-path: inset(0 0 0 0 round 999px);
+  opacity: 1;
+}
+.switch[aria-checked="true"] .switch-thumb {
+  transform: translateX(20px);
+  background: var(--on-accent);
+  color: var(--accent);
+}
+.switch[aria-checked="true"] .sw-dot {
+  transform: scale(0);
+  opacity: 0;
+}
+.switch[aria-checked="true"] .sw-tick {
+  stroke-dashoffset: 0;
+}
+/* Pressed: the thumb squashes towards where it is going. */
+.switch:active:not(:disabled, [aria-disabled="true"], [data-busy]) .switch-thumb {
+  width: 22px;
+}
+.switch[aria-checked="true"]:active:not(:disabled, [aria-disabled="true"], [data-busy]) .switch-thumb {
+  transform: translateX(16px);
+}
+.switch-anim .switch-fill {
+  transition:
+    clip-path 0.34s var(--ease-out),
+    opacity 0.2s var(--ease-out);
+}
+.switch-anim .switch-thumb {
+  transition:
+    transform 0.32s var(--ease-out),
+    width 0.16s var(--ease-out),
+    background-color 0.25s,
+    color 0.25s;
+}
+.switch-anim {
+  transition:
+    border-color 0.25s,
+    box-shadow 0.3s var(--ease-out);
+}
+.switch-anim .sw-dot {
+  transition:
+    transform 0.2s var(--ease-out),
+    opacity 0.16s;
+}
+.switch-anim .sw-tick {
+  transition: stroke-dashoffset 0.3s var(--ease-out) 0.1s;
+}
+/* Saving: a ring turns inside the thumb. */
+.switch[data-busy] {
+  cursor: progress;
+}
+.switch[data-busy] .switch-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: inherit;
+  background: conic-gradient(from 0deg, transparent 0 45%, currentColor 90%, transparent 100%);
+  -webkit-mask: radial-gradient(circle, transparent 5.5px, #000 6px);
+  mask: radial-gradient(circle, transparent 5.5px, #000 6px);
+  opacity: 0.85;
+}
+.switch-anim[data-busy] .switch-thumb::after {
+  animation: sw-busy 0.8s linear infinite;
+}
+@keyframes sw-busy {
+  to {
+    transform: rotate(1turn);
+  }
+}
+/* Can't be used (disabled, or a viewer): dimmed, padlock in the thumb. */
+.switch:disabled,
+.switch[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.switch[data-locked][aria-checked="true"] {
+  box-shadow: none;
+}
+
+/* ---------- Menus (overlay.tsx, Menu) ---------- */
+.menu-pop {
+  animation: menu-in 0.16s var(--ease-out) backwards;
+  transform-origin: top right;
+}
+.menu-pop[data-above] {
+  transform-origin: bottom right;
+}
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+/* A deleted row slides out and fades before the list drops it (Table.tsx, useRowExit). */
+.stagger > .row-out,
+.row-out {
+  animation: row-out 0.32s var(--ease-out) forwards;
+  pointer-events: none;
+}
+@keyframes row-out {
+  to {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
 /* Reduced motion: no drift, no big movement, only opacity changes. */
 @media (prefers-reduced-motion: reduce) {
   .glow span {
@@ -697,9 +1081,26 @@ html:has(dialog.drawer[open]) {
   .burst::before,
   .burst::after,
   .dot.pulse::after,
+  .dot.breathe,
   .shimmer,
-  .chart-reveal {
+  .chart-reveal,
+  .spinner,
+  .ia *,
+  .switch-thumb::after,
+  .menu-pop,
+  .row-out {
     animation: none !important;
+  }
+  /* The icons, the switch and the copy tick change state at once. */
+  .theme-glyph g,
+  .copy-glyph *,
+  .switch,
+  .switch * {
+    animation: none !important;
+    transition: none !important;
+  }
+  .row-out {
+    opacity: 0;
   }
   .tick path {
     animation: none !important;

@@ -1,18 +1,26 @@
 /** Servers: what do we have, does it work, who owns it? */
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { get } from "../api/client";
-import type { ServerSummary } from "../api/types";
+import { ApiError, enc, get, patch, post } from "../api/client";
+import type { ServerSummary, TestOut } from "../api/types";
+import { DeleteServerDialog } from "../components/DeleteServer";
 import { Empty, ErrorBox, PageHeader, ServerStatus } from "../components/ui/feedback";
-import { Badge, ButtonLink, LoadingRows, Panel } from "../components/ui/primitives";
-import { Table, Td, Th } from "../components/Table";
+import { Menu, useToast, type MenuItem } from "../components/ui/overlay";
+import { Badge, ButtonLink, cx, LoadingRows, Panel } from "../components/ui/primitives";
+import { Table, Td, Th, useRowExit } from "../components/Table";
 import { ago } from "../lib/format";
 import { LIVE } from "../lib/live";
+import { useCanEdit, VIEWER_HINT } from "../lib/role";
 import { TYPE_LABELS } from "../lib/schemaForm";
-import { PrunedBadge, SourceBadge } from "../components/SourceBadge";
+import { canDelete, PrunedBadge, SourceBadge, switchState } from "../components/SourceBadge";
+
+const KEY = ["servers"] as const;
 
 export function ServersPage() {
-  const servers = useQuery({ queryKey: ["servers"], queryFn: () => get<ServerSummary[]>("/api/servers"), refetchInterval: LIVE });
+  const servers = useQuery({ queryKey: KEY, queryFn: () => get<ServerSummary[]>("/api/servers"), refetchInterval: LIVE });
+  const [deleting, setDeleting] = useState<ServerSummary | null>(null);
+  const rows = useRowExit<ServerSummary>(KEY, (s) => s.name);
   return (
     <>
       <PageHeader
@@ -41,11 +49,14 @@ export function ServersPage() {
                 <Th>Tools</Th>
                 <Th>Owner</Th>
                 <Th>Checked</Th>
+                <Th cardLabel="" className="w-px">
+                  <span className="visually-hidden">Actions</span>
+                </Th>
               </tr>
             </thead>
             <tbody className="stagger">
               {servers.data?.map((s, i) => (
-                <tr key={s.name} style={{ ["--i" as string]: i }} className="hover:bg-[var(--row-hover)]">
+                <tr key={s.name} style={{ ["--i" as string]: i }} className={cx("hover:bg-[var(--row-hover)]", rows.leaving(s.name) && "row-out")}>
                   <Td primary>
                     <Link to={`/servers/${s.name}`} className="font-mono font-medium text-ink hover:text-accent-ink hover:underline">
                       {s.name}
@@ -90,12 +101,82 @@ export function ServersPage() {
                       {ago(s.last_check_at)}
                     </span>
                   </Td>
+                  <Td data-row-menu className="py-2 text-right">
+                    <ServerActions s={s} onDelete={() => setDeleting(s)} />
+                  </Td>
                 </tr>
               ))}
             </tbody>
           </Table>
         )}
       </Panel>
+      <DeleteServerDialog server={deleting} open={!!deleting} onClose={() => setDeleting(null)} onDeleted={rows.exit} />
     </>
   );
+}
+
+/**
+ * The "⋯" menu of one server: open it, test it, switch it on or off, delete it
+ * (or, for a draft, continue or discard it). What a viewer or a file entry
+ * can't do stays in the menu, dimmed, with the reason.
+ */
+function ServerActions({ s, onDelete }: { s: ServerSummary; onDelete: () => void }) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const canEdit = useCanEdit();
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: KEY }),
+      queryClient.invalidateQueries({ queryKey: ["server", s.name] }),
+      queryClient.invalidateQueries({ queryKey: ["overview"] }),
+    ]);
+  const test = useMutation({
+    mutationFn: () => post<TestOut>(`/api/servers/${enc(s.name)}/test`),
+    onSuccess: (r) => {
+      const failed = r.steps.find((step) => !step.ok);
+      if (failed) toast(`Testing ${s.name} failed: ${failed.text}${failed.hint ? `\n${failed.hint}` : ""}`, "bad");
+      else toast(`${s.name} works: ${r.steps.length} check${r.steps.length === 1 ? "" : "s"} passed.`);
+    },
+    onError: (e) => toast(`Testing ${s.name} didn't work: ${e instanceof ApiError ? e.detail : String(e)}`, "bad"),
+    onSettled: refresh,
+  });
+  const setState = useMutation({
+    mutationFn: (state: "on" | "off") => patch(`/api/servers/${enc(s.name)}`, { state }),
+    onSuccess: (_, state) => {
+      toast(state === "on" ? `${s.name} is switched on.` : `${s.name} is switched off. Apps can't call it.`);
+      return refresh();
+    },
+    onError: (e) => toast(`Switching ${s.name} didn't work: ${e instanceof ApiError ? e.detail : String(e)}`, "bad"),
+  });
+  const locked = canEdit ? undefined : VIEWER_HINT;
+  const draft = s.state === "draft";
+  const deletable = canDelete(s.source, s.state);
+  const toggle = switchState(s.source, s.state);
+  const on = s.state === "on";
+  const items: MenuItem[] = draft
+    ? [
+        { label: "Continue setup", icon: "continue", to: `/servers/new?continue=${enc(s.name)}`, disabled: !canEdit, hint: locked },
+        { label: "Discard draft…", icon: "trash", danger: true, separated: true, onSelect: onDelete, disabled: !canEdit, hint: locked },
+      ]
+    : [
+        { label: "Open", icon: "open", to: `/servers/${enc(s.name)}` },
+        { label: "Test", icon: "test", onSelect: () => test.mutate(), disabled: !canEdit || test.isPending, hint: locked },
+        {
+          label: on ? "Switch off" : "Switch on",
+          icon: "power",
+          onSelect: () => setState.mutate(on ? "off" : "on"),
+          disabled: !canEdit || !toggle.canSwitch || setState.isPending,
+          hint: locked ?? toggle.why,
+        },
+        {
+          label: "Delete…",
+          icon: "trash",
+          danger: true,
+          separated: true,
+          onSelect: onDelete,
+          disabled: !canEdit || !deletable.ok,
+          hint: locked ?? deletable.why,
+        },
+      ];
+  return <Menu label={`Actions for ${s.name}`} items={items} busy={test.isPending || setState.isPending} />;
 }
