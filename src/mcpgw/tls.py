@@ -61,6 +61,9 @@ def _load_client_certificate(context: ssl.SSLContext, cert_pem: str, key_pem: st
         serialization.PrivateFormat.PKCS8,
         serialization.BestAvailableEncryption(password),
     )
+    # Needs a writable /tmp, also with a read-only root filesystem: an emptyDir
+    # in deploy/base/gateway.yaml and control.yaml, and a tmpfs in compose.yaml
+    # (tests/unit/test_deploy.py checks both). Without it every mTLS call fails.
     with tempfile.TemporaryDirectory(prefix="mcpgw-tls-") as folder:
         cert_file, key_file = Path(folder, "cert.pem"), Path(folder, "key.pem")
         cert_file.write_text(cert_pem)
