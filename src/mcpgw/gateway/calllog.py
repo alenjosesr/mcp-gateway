@@ -275,9 +275,10 @@ class CallLogWriter:
             )
 
     def _put_back(self, batch: list[CallRecord], keys: set[uuid.UUID]) -> None:
-        """Put rows back in front of newer ones; the deque drops the oldest if full."""
-        room = MAX_WAITING - len(self.waiting)
-        self.waiting.extendleft(reversed(batch[-room:] if room > 0 else []))
+        """Put rows back in front of newer ones; the oldest that don't fit are dropped."""
+        room = max(0, MAX_WAITING - len(self.waiting))
+        self.dropped += max(0, len(batch) - room)  # counted, like any row that is dropped (#48)
+        self.waiting.extendleft(reversed(batch[-room:] if room else []))
         self._used_keys |= keys
 
     async def _write_one_by_one(self, batch: list[CallRecord], keys: set[uuid.UUID]) -> None:
@@ -301,9 +302,14 @@ class CallLogWriter:
                 stats: dict[tuple, _Minute] = {}
                 for r in batch:
                     minute = r.ts.replace(second=0, microsecond=0)
-                    k = (minute, r.app or "", r.server or "", r.tool or "", r.result)
+                    # A name the app made up isn't a stats row of its own, as in the
+                    # metrics: random names would add rows without limit (#49).
+                    tool = "" if r.result == "unknown_tool" else r.tool or ""
+                    k = (minute, r.app or "", r.server or "", tool, r.result)
                     stats.setdefault(k, _Minute()).add(r.duration_ms)
-                for (minute, app, server, tool, result), m in stats.items():
+                # In key order, so two copies lock the same rows in the same order
+                # and can't deadlock each other (#41).
+                for (minute, app, server, tool, result), m in sorted(stats.items()):
                     stmt = insert(CallStats).values(
                         minute=minute,
                         app=app,

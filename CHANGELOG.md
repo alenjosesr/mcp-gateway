@@ -4,6 +4,25 @@ What changed in each release. The design behind each one is in
 [ADR 0001](docs/adr/0001-mcp-gateway-and-registry.md), section 23, and what
 went wrong while building it is in the [build log](docs/build-log.md).
 
+## Unreleased
+
+### Fixes
+
+- **Health checks keep `mcpgw propose` proposals.** When a tool's live
+  version was still waiting for review, the next tools check deleted the
+  proposal for it. ([#39](https://github.com/alenjosesr/mcp-gateway/issues/39))
+- **Broken drafts no longer hide an outage.** Failing draft servers counted
+  towards "most servers fail together", so a real outage wasn't marked down
+  and a false alert went out. ([#40](https://github.com/alenjosesr/mcp-gateway/issues/40))
+- **No deadlocks between copies writing call stats.** Each copy now updates
+  the per-minute rows in the same order. ([#41](https://github.com/alenjosesr/mcp-gateway/issues/41))
+- **Activity rows lost in a database outage are counted.**
+  `mcpgw.call_log.dropped` now includes rows that no longer fit after a
+  failed write. ([#48](https://github.com/alenjosesr/mcp-gateway/issues/48))
+- **Made-up tool names don't fill the stats table.** Calls to unknown tools
+  are counted under an empty tool name, as in the metrics; the call log
+  still has the name. ([#49](https://github.com/alenjosesr/mcp-gateway/issues/49))
+
 ## 2.0.1 (2026-12-19)
 
 ### Fixes
