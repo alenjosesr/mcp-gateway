@@ -13,6 +13,11 @@ went wrong while building it is in the [build log](docs/build-log.md).
   said no rule gave it. The Tools page now counts such apps, as the context
   budget does, and Try it says "Only people in groups oncall, support get …"
   ([#44](https://github.com/alenjosesr/mcp-gateway/issues/44)).
+- **The sidebar's approvals badge asks for a count.** Every console tab
+  downloaded the whole approvals list every 5 seconds for it, which cost the
+  database a few queries per waiting tool. It now reads the new
+  `GET /api/approvals/count`
+  ([#45](https://github.com/alenjosesr/mcp-gateway/issues/45)).
 
 ## 2.0.1 (2026-12-19)
 

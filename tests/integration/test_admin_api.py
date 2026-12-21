@@ -53,6 +53,20 @@ async def test_rename_must_keep_the_server_prefix(stack, samples):
     stack.api("DELETE", "/api/servers/docs-two")
 
 
+async def test_the_sidebar_count_matches_the_approvals_list(stack, samples):
+    """The sidebar's badge reads one count instead of the whole list (#45)."""
+    stack.add_server(docs_body(samples, name="docs-counted"), approve=False, on=False)
+    waiting = stack.api("GET", "/api/approvals").json()
+    assert any(a["server"] == "docs-counted" for a in waiting)
+    r = stack.api("GET", "/api/approvals/count")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"pending": len(waiting)}
+    stack.api("DELETE", "/api/servers/docs-counted")
+    assert stack.api("GET", "/api/approvals/count").json() == {
+        "pending": len(stack.api("GET", "/api/approvals").json())
+    }
+
+
 async def test_server_can_move_to_another_sign_in_and_delete_cleans_up(stack, samples):
     stack.add_server(docs_body(samples, name="docs-moving"), approve=False, on=False)
     assert "docs-moving" in _sign_in(stack, "docs-moving-key")["used_by"]

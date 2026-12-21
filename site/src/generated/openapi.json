@@ -833,6 +833,38 @@
         ]
       }
     },
+    "/api/approvals/count": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Count Approvals",
+        "description": "How many definitions wait for review, for the console's sidebar. One count query.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "count_approvals_api_approvals_count_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Count Approvals Api Approvals Count Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/approvals": {
       "get": {
         "tags": [

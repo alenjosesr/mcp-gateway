@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from mcpgw import approvals, budget
 from mcpgw.api.deps import Editor, Session, State, Viewer
@@ -56,6 +56,15 @@ async def _taken_names(session, server_id, original_name: str) -> set[str]:
         .all()
     )
     return set(rows)
+
+
+@router.get("/approvals/count")
+async def count_approvals(session: Session, _: Viewer) -> dict:
+    """How many definitions wait for review, for the console's sidebar. One count query."""
+    pending = await session.scalar(
+        select(func.count()).select_from(ToolDefinition).where(ToolDefinition.state == "pending")
+    )
+    return {"pending": pending or 0}
 
 
 @router.get("/approvals")
