@@ -31,6 +31,12 @@ change below alters what token services receive.
   fetching them, up to 20 seconds. Now only that request waits; the others
   check tokens with the keys already held. The rate limit on fetches is
   unchanged.
+- **The README's steps for changing the encryption key are safe with several
+  copies ([#64](https://github.com/alenjosesr/mcp-gateway/issues/64)).** They
+  put the new key first in one step, so a copy not yet restarted couldn't read
+  what restarted copies wrote. They now follow the order in the ADR and the
+  backup guide: add the key at the end, restart, move it to the top, restart,
+  `mcpgw rotate-key`, then remove the old key.
 
 ## 2.0.1 (2026-12-19)
 

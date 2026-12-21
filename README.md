@@ -816,10 +816,26 @@ client certificates.
 
 ### Changing the encryption key
 
-Add the new key at the top of `MCPGW_ENCRYPTION_KEYS_FILE` and restart the
-copies (they decrypt with either key, and encrypt with the first). Then run
-`mcpgw rotate-key` to re-encrypt every stored secret with it, and remove the
-old key.
+Every key in `MCPGW_ENCRYPTION_KEYS_FILE` decrypts; the first one encrypts.
+With several copies, change the key in this order, so that no copy ever meets
+a value written with a key it doesn't have:
+
+1. Make a key with `mcpgw keygen` and add it at the **end** of the file.
+   Restart every copy. Nothing is encrypted with it yet, but every copy can
+   now read it.
+2. Move the new key to the **top**. Restart every copy again. New values are
+   now encrypted with the new key, and copies not yet restarted can still
+   read them.
+3. Run `mcpgw rotate-key` once, from any one copy, to re-encrypt every stored
+   secret and token with the new key.
+4. Remove the old key and restart every copy.
+
+With one copy, as in compose, steps 1 and 2 can be one: put the new key at
+the top and restart. With several copies, putting it at the top in one go
+means copies that haven't restarted yet can't read what the restarted ones
+write. The [backup and restore guide](https://alenjosesr.github.io/mcp-gateway/guides/backup-and-restore/#change-the-encryption-key)
+has the commands for compose and Kubernetes. Keep the old key while backups
+made before the change still exist: restoring one needs it.
 
 ## Settings
 

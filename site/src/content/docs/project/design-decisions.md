@@ -692,7 +692,7 @@ Waiting for the lock may take up to 15 seconds, longer than the token service's 
 
 The lock holds a database connection while we wait for the token service. So that a slow service can't block everything, renewals have their own pool of 5 connections, and each process sends at most one renewal per token.
 
-**Storage.** Tokens and secrets are encrypted before they reach Postgres, with `MultiFernet` from the `cryptography` library. The key comes from a file, never from the database. To change it: add the new key at the end and restart all copies, move it to the front and restart, run `mcpgw rotate-key`, then remove the old key.
+**Storage.** Tokens and secrets are encrypted before they reach Postgres, with `MultiFernet` from the `cryptography` library. The key comes from a file, never from the database. To change it: add the new key at the end and restart all copies, move it to the front and restart all copies, run `mcpgw rotate-key` once, then remove the old key and restart all copies. In this order no copy meets a value written with a key it doesn't have. With one copy the first two steps can be one; with several, a new key put first in one go means copies not yet restarted can't read what restarted copies write.
 
 **Secrets are tied to where they may be sent.** The allowed destinations are encrypted together with the secret. When a destination changes, the gateway doesn't just follow:
 
