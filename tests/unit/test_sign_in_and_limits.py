@@ -5,9 +5,12 @@ from __future__ import annotations
 import base64
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 
+import httpx2
 import pytest
 
 from mcpgw.crypto import Secret
@@ -16,7 +19,13 @@ from mcpgw.gateway.limits import LimitReached, Limits
 from mcpgw.registry.snapshot import SignInSnap
 from mcpgw.sign_in import renewal
 from mcpgw.sign_in.renewal import REVOKED_PER_MINUTE, Cached, SignInFailed, TokenKeeper
-from mcpgw.sign_in.service_token import Fetched, FetchError, build_request, read_answer
+from mcpgw.sign_in.service_token import (
+    Fetched,
+    FetchError,
+    build_request,
+    read_answer,
+    resource_urls,
+)
 from mcpgw.sign_in.store import SignInProblem, clean_secrets
 from mcpgw.sign_in.types import form_schemas, parse_settings
 
@@ -41,23 +50,68 @@ def test_unknown_settings_rejected():
         parse_settings({"type": "basic", "username": "u", "surprise": 1})
 
 
+TICKETS = "https://tickets.example/mcp"
+
+
 def test_request_shapes():
-    basic = build_request(_st(), "sec", "https://gw/mcp")
-    assert basic["auth"] is not None and basic["data"]["resource"] == "https://gw/mcp"
+    basic = build_request(_st(), "sec", [TICKETS])
+    assert basic["auth"] is not None and basic["data"]["resource"] == TICKETS
     headers = build_request(
         _st(
             send_credentials="headers", credential_names={"id": "X-Client-Id", "secret": "X-Secret"}
         ),
         "sec",
-        None,
+        [],
     )
     assert headers["headers"]["X-Secret"] == "sec" and "resource" not in headers["data"]
     as_json = build_request(
-        _st(send_credentials="json", grant_type=None, extra_fields={"scope": "a b"}), "sec", None
+        _st(send_credentials="json", grant_type=None, extra_fields={"scope": "a b"}), "sec", []
     )
     assert as_json["json"] == {"scope": "a b", "client_id": "cid", "client_secret": "sec"}
-    no_resource = build_request(_st(send_resource=False), "sec", "https://gw/mcp")
+    no_resource = build_request(_st(send_resource=False), "sec", [TICKETS])
     assert "resource" not in no_resource["data"]
+
+
+def test_resource_names_each_server_the_token_is_for():
+    """Issue #63: RFC 8707 ``resource`` is the server's canonical address, once per server."""
+    docs = "https://docs.example/mcp"
+    one = httpx2.Request(**_send(build_request(_st(), "sec", [TICKETS])))
+    assert parse_qs(one.content.decode())["resource"] == [TICKETS]
+    both = httpx2.Request(**_send(build_request(_st(), "sec", [docs, TICKETS])))
+    assert parse_qs(both.content.decode())["resource"] == [docs, TICKETS]
+    as_get = httpx2.Request(**_send(build_request(_st(method="GET"), "sec", [docs, TICKETS])))
+    assert parse_qs(as_get.url.query.decode())["resource"] == [docs, TICKETS]
+    # A token service that wants another value keeps its override.
+    other = build_request(_st(extra_fields={"resource": "api://tickets"}), "sec", [TICKETS])
+    assert other["data"]["resource"] == "api://tickets"
+    assert resource_urls(["HTTPS://Tickets.Example:443/mcp/?x=1", TICKETS]) == [TICKETS]
+
+
+def _send(request: dict) -> dict:
+    """``build_request``'s arguments for ``httpx2.Request``, which takes no ``auth``."""
+    return {k: v for k, v in request.items() if k != "auth"}
+
+
+async def test_tokens_are_fetched_for_the_servers_using_the_sign_in(monkeypatch):
+    """Issue #63: the token service hears the servers' addresses, not the gateway's /mcp."""
+    asked = []
+
+    async def check_url(url, hosts, *, local_setup):
+        pass
+
+    async def fetch_token(settings, secret, resources):
+        asked.append(resources)
+        return Fetched(Secret("t"), NOW, NOW + timedelta(minutes=10))
+
+    monkeypatch.setattr(renewal, "check_url", check_url)
+    monkeypatch.setattr(renewal, "fetch_token", fetch_token)
+    snap = replace(
+        _snap(),
+        bound={"servers": {"tickets": "https://Tickets.Example/mcp/", "gone": "https://old/mcp"}},
+        used_by=frozenset({"tickets", "docs"}),  # docs isn't confirmed yet, gone has left
+    )
+    await TokenKeeper(None, None)._fetch(snap)
+    assert asked == [[TICKETS]]
 
 
 def test_read_answer_custom_fields():
@@ -115,7 +169,7 @@ def test_read_answer_expiry_formats_from_real_token_services():
 
 async def test_unreadable_expiry_is_backed_off_not_fetched_on_every_call():
     """Audit finding 2 (#34): the failure is stored with a backoff like any failed fetch."""
-    keeper = TokenKeeper(_DatabaseAway(), vault=None, resource=None)
+    keeper = TokenKeeper(_DatabaseAway(), vault=None)
     snap = _snap()
 
     async def fetch(sign_in: SignInSnap) -> Fetched:
@@ -168,7 +222,7 @@ class _DatabaseAway:
 
 
 def _keeper_without_database(error: FetchError | None = None) -> TokenKeeper:
-    keeper = TokenKeeper(_DatabaseAway(), vault=None, resource=None)
+    keeper = TokenKeeper(_DatabaseAway(), vault=None)
 
     async def fetch(_: SignInSnap) -> Fetched:
         keeper.fetches += 1
@@ -224,7 +278,7 @@ async def test_renewals_after_a_refusal_are_capped(monkeypatch):
     """
     clock = [1000.0]
     monkeypatch.setattr(renewal, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    keeper = TokenKeeper(None, None, resource=None)
+    keeper = TokenKeeper(None, None)
 
     async def renew(sign_in: SignInSnap, refused_generation: int | None) -> Cached:
         return keeper._remember(sign_in.id, _token(refused_generation + 1))

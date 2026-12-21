@@ -9,6 +9,12 @@ There are two pools. Token renewals hold a row lock while they wait for the
 token service, so they get their own small pool (section 9) and can never use
 up the connections that calls and the UI need.
 
+TLS options in ``MCPGW_DATABASE_URL`` (``?sslmode=verify-full&sslrootcert=...``)
+reach asyncpg as a connection string of their own, ``dsn``, because SQLAlchemy
+would pass them on as keyword arguments asyncpg doesn't take
+(``settings.split_tls_options``). The ``LISTEN`` connection reads them from the
+address itself, so both kinds of connection use the same TLS settings.
+
 Postgres enforces the limits itself and answers with an error. The driver's own
 ``command_timeout`` is only the last resort, one second later: it fires when
 the server says nothing at all, which is what an outage looks like. If it fired
@@ -29,7 +35,12 @@ LOCK_TIMEOUT_MS = 15_000
 
 
 def _engine(
-    url: str, *, pool_size: int, lock_timeout_ms: int, statement_timeout_ms: int
+    url: str,
+    *,
+    tls_dsn: str | None,
+    pool_size: int,
+    lock_timeout_ms: int,
+    statement_timeout_ms: int,
 ) -> AsyncEngine:
     server_settings = {
         "application_name": "mcpgw",
@@ -37,6 +48,17 @@ def _engine(
         "lock_timeout": str(lock_timeout_ms),
         "idle_in_transaction_session_timeout": "60000",
     }
+    connect_args = {
+        "timeout": REQUEST_TIMEOUT_MS / 1000,
+        "command_timeout": statement_timeout_ms / 1000 + 1,
+        "server_settings": server_settings,
+        # Only a primary that accepts writes: after a failover we must not keep
+        # reading from the old one.
+        "target_session_attrs": "read-write",
+    }
+    if tls_dsn:
+        # The host, user and database SQLAlchemy passes win over this host-less one.
+        connect_args["dsn"] = tls_dsn
     return create_async_engine(
         url,
         pool_size=pool_size,
@@ -44,14 +66,7 @@ def _engine(
         pool_pre_ping=True,
         pool_recycle=1800,
         pool_timeout=REQUEST_TIMEOUT_MS / 1000,
-        connect_args={
-            "timeout": REQUEST_TIMEOUT_MS / 1000,
-            "command_timeout": statement_timeout_ms / 1000 + 1,
-            "server_settings": server_settings,
-            # Only a primary that accepts writes: after a failover we must not keep
-            # reading from the old one.
-            "target_session_attrs": "read-write",
-        },
+        connect_args=connect_args,
     )
 
 
@@ -69,6 +84,7 @@ class Database:
         """Create the pools. Nothing connects until the first use."""
         engine = _engine(
             settings.sqlalchemy_url,
+            tls_dsn=settings.database_tls_dsn,
             pool_size=10,
             lock_timeout_ms=REQUEST_TIMEOUT_MS,
             statement_timeout_ms=REQUEST_TIMEOUT_MS,
@@ -77,6 +93,7 @@ class Database:
         # renewal reports as waiting too long), so the statement limit is longer.
         renewal = _engine(
             settings.sqlalchemy_url,
+            tls_dsn=settings.database_tls_dsn,
             pool_size=5,
             lock_timeout_ms=LOCK_TIMEOUT_MS,
             statement_timeout_ms=LOCK_TIMEOUT_MS + 1_000,

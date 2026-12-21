@@ -30,7 +30,7 @@ How the program runs is set with environment variables; what it manages (servers
 
 ### MCPGW_DATABASE_URL
 
-Postgres address, such as postgresql://user:pass@host/db. Needs a direct connection (no transaction pooler), because each copy keeps a LISTEN connection open. Required, unless MCPGW_DATABASE_URL_FILE is set.
+Postgres address, such as postgresql://user:pass@host/db. Needs a direct connection (no transaction pooler), because each copy keeps a LISTEN connection open. TLS options in the address, such as ?sslmode=verify-full&sslrootcert=/path/ca.crt, apply to every connection. Required, unless MCPGW_DATABASE_URL_FILE is set.
 
 - **Type:** text
 - **Default:** required, unless `MCPGW_DATABASE_URL_FILE` is set

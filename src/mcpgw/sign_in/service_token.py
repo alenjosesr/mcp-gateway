@@ -8,6 +8,10 @@ the answer, so a new service needs settings, not code.
 carries a fresh assertion the gateway signs with its private key, valid for
 one minute and meant for this token URL only, so a copied assertion is of
 little use. Signing uses joserfc (ADR section 22).
+
+The ``resource`` field (RFC 8707) names the servers the token is for, by their
+canonical addresses, as the MCP authorization specification asks of a client.
+The gateway is the client here, so its own ``/mcp`` address is not one of them.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ import base64
 import json
 import secrets
 import time
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -27,7 +32,7 @@ from joserfc import jwt
 from joserfc.jwk import ECKey, RSAKey
 
 from mcpgw.crypto import Secret
-from mcpgw.egress import http_client
+from mcpgw.egress import http_client, normalise_url
 from mcpgw.redact import Redactor
 from mcpgw.sign_in.types import ServiceTokenSettings
 from mcpgw.tls import ssl_context
@@ -168,23 +173,37 @@ def client_assertion(
     return jwt.encode(header, claims, signing_key(settings.signing_alg, private_key_pem))
 
 
+def resource_urls(addresses: Iterable[str]) -> list[str]:
+    """The ``resource`` values for a token used at these server addresses.
+
+    Each is the server's canonical address (``egress.normalise_url``: lowercase
+    scheme and host, no default port, no query, fragment or trailing ``/``), as
+    RFC 8707 section 2 and the MCP authorization specification ask. Sorted and
+    without repeats, so the same servers always give the same request.
+    """
+    return sorted({normalise_url(address) for address in addresses})
+
+
 def build_request(
-    settings: ServiceTokenSettings, client_secret: str, resource: str | None
+    settings: ServiceTokenSettings, client_secret: str, resources: Sequence[str]
 ) -> dict[str, Any]:
     """The keyword arguments for ``httpx2.AsyncClient.request``.
 
-    ``client_secret`` is the private key with ``private_key_jwt``.
+    ``client_secret`` is the private key with ``private_key_jwt``. ``resources``
+    are the servers the token is for (``resource_urls``). One sign-in may serve
+    several servers with one token, so each is sent, as RFC 8707 section 2
+    allows. ``extra_fields`` can still set ``resource`` to something else.
     """
     names = settings.credential_names
-    fields: dict[str, str] = {}
+    fields: dict[str, str | list[str]] = {}
     if settings.grant_type:
         fields["grant_type"] = settings.grant_type
-    if settings.send_resource and resource:
-        fields["resource"] = resource
+    if settings.send_resource and resources:
+        fields["resource"] = resources[0] if len(resources) == 1 else list(resources)
     fields.update(settings.extra_fields)
     headers = {"Accept": "application/json"}
     auth = None
-    params: dict[str, str] = {}
+    params: dict[str, str | list[str]] = {}
     match settings.send_credentials:
         case "basic":
             auth = httpx2.BasicAuth(settings.client_id, client_secret)
@@ -228,14 +247,14 @@ async def _read_capped(answer: httpx2.Response) -> bytes | None:
 
 
 async def fetch_token(
-    settings: ServiceTokenSettings, client_secret: Secret, resource: str | None
+    settings: ServiceTokenSettings, client_secret: Secret, resources: Sequence[str]
 ) -> Fetched:
     """Ask the token service for a new token, within 10 seconds.
 
     ``client_secret`` is the private key with ``private_key_jwt``.
     """
     try:
-        request = build_request(settings, client_secret.reveal(), resource)
+        request = build_request(settings, client_secret.reveal(), resources)
     except ValueError as error:  # a stored key that can't sign
         raise FetchError(f"can't sign the client assertion: {error}") from None
     assertion = (request.get("data") or request.get("params") or {}).get("client_assertion")

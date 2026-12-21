@@ -6,6 +6,22 @@ went wrong while building it is in the [build log](docs/build-log.md).
 
 ## Unreleased
 
+Upgrading from 2.0.1: read [docs/upgrading.md](docs/upgrading.md) first. One
+change below alters what token services receive.
+
+### Behaviour changes
+
+- **`service_token` asks for a token for the server, not for the gateway
+  ([#63](https://github.com/alenjosesr/mcp-gateway/issues/63)).** The
+  `resource` field (RFC 8707) of a token request was the gateway's own `/mcp`
+  address (`MCPGW_AUDIENCE`). It now names the server the token is for, by its
+  canonical address, as the MCP authorization specification asks; a sign-in
+  that serves several servers sends one `resource` per server. A token
+  service that checks `resource` may now issue tokens with another audience,
+  or refuse a value it doesn't know: see
+  [docs/upgrading.md](docs/upgrading.md) for what to check. To keep the old
+  value, set `extra_fields: {resource: <the old value>}` on the sign-in.
+
 ### Fixes
 
 - **Health checks keep `mcpgw propose` proposals.** When a tool's live
@@ -58,6 +74,27 @@ went wrong while building it is in the [build log](docs/build-log.md).
   the row menu already was; a viewer who opens the page gets no automatic
   test, and "Test again" is locked for them
   ([#51](https://github.com/alenjosesr/mcp-gateway/issues/51)).
+- **A slow company login no longer holds up every company-token call
+  ([#43](https://github.com/alenjosesr/mcp-gateway/issues/43)).** When the
+  login's keys were due for their hourly refresh and the login was slow or
+  away, every call with a company token waited for the one request that was
+  fetching them, up to 20 seconds. Now only that request waits; the others
+  check tokens with the keys already held. The rate limit on fetches is
+  unchanged.
+- **The README's steps for changing the encryption key are safe with several
+  copies ([#64](https://github.com/alenjosesr/mcp-gateway/issues/64)).** They
+  put the new key first in one step, so a copy not yet restarted couldn't read
+  what restarted copies wrote. They now follow the order in the ADR and the
+  backup guide: add the key at the end, restart, move it to the top, restart,
+  `mcpgw rotate-key`, then remove the old key.
+- **TLS options in `MCPGW_DATABASE_URL` work
+  ([#65](https://github.com/alenjosesr/mcp-gateway/issues/65)).**
+  `?sslmode=verify-full&sslrootcert=…` stopped the gateway's main connection
+  pools from connecting, and `?ssl=require` stopped the `LISTEN` connection, so
+  only `PGSSLMODE` and `PGSSLROOTCERT` worked. Now `sslmode`, `sslrootcert`,
+  `sslcert`, `sslkey` and libpq's other TLS options in the address apply to
+  every connection, with the same rules as libpq; `?ssl=<mode>` counts as
+  `sslmode`.
 
 ## 2.0.1 (2026-12-19)
 

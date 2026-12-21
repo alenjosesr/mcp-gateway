@@ -15,8 +15,14 @@ from mcpgw.registry.changes import record
 from mcpgw.registry.snapshot import _sign_in
 from mcpgw.sign_in import store
 from mcpgw.sign_in.headers import sign
-from mcpgw.sign_in.renewal import SignInFailed
-from mcpgw.sign_in.service_token import Fetched, FetchError, credential, fetch_token
+from mcpgw.sign_in.renewal import SignInFailed, resources
+from mcpgw.sign_in.service_token import (
+    Fetched,
+    FetchError,
+    credential,
+    fetch_token,
+    resource_urls,
+)
 from mcpgw.sign_in.types import ServiceTokenSettings, form_schemas, parse_settings
 
 router = APIRouter(prefix="/api/sign-ins", tags=["sign-ins"])
@@ -93,7 +99,10 @@ async def list_sign_ins(session: Session, _: Viewer) -> list[dict]:
 
 
 async def _fetch_allowed(
-    state: ControlState, settings: ServiceTokenSettings, client_secret: Secret
+    state: ControlState,
+    settings: ServiceTokenSettings,
+    client_secret: Secret,
+    for_servers: list[str],
 ) -> Fetched:
     """Fetch a token, but only from an allowed token URL (ADR section 21).
 
@@ -106,18 +115,24 @@ async def _fetch_allowed(
         state.holder.current.hosts if state.holder.current else {},
         local_setup=state.settings.local_setup,
     )
-    return await fetch_token(settings, client_secret, state.settings.audience)
+    return await fetch_token(settings, client_secret, for_servers)
 
 
-async def _test_new_secret(state, kind: str, settings: dict, secrets: dict | None) -> None:
-    """Test a token sign-in before it replaces the old one. If the test fails, nothing changes."""
+async def _test_new_secret(
+    session, state, kind: str, settings: dict, secrets: dict | None, used_by: list[str]
+) -> None:
+    """Test a token sign-in before it replaces the old one. If the test fails, nothing changes.
+
+    The token is asked for the servers the saved sign-in will be bound to.
+    """
     if kind != "service_token" or secrets is None:
         return
+    for_servers = resource_urls((await store.server_urls(session, used_by)).values())
     parsed = parse_settings({**settings, "type": kind})
     cleaned = store.clean_secrets(kind, parsed, secrets)
     try:
         secret = credential(parsed, {k: Secret(v) for k, v in cleaned["values"].items()})
-        await _fetch_allowed(state, parsed, secret)
+        await _fetch_allowed(state, parsed, secret, for_servers)
     except (FetchError, EgressDenied) as error:
         raise HTTPException(
             400, f"The new secret didn't work, so the old one stays: {error}"
@@ -167,8 +182,9 @@ async def change_sign_in(
         raise HTTPException(409, f"This sign-in comes from the file source {row.source}.")
     settings = body.settings if body.settings is not None else row.settings
     stored = dict(row.settings)
+    used_by = body.used_by if body.used_by is not None else row.used_by
     try:
-        await _test_new_secret(state, row.type, settings, body.secrets)
+        await _test_new_secret(session, state, row.type, settings, body.secrets, used_by)
         await store.save(
             session,
             state.vault,
@@ -177,7 +193,7 @@ async def change_sign_in(
             kind=row.type,
             settings_in=settings,
             secrets=body.secrets,
-            used_by=body.used_by if body.used_by is not None else row.used_by,
+            used_by=used_by,
         )
     except (store.SignInProblem, ValueError) as problem:
         raise HTTPException(400, str(problem)) from None
@@ -229,7 +245,9 @@ async def test_sign_in(name: str, session: Session, state: State, _: Editor) -> 
             return {"ok": True, "text": f"Read a token from {snap.settings.path}."}
         return {"ok": True, "text": "Nothing to fetch for this type. Test a server that uses it."}
     try:
-        fetched = await _fetch_allowed(state, snap.settings, credential(snap.settings, snap.values))
+        fetched = await _fetch_allowed(
+            state, snap.settings, credential(snap.settings, snap.values), resources(snap)
+        )
     except EgressDenied as error:
         return {"ok": False, "text": f"The token URL is not allowed: {error}"}
     except FetchError as error:

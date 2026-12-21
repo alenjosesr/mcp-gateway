@@ -13,7 +13,7 @@ from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -30,6 +30,46 @@ def _scheme(url: str) -> str:
     """Only the scheme of ``url``, safe to print, or "no scheme"."""
     scheme = url.partition("://")[0] if "://" in url else ""
     return f"{scheme}://…" if _SCHEME.fullmatch(scheme) else "no scheme"
+
+
+#: libpq's TLS options in a database address, as asyncpg reads them from a
+#: connection string. SQLAlchemy passes an address's options on to asyncpg as
+#: keyword arguments, and asyncpg has none by these names, so
+#: ``split_tls_options`` takes them out for SQLAlchemy (issue #65).
+TLS_OPTIONS = (
+    "sslmode",
+    "sslrootcert",
+    "sslcert",
+    "sslkey",
+    "sslpassword",
+    "sslcrl",
+    "sslnegotiation",
+    "ssl_min_protocol_version",
+    "ssl_max_protocol_version",
+)
+#: ``?ssl=require``, as SQLAlchemy's asyncpg documentation writes it, means ``sslmode``.
+_SSL_MODES = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+
+
+def split_tls_options(url: str) -> tuple[str, str | None]:
+    """The database address without its TLS options, and those options on their own.
+
+    The options come back as an asyncpg connection string without a host
+    (``postgresql://?sslmode=verify-full&sslrootcert=...``). Given to
+    ``asyncpg.connect`` as ``dsn`` next to the host, user and database that
+    SQLAlchemy passes, asyncpg applies them exactly as for a full address,
+    libpq's rules included (``require`` with a root certificate checks it).
+    ``None`` when the address has none. ``?ssl=<mode>`` counts as ``sslmode``.
+    """
+    parts = urlsplit(url)
+    kept: list[tuple[str, str]] = []
+    tls: list[tuple[str, str]] = []
+    for name, value in parse_qsl(parts.query, keep_blank_values=True):
+        if name == "ssl" and value in _SSL_MODES:
+            name = "sslmode"
+        (tls if name in TLS_OPTIONS else kept).append((name, value))
+    rest = urlunsplit(parts._replace(query=urlencode(kept)))
+    return rest, ("postgresql://?" + urlencode(tls)) if tls else None
 
 
 def parse_duration(value: str | int | float | timedelta) -> timedelta:
@@ -54,7 +94,8 @@ class Settings(BaseSettings):
     database_url: str = Field(
         description="Postgres address, such as postgresql://user:pass@host/db. Needs a direct "
         "connection (no transaction pooler), because each copy keeps a LISTEN connection open. "
-        "Required, unless MCPGW_DATABASE_URL_FILE is set",
+        "TLS options in the address, such as ?sslmode=verify-full&sslrootcert=/path/ca.crt, "
+        "apply to every connection. Required, unless MCPGW_DATABASE_URL_FILE is set",
         examples=["postgresql://mcpgw:PASSWORD@db.example.com:5432/mcpgw"],
     )
     database_url_file: Path | None = Field(
@@ -525,19 +566,37 @@ class Settings(BaseSettings):
         if self.metrics_token is not None and len(self.metrics_token.get_secret_value()) < 16:
             raise ValueError("MCPGW_METRICS_TOKEN must be at least 16 characters")
 
-    @property
-    def sqlalchemy_url(self) -> str:
-        """The database address in the form SQLAlchemy's asyncpg driver expects."""
+    def _postgresql_url(self, scheme: str) -> str:
         url = self.database_url
         for prefix in ("postgresql+asyncpg://", "postgresql://", "postgres://"):
             if url.startswith(prefix):
-                return "postgresql+asyncpg://" + url[len(prefix) :]
+                return scheme + url[len(prefix) :]
         return url
 
     @property
+    def sqlalchemy_url(self) -> str:
+        """The database address in the form SQLAlchemy's asyncpg driver expects.
+
+        Without TLS options: those go to asyncpg as ``database_tls_dsn``.
+        """
+        return split_tls_options(self._postgresql_url("postgresql+asyncpg://"))[0]
+
+    @property
+    def database_tls_dsn(self) -> str | None:
+        """The address's TLS options for the SQLAlchemy pools (``split_tls_options``)."""
+        return split_tls_options(self._postgresql_url("postgresql://"))[1]
+
+    @property
     def asyncpg_url(self) -> str:
-        """The database address for a raw asyncpg connection (used by LISTEN)."""
-        return self.sqlalchemy_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+        """The database address for a raw asyncpg connection (used by LISTEN).
+
+        With its TLS options: asyncpg reads them from the address itself.
+        ``?ssl=<mode>`` is written as ``sslmode``, which is what asyncpg reads.
+        """
+        rest, tls = split_tls_options(self._postgresql_url("postgresql://"))
+        if tls is None:
+            return rest
+        return rest + ("&" if urlsplit(rest).query else "?") + tls.removeprefix("postgresql://?")
 
     @property
     def runs_gateway(self) -> bool:
