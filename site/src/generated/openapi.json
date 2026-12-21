@@ -1055,7 +1055,7 @@
           "approvals"
         ],
         "summary": "List Tools",
-        "description": "Every tool apps might see, and which apps can call it (\"who can call delete_ticket?\").\n\nA tool waiting for review has no approved definition yet; it shows the pending one,\nso its description and \"may change data\" marks are there before anyone approves it.\nA ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.\n\n**Needs:** a console session (viewer or admin).",
+        "description": "Every tool apps might see, and which apps can call it (\"who can call delete_ticket?\").\n\nA tool waiting for review has no approved definition yet; it shows the pending one,\nso its description and \"may change data\" marks are there before anyone approves it.\nA ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.\n``apps`` includes an app whose rule gives the tool only to people in some groups.\n\n**Needs:** a console session (viewer or admin).",
         "operationId": "list_tools_api_tools_get",
         "responses": {
           "200": {

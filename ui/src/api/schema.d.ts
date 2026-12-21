@@ -365,6 +365,7 @@ export interface paths {
          *     A tool waiting for review has no approved definition yet; it shows the pending one,
          *     so its description and "may change data" marks are there before anyone approves it.
          *     A ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.
+         *     ``apps`` includes an app whose rule gives the tool only to people in some groups.
          */
         get: operations["list_tools_api_tools_get"];
         put?: never;

@@ -4,6 +4,16 @@ What changed in each release. The design behind each one is in
 [ADR 0001](docs/adr/0001-mcp-gateway-and-registry.md), section 23, and what
 went wrong while building it is in the [build log](docs/build-log.md).
 
+## Unreleased
+
+### Fixes
+
+- **Rules for groups count in "who can call" and Try it.** The Tools page
+  listed no app for a tool that only people in some groups get, and Try it
+  said no rule gave it. The Tools page now counts such apps, as the context
+  budget does, and Try it says "Only people in groups oncall, support get …"
+  ([#44](https://github.com/alenjosesr/mcp-gateway/issues/44)).
+
 ## 2.0.1 (2026-12-19)
 
 ### Fixes

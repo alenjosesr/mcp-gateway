@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import types
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -169,6 +170,37 @@ def test_explain_names_a_rejected_tool():
     )
     steps = explain(snap, app.id, "tickets_get_ticket")
     assert steps[-1]["ok"] is False and "rejected" in steps[-1]["text"]
+
+
+def test_explain_says_when_only_some_groups_get_the_tool():
+    """A rule only for groups read as "no rule gives bot this tool" (#44)."""
+    snap, app = _snapshot(
+        [
+            RuleSnap(SERVER, None, frozenset({"support"})),
+            RuleSnap(SERVER, frozenset({"get_ticket"}), frozenset({"oncall"})),
+            RuleSnap(SERVER, frozenset({"other"}), frozenset({"sales"})),
+        ]
+    )
+    steps = explain(snap, app.id, "tickets_get_ticket")
+    assert steps[2] == {
+        "ok": False,
+        "text": "Only people in groups oncall, support get get_ticket through bot. "
+        "Calls without a person (app keys, Try it) get 'Unknown tool'.",
+    }
+    # Group members get it once it's served, so the tool's own state still shows.
+    assert steps[-1]["ok"] is True and "approved definition" in steps[-1]["text"]
+
+
+async def test_who_can_call_counts_rules_for_some_groups():
+    """The Tools page listed nobody for a tool only a group gets (#44)."""
+    from mcpgw.api.approvals import list_tools
+
+    snap, _ = _snapshot([RuleSnap(SERVER, None, frozenset({"support"}))])
+    tool = snap.tools["tickets_get_ticket"]
+    snap.tools[tool.exposed_name] = dataclasses.replace(tool, definition={"name": "get_ticket"})
+    state = types.SimpleNamespace(holder=types.SimpleNamespace(current=snap))
+    tools = await list_tools(state, None, None)
+    assert tools[0]["apps"] == ["bot"]
 
 
 def test_a_tool_with_only_rejected_definitions_is_rejected_not_waiting():

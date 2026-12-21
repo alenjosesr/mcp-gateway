@@ -40,6 +40,16 @@ def rule_matches(app: AppSnap, tool: ToolSnap, groups: frozenset[str] | None = N
     return False
 
 
+def groups_given(app: AppSnap, tool: ToolSnap) -> list[str]:
+    """The groups whose people get this tool from the app's rules for some groups, sorted.
+
+    The context budget's view (``budget.app_snap``): the person counts as in
+    every group the app's rules name, so a rule only for groups shows up.
+    """
+    every = frozenset().union(*(r.groups for r in app.rules if r.groups))
+    return sorted(group for group in every if rule_matches(app, tool, frozenset({group})))
+
+
 def decide(
     snapshot: Snapshot,
     app: AppSnap | None,
@@ -75,9 +85,17 @@ def explain(snapshot: Snapshot, app_id, tool_name: str) -> list[dict[str, str | 
     step(True, f"{tool_name} is {tool.original_name} on the server {tool.server}")
     if app is None:
         return steps
-    allowed = rule_matches(app, tool)
-    if allowed:
+    if rule_matches(app, tool):
         step(True, f"A rule gives {app.name} this tool")
+    elif groups := groups_given(app, tool):
+        # Allowed for some people only: not ok here, because Try it and app
+        # keys carry no person, so they get 'Unknown tool' like everyone else.
+        step(
+            False,
+            f"Only people in {'group' if len(groups) == 1 else 'groups'} "
+            f"{', '.join(groups)} get {tool.original_name} through {app.name}. "
+            "Calls without a person (app keys, Try it) get 'Unknown tool'.",
+        )
     else:
         step(
             False,
