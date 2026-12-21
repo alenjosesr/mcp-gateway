@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from mcpgw.crypto import token_hash
 from mcpgw.gateway import calllog
@@ -148,3 +149,26 @@ def test_clients_are_noted_known_or_not(known):
     writer = CallLogWriter(SimpleNamespace())
     writer.client_seen(ISS, "x", known=known)
     assert writer._clients == {(ISS, "x")}
+
+
+async def test_rows_that_dont_fit_back_after_a_failed_flush_count_as_dropped():
+    """#48: rows the database never got and that no longer fit are counted in ``dropped``."""
+    writer = CallLogWriter(SimpleNamespace())
+    for n in range(10):
+        writer.write(
+            calllog.CallRecord(
+                datetime.now(UTC), uuid.uuid4(), "a", "s", f"t{n}", "ok", None, 1.0, "gw1", None
+            )
+        )
+
+    async def outage(batch, keys):
+        # Newer calls fill the queue while Postgres is away.
+        writer.waiting.extend([batch[0]] * (calllog.MAX_WAITING - 4))
+        raise OperationalError("INSERT", None, ConnectionError("gone"))
+
+    writer._write = outage
+    with pytest.raises(OperationalError):
+        await writer.flush()
+    assert len(writer.waiting) == calllog.MAX_WAITING
+    assert writer.dropped == 6  # 4 of the 10 fit back in front
+    assert [r.tool for r in list(writer.waiting)[:4]] == ["t6", "t7", "t8", "t9"]
