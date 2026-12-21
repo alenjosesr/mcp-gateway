@@ -275,9 +275,10 @@ class CallLogWriter:
             )
 
     def _put_back(self, batch: list[CallRecord], keys: set[uuid.UUID]) -> None:
-        """Put rows back in front of newer ones; the deque drops the oldest if full."""
-        room = MAX_WAITING - len(self.waiting)
-        self.waiting.extendleft(reversed(batch[-room:] if room > 0 else []))
+        """Put rows back in front of newer ones; the oldest that don't fit are dropped."""
+        room = max(0, MAX_WAITING - len(self.waiting))
+        self.dropped += max(0, len(batch) - room)  # counted, like any row that is dropped (#48)
+        self.waiting.extendleft(reversed(batch[-room:] if room else []))
         self._used_keys |= keys
 
     async def _write_one_by_one(self, batch: list[CallRecord], keys: set[uuid.UUID]) -> None:
