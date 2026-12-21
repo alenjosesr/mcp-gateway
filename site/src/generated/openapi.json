@@ -1774,7 +1774,7 @@
           "activity"
         ],
         "summary": "Calls",
-        "description": "The newest calls, with filters, one page at a time. Arguments and results are never stored.\n\n``call`` is one call's ID, for Try it's link to the row of the run it made.\nPages run newest first, ordered by time and then ID, so calls logged in the\nsame instant keep a fixed order. ``next`` is the cursor for the following\npage, or null on the last one. A cursor points just past the last row\nshown (keyset paging), so calls arriving meanwhile don't shift later pages.\n\n**Needs:** a console session (viewer or admin).",
+        "description": "The newest calls, with filters, one page at a time. Arguments and results are never stored.\n\n``call`` is one call's ID, for Try it's link to the row of the run it made.\nWith ``ts``, the call's time from the run's answer, it is one primary-key\nlookup; without it (older links), only the last 24 hours are searched, as\nno index starts with the ID.\nPages run newest first, ordered by time and then ID, so calls logged in the\nsame instant keep a fixed order. ``next`` is the cursor for the following\npage, or null on the last one. A cursor points just past the last row\nshown (keyset paging), so calls arriving meanwhile don't shift later pages.\n\n**Needs:** a console session (viewer or admin).",
         "operationId": "calls_api_activity_calls_get",
         "parameters": [
           {
@@ -1856,6 +1856,23 @@
                 }
               ],
               "title": "Call"
+            }
+          },
+          {
+            "name": "ts",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ts"
             }
           },
           {

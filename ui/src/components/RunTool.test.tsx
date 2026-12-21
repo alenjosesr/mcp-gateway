@@ -22,6 +22,7 @@ const deleteTicket: ServedTool = { ...getTicket, name: "delete_ticket", descript
 
 const answer: RunResult = {
   call_id: "4f0c5d1e-0000-4000-8000-000000000001",
+  ts: "2026-12-21T16:23:02.920176Z",
   result: "ok",
   detail: null,
   duration_ms: 41.7,
@@ -58,7 +59,8 @@ it("asks first, shows exactly what is sent, and runs a read-only tool on one cli
   expect(backend.calls).toEqual([
     { method: "POST", path: "/api/try/run", body: { app: "helper", tool: "tickets_get_ticket", arguments: { number: 2 }, confirm: "tickets_get_ticket" } },
   ]);
-  expect(screen.getByRole("link", { name: "See it in Activity" }).getAttribute("href")).toBe(`/activity?call=${answer.call_id}`);
+  // The time too: with the ID, it is the call log's primary key (#50).
+  expect(screen.getByRole("link", { name: "See it in Activity" }).getAttribute("href")).toBe(`/activity?call=${answer.call_id}&ts=2026-12-21T16%3A23%3A02.920176Z`);
   expect(screen.getByText("42 ms")).toBeTruthy();
 });
 

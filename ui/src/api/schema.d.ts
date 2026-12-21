@@ -589,6 +589,9 @@ export interface paths {
          * @description The newest calls, with filters, one page at a time. Arguments and results are never stored.
          *
          *     ``call`` is one call's ID, for Try it's link to the row of the run it made.
+         *     With ``ts``, the call's time from the run's answer, it is one primary-key
+         *     lookup; without it (older links), only the last 24 hours are searched, as
+         *     no index starts with the ID.
          *     Pages run newest first, ordered by time and then ID, so calls logged in the
          *     same instant keep a fixed order. ``next`` is the cursor for the following
          *     page, or null on the last one. A cursor points just past the last row
@@ -2636,6 +2639,7 @@ export interface operations {
                 tool?: string | null;
                 result?: string | null;
                 call?: string | null;
+                ts?: string | null;
                 before?: string | null;
                 cursor?: string | null;
                 limit?: number;

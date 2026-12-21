@@ -31,6 +31,13 @@ went wrong while building it is in the [build log](docs/build-log.md).
   this server's changes only (`GET /api/activity/changes?server=`), and only
   while the panel is open instead of every 5 seconds
   ([#47](https://github.com/alenjosesr/mcp-gateway/issues/47)).
+- **"See it in Activity" finds the call without scanning the call log.** Try
+  it's link carried only the call's ID, which no index starts with, so with a
+  big call log the lookup read every partition and could time out, every
+  5 seconds. A run's answer now includes the call's time (`ts`), the link
+  passes it, and `GET /api/activity/calls?call=…&ts=…` is a primary-key
+  lookup. Links with only the ID search the last 24 hours
+  ([#50](https://github.com/alenjosesr/mcp-gateway/issues/50)).
 
 ## 2.0.1 (2026-12-19)
 

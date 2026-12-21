@@ -390,6 +390,8 @@ export type ContentItem =
 export interface RunResult {
   /** The call log row's ID, for the link to Activity. */
   call_id: string | null;
+  /** The call's time; with the ID, the call log's primary key, so the link finds the row at once. */
+  ts: ISODate | null;
   /** The call log's result: ok, tool_error, or why the gateway refused it. */
   result: string;
   detail: string | null;

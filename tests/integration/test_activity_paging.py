@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -138,3 +139,34 @@ async def test_a_bad_cursor_is_a_clear_400(stack, cursor):
     r = stack.api("GET", "/api/activity/calls", params={"cursor": cursor})
     assert r.status_code == 400, r.text
     assert "cursor" in r.json()["detail"]
+
+
+def _insert_at(stack, ts_sql: str) -> str:
+    """One call at a time given in SQL; returns its ID."""
+    call = str(uuid.uuid4())
+    stack.pg.sql(
+        "INSERT INTO call_log (ts, id, app, server, tool, result, duration_ms) "  # noqa: S608
+        f"VALUES ({ts_sql}, '{call}', 'app-c', 'tickets', 'get_ticket', 'ok', 1)",
+        db=stack.db_url.rsplit("/", 1)[-1],
+    )
+    return call
+
+
+async def test_one_call_by_time_and_id_is_a_primary_key_lookup(stack):
+    """Try it's link carries the call's time, so the lookup is (ts, id), not a scan (#50)."""
+    call = _insert_at(stack, "now() - interval '3 days'")
+    old = _page(stack, call=call)["items"]
+    assert old == []  # a link with only the ID looks at the last 24 hours
+    ts = stack.pg.sql(
+        "SELECT to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') "  # noqa: S608
+        f"FROM call_log WHERE id = '{call}'",
+        db=stack.db_url.rsplit("/", 1)[-1],
+    ).strip()
+    assert _ids(_page(stack, call=call, ts=ts)["items"]) == [call]
+    wrong = (datetime.fromisoformat(ts) + timedelta(microseconds=1)).isoformat()
+    assert _page(stack, call=call, ts=wrong)["items"] == []  # the time is part of the match
+
+
+async def test_a_link_with_only_the_id_finds_a_recent_call(stack):
+    call = _insert_at(stack, "now() - interval '1 minute'")
+    assert _ids(_page(stack, call=call)["items"]) == [call]
