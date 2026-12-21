@@ -302,14 +302,17 @@ async def add_definition(
         .limit(1)
     )
     # Only the newest pending definition per tool is kept, so a description
-    # with today's date in it can't fill the queue.
-    await session.execute(
-        delete(ToolDefinition).where(
-            ToolDefinition.server_id == server.id,
-            ToolDefinition.original_name == tool_name,
-            ToolDefinition.state == "pending",
-        )
+    # with today's date in it can't fill the queue. A health check replaces
+    # only what servers offered, never a proposal: the live version would
+    # otherwise delete it within minutes (#39). Proposals are capped per server.
+    stale = delete(ToolDefinition).where(
+        ToolDefinition.server_id == server.id,
+        ToolDefinition.original_name == tool_name,
+        ToolDefinition.state == "pending",
     )
+    if proposed_by is None:
+        stale = stale.where(ToolDefinition.proposed_by.is_(None))
+    await session.execute(stale)
     auto = server.on_change == "accept"
     row = ToolDefinition(
         server_id=server.id,
