@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, select
 
 from mcpgw.crypto import Vault
 from mcpgw.db.engine import Database
 from mcpgw.db.migrate import migrate
 from mcpgw.db.models import Server, ServerCopy, ToolDefinition
+from mcpgw.gateway.calllog import CallLogWriter, CallRecord
 from mcpgw.health import HealthChecker, add_definition
 from mcpgw.settings import Settings
 
@@ -80,3 +82,28 @@ async def test_failing_drafts_do_not_make_the_gateway_suspect_itself(db, setting
         )
         await session.flush()
         assert await checker._suspect_ourselves(session, now) is True
+
+
+def _record(tool: str, result: str = "ok") -> CallRecord:
+    return CallRecord(
+        datetime.now(UTC), uuid.uuid4(), "app", "srv", tool, result, None, 1.0, "gw1", None
+    )
+
+
+async def test_call_stats_rows_are_upserted_in_key_order(db):
+    """#41: two copies taking row locks in arrival order can deadlock; sorted order can't."""
+    tools: list[str] = []
+
+    def seen(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO call_stats"):
+            tools.extend(p for p in parameters if isinstance(p, str) and p.startswith("order-"))
+
+    writer = CallLogWriter(db, people="none")
+    for name in ("order-c", "order-a", "order-b"):
+        writer.write(_record(name))
+    event.listen(db.engine.sync_engine, "before_cursor_execute", seen)
+    try:
+        await writer.flush()
+    finally:
+        event.remove(db.engine.sync_engine, "before_cursor_execute", seen)
+    assert tools == ["order-a", "order-b", "order-c"]

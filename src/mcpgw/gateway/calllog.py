@@ -303,7 +303,9 @@ class CallLogWriter:
                     minute = r.ts.replace(second=0, microsecond=0)
                     k = (minute, r.app or "", r.server or "", r.tool or "", r.result)
                     stats.setdefault(k, _Minute()).add(r.duration_ms)
-                for (minute, app, server, tool, result), m in stats.items():
+                # In key order, so two copies lock the same rows in the same order
+                # and can't deadlock each other (#41).
+                for (minute, app, server, tool, result), m in sorted(stats.items()):
                     stmt = insert(CallStats).values(
                         minute=minute,
                         app=app,
