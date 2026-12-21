@@ -302,14 +302,17 @@ async def add_definition(
         .limit(1)
     )
     # Only the newest pending definition per tool is kept, so a description
-    # with today's date in it can't fill the queue.
-    await session.execute(
-        delete(ToolDefinition).where(
-            ToolDefinition.server_id == server.id,
-            ToolDefinition.original_name == tool_name,
-            ToolDefinition.state == "pending",
-        )
+    # with today's date in it can't fill the queue. A health check replaces
+    # only what servers offered, never a proposal: the live version would
+    # otherwise delete it within minutes (#39). Proposals are capped per server.
+    stale = delete(ToolDefinition).where(
+        ToolDefinition.server_id == server.id,
+        ToolDefinition.original_name == tool_name,
+        ToolDefinition.state == "pending",
     )
+    if proposed_by is None:
+        stale = stale.where(ToolDefinition.proposed_by.is_(None))
+    await session.execute(stale)
     auto = server.on_change == "accept"
     row = ToolDefinition(
         server_id=server.id,
@@ -545,9 +548,14 @@ class HealthChecker:
         total = await session.scalar(
             select(func.count()).select_from(Server).where(Server.state == "on")
         )
+        # Only servers that are on, like ``total``: broken drafts must not hide an outage.
         failing = await session.scalar(
-            select(func.count(func.distinct(ServerCopy.server_id))).where(
-                ServerCopy.failures > 0, ServerCopy.last_check_at > now - timedelta(minutes=1)
+            select(func.count(func.distinct(ServerCopy.server_id)))
+            .join(Server, Server.id == ServerCopy.server_id)
+            .where(
+                Server.state == "on",
+                ServerCopy.failures > 0,
+                ServerCopy.last_check_at > now - timedelta(minutes=1),
             )
         )
         doubt = failing >= 3 and failing * 2 > total
