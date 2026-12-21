@@ -13,7 +13,7 @@ afterEach(() => {
 
 const SECRET_URL = "https://hooks.slack.com/services/T000/B000/s3cr3tPart";
 const SETTINGS: SettingsData = {
-  version: "2.0.1",
+  version: "2.1.0",
   hosts: [],
   copies: [],
   runtime: {

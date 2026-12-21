@@ -1,6 +1,6 @@
 [project]
 name = "mcp-gateway"
-version = "2.0.1"
+version = "2.1.0"
 description = "One small MCP registry and gateway: register each MCP server once, approve its tools, and give every app only what it may use."
 readme = "README.md"
 license = "Apache-2.0"
