@@ -77,7 +77,7 @@ it("without company login, shows only the password", () => {
 
 describe("the sidebar", () => {
   const sidebar = async (auth: AuthState) => {
-    fakeBackend({ "GET /api/approvals": [] });
+    fakeBackend({ "GET /api/approvals/count": { pending: 0 } });
     renderPage(
       <Layout auth={auth}>
         <h1>Page</h1>
@@ -86,6 +86,19 @@ describe("the sidebar", () => {
     );
     return within(await screen.findByRole("complementary", { name: "Main" }));
   };
+
+  it("shows the waiting approvals from the count alone, not the whole list", async () => {
+    const backend = fakeBackend({ "GET /api/approvals/count": { pending: 3 } });
+    renderPage(
+      <Layout auth={{ setup_needed: false, user: "admin", display_name: "admin", role: "admin", method: "password" }}>
+        <h1>Page</h1>
+      </Layout>,
+      { path: "/", url: "/" },
+    );
+    const aside = within(await screen.findByRole("complementary", { name: "Main" }));
+    expect(await aside.findByLabelText("3 waiting")).toBeTruthy();
+    expect(backend.calls.map((c) => c.path)).not.toContain("/api/approvals");
+  });
 
   it("names a company user and their role", async () => {
     const aside = await sidebar({ setup_needed: false, user: "dave", display_name: "Dave Test", role: "viewer", method: "oidc", company_login: "Acme" });
@@ -103,7 +116,7 @@ describe("the sidebar", () => {
     const assign = vi.fn();
     vi.stubGlobal("location", { ...window.location, assign });
     const backend = fakeBackend({
-      "GET /api/approvals": [],
+      "GET /api/approvals/count": { pending: 0 },
       "POST /api/auth/logout": { ok: true, logout_url: "https://sso.example.com/logout?client_id=console" },
     });
     renderPage(

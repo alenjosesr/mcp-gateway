@@ -99,7 +99,7 @@ export function ErrorBox({
   className?: string;
 }) {
   if (!error) return null;
-  const detail = error instanceof ApiError ? error.detail : error instanceof Error ? error.message : String(error);
+  const detail = errorText(error);
   const status = error instanceof ApiError ? error.status : 0;
   const fixer =
     who ??
@@ -121,6 +121,24 @@ export function ErrorBox({
         </Button>
       )}
     </div>
+  );
+}
+
+function errorText(error: unknown): string {
+  return error instanceof ApiError ? error.detail : error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A background refresh failed, but the page still has what it loaded before: one
+ * line above the content instead of an error page, so an open dialog and what was
+ * typed in it stay. Gone once a refresh works again.
+ */
+export function RefreshError({ error, what, className = "mb-4" }: { error: unknown; what: string; className?: string }) {
+  if (!error) return null;
+  return (
+    <p role="status" className={cx(className, "rounded-lg border border-[color-mix(in_srgb,var(--warn)_40%,transparent)] bg-warn-soft px-3 py-2 text-[13px] text-ink")}>
+      Refreshing {what} didn't work ({errorText(error)}). This shows what was loaded before; it tries again by itself.
+    </p>
   );
 }
 

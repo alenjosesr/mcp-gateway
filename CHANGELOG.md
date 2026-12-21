@@ -38,6 +38,42 @@ change below alters what token services receive.
 - **Made-up tool names don't fill the stats table.** Calls to unknown tools
   are counted under an empty tool name, as in the metrics; the call log
   still has the name. ([#49](https://github.com/alenjosesr/mcp-gateway/issues/49))
+- **Rules for groups count in "who can call" and Try it.** The Tools page
+  listed no app for a tool that only people in some groups get, and Try it
+  said no rule gave it. The Tools page now counts such apps, as the context
+  budget does, and Try it says "Only people in groups oncall, support get …"
+  ([#44](https://github.com/alenjosesr/mcp-gateway/issues/44)).
+- **The sidebar's approvals badge asks for a count.** Every console tab
+  downloaded the whole approvals list every 5 seconds for it, which cost the
+  database a few queries per waiting tool. It now reads the new
+  `GET /api/approvals/count`
+  ([#45](https://github.com/alenjosesr/mcp-gateway/issues/45)).
+- **A failed refresh no longer throws away an open dialog.** When a page's
+  background refresh failed (a short database failover, say), the server,
+  app and settings pages turned into an error page and lost an open edit
+  dialog with what was typed in it, a new secret included. The error page is
+  now only for a first load that failed; a failed refresh shows a line above
+  the content and keeps the page
+  ([#46](https://github.com/alenjosesr/mcp-gateway/issues/46)).
+- **A server's History no longer empties itself.** It read the newest 200
+  changes of the whole installation and kept this server's, so once 200
+  changes happened elsewhere it said "No changes recorded". It now asks for
+  this server's changes only (`GET /api/activity/changes?server=`), and only
+  while the panel is open instead of every 5 seconds
+  ([#47](https://github.com/alenjosesr/mcp-gateway/issues/47)).
+- **"See it in Activity" finds the call without scanning the call log.** Try
+  it's link carried only the call's ID, which no index starts with, so with a
+  big call log the lookup read every partition and could time out, every
+  5 seconds. A run's answer now includes the call's time (`ts`), the link
+  passes it, and `GET /api/activity/calls?call=…&ts=…` is a primary-key
+  lookup. Links with only the ID search the last 24 hours
+  ([#50](https://github.com/alenjosesr/mcp-gateway/issues/50)).
+- **Viewers no longer get a "Continue setup" link that ends in a 403.** The
+  server list showed it on draft rows to viewers too, and the setup page then
+  ran a server test they may not run. The link is now for admins only, as
+  the row menu already was; a viewer who opens the page gets no automatic
+  test, and "Test again" is locked for them
+  ([#51](https://github.com/alenjosesr/mcp-gateway/issues/51)).
 - **A slow company login no longer holds up every company-token call
   ([#43](https://github.com/alenjosesr/mcp-gateway/issues/43)).** When the
   login's keys were due for their hourly refresh and the login was slow or

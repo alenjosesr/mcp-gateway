@@ -8,7 +8,7 @@ import { SecretInput } from "../components/SignInForm";
 import { Table, Td, Th } from "../components/Table";
 import { Traffic } from "../components/Traffic";
 import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
-import { ChangesData, DangerZone, Empty, ErrorBox, Notice, OneLine, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
+import { ChangesData, DangerZone, Empty, ErrorBox, Notice, OneLine, PageHeader, RefreshError, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
 import { DeleteServerDialog } from "../components/DeleteServer";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Checkbox, Field, Input, LoadingRows, Panel, Select, Switch } from "../components/ui/primitives";
@@ -67,7 +67,8 @@ export function ServerDetailPage() {
     },
   });
   if (server.isPending) return <LoadingRows rows={6} />;
-  if (server.isError)
+  // Only a first load that failed replaces the page; a failed refresh keeps it, and any open dialog.
+  if (server.isError && !server.data)
     return (
       <>
         <PageHeader title={name} />
@@ -127,6 +128,7 @@ export function ServerDetailPage() {
           </span>
         </div>
       </PageHeader>
+      <RefreshError error={server.error} what={name} />
 
       {s.problem && (
         <div className="mb-5">
@@ -373,12 +375,20 @@ function Item({ label, children, stacked }: { label: string; children: React.Rea
 }
 
 function History({ name }: { name: string }) {
-  const changes = useQuery({ queryKey: ["changes"], queryFn: () => get<ChangeRow[]>("/api/activity/changes?limit=200"), refetchInterval: LIVE });
-  const mine = (changes.data ?? []).filter((c) => (c.kind === "server" && c.name === name) || (c.kind === "tool" && c.name.startsWith(`${name}/`)));
+  // This server's changes only, filtered by the gateway, and only while the panel is open.
+  const [open, setOpen] = useState(false);
+  const changes = useQuery({
+    queryKey: ["changes", name],
+    queryFn: () => get<ChangeRow[]>(`/api/activity/changes?server=${enc(name)}&limit=200`),
+    enabled: open,
+  });
+  const mine = changes.data ?? [];
   return (
-    <Accordion heading="h2" summary={<Heading title="History" sub={changes.data ? `${mine.length} changes` : undefined} />} bodyClassName="pt-3">
+    <Accordion heading="h2" open={open} onToggle={setOpen} summary={<Heading title="History" sub={changes.data ? `${mine.length} changes` : undefined} />} bodyClassName="pt-3">
       <ErrorBox error={changes.error} what="Loading the history" />
-      {mine.length === 0 ? (
+      {changes.isPending ? (
+        open && <LoadingRows rows={2} />
+      ) : mine.length === 0 ? (
         <p className="text-[13px] text-muted">No changes recorded.</p>
       ) : (
         <ol className="grid gap-2 text-[13px]">

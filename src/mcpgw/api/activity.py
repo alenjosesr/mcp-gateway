@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, select, text, tuple_
+from sqlalchemy import and_, func, or_, select, text, tuple_
 
 from mcpgw import budget, latency
 from mcpgw.api.deps import Session, State, Viewer
@@ -75,6 +75,7 @@ async def calls(
     tool: str | None = None,
     result: str | None = None,
     call: uuid.UUID | None = None,
+    ts: datetime | None = None,
     before: datetime | None = None,
     cursor: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
@@ -82,6 +83,9 @@ async def calls(
     """The newest calls, with filters, one page at a time. Arguments and results are never stored.
 
     ``call`` is one call's ID, for Try it's link to the row of the run it made.
+    With ``ts``, the call's time from the run's answer, it is one primary-key
+    lookup; without it (older links), only the last 24 hours are searched, as
+    no index starts with the ID.
     Pages run newest first, ordered by time and then ID, so calls logged in the
     same instant keep a fixed order. ``next`` is the cursor for the following
     page, or null on the last one. A cursor points just past the last row
@@ -90,6 +94,10 @@ async def calls(
     query = select(CallLog).order_by(CallLog.ts.desc(), CallLog.id.desc()).limit(limit + 1)
     if call:
         query = query.where(CallLog.id == call)
+        if ts:
+            query = query.where(CallLog.ts == ts)
+        else:
+            query = query.where(CallLog.ts >= datetime.now(UTC) - timedelta(hours=24))
     for column, value in (
         (CallLog.app, app),
         (CallLog.server, server),
@@ -132,11 +140,30 @@ async def calls(
 
 
 @router.get("/activity/changes")
-async def changes(session: Session, _: Viewer, limit: int = Query(default=100, le=500)) -> list:
-    """Who changed which setting. Never secrets."""
-    rows = (
-        await session.scalars(select(ChangeLog).order_by(ChangeLog.id.desc()).limit(limit))
-    ).all()
+async def changes(
+    session: Session,
+    _: Viewer,
+    limit: int = Query(default=100, le=500),
+    server: str | None = None,
+) -> list:
+    """Who changed which setting. Never secrets.
+
+    ``server`` keeps one server's changes and its tools' (named ``server/tool``),
+    for the History on its page; without it, a server's older changes fall out
+    of the newest ``limit`` once enough happens elsewhere.
+    """
+    query = select(ChangeLog).order_by(ChangeLog.id.desc()).limit(limit)
+    if server:
+        query = query.where(
+            or_(
+                and_(ChangeLog.kind == "server", ChangeLog.name == server),
+                and_(
+                    ChangeLog.kind == "tool",
+                    ChangeLog.name.startswith(f"{server}/", autoescape=True),
+                ),
+            )
+        )
+    rows = (await session.scalars(query)).all()
     return [
         {
             "id": r.id,

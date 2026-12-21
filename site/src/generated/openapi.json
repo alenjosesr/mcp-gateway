@@ -833,6 +833,38 @@
         ]
       }
     },
+    "/api/approvals/count": {
+      "get": {
+        "tags": [
+          "approvals"
+        ],
+        "summary": "Count Approvals",
+        "description": "How many definitions wait for review, for the console's sidebar. One count query.\n\n**Needs:** a console session (viewer or admin).",
+        "operationId": "count_approvals_api_approvals_count_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Count Approvals Api Approvals Count Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in, or the key is unknown or expired."
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/approvals": {
       "get": {
         "tags": [
@@ -1055,7 +1087,7 @@
           "approvals"
         ],
         "summary": "List Tools",
-        "description": "Every tool apps might see, and which apps can call it (\"who can call delete_ticket?\").\n\nA tool waiting for review has no approved definition yet; it shows the pending one,\nso its description and \"may change data\" marks are there before anyone approves it.\nA ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.\n\n**Needs:** a console session (viewer or admin).",
+        "description": "Every tool apps might see, and which apps can call it (\"who can call delete_ticket?\").\n\nA tool waiting for review has no approved definition yet; it shows the pending one,\nso its description and \"may change data\" marks are there before anyone approves it.\nA ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.\n``apps`` includes an app whose rule gives the tool only to people in some groups.\n\n**Needs:** a console session (viewer or admin).",
         "operationId": "list_tools_api_tools_get",
         "responses": {
           "200": {
@@ -1742,7 +1774,7 @@
           "activity"
         ],
         "summary": "Calls",
-        "description": "The newest calls, with filters, one page at a time. Arguments and results are never stored.\n\n``call`` is one call's ID, for Try it's link to the row of the run it made.\nPages run newest first, ordered by time and then ID, so calls logged in the\nsame instant keep a fixed order. ``next`` is the cursor for the following\npage, or null on the last one. A cursor points just past the last row\nshown (keyset paging), so calls arriving meanwhile don't shift later pages.\n\n**Needs:** a console session (viewer or admin).",
+        "description": "The newest calls, with filters, one page at a time. Arguments and results are never stored.\n\n``call`` is one call's ID, for Try it's link to the row of the run it made.\nWith ``ts``, the call's time from the run's answer, it is one primary-key\nlookup; without it (older links), only the last 24 hours are searched, as\nno index starts with the ID.\nPages run newest first, ordered by time and then ID, so calls logged in the\nsame instant keep a fixed order. ``next`` is the cursor for the following\npage, or null on the last one. A cursor points just past the last row\nshown (keyset paging), so calls arriving meanwhile don't shift later pages.\n\n**Needs:** a console session (viewer or admin).",
         "operationId": "calls_api_activity_calls_get",
         "parameters": [
           {
@@ -1824,6 +1856,23 @@
                 }
               ],
               "title": "Call"
+            }
+          },
+          {
+            "name": "ts",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ts"
             }
           },
           {
@@ -1912,7 +1961,7 @@
           "activity"
         ],
         "summary": "Changes",
-        "description": "Who changed which setting. Never secrets.\n\n**Needs:** a console session (viewer or admin).",
+        "description": "Who changed which setting. Never secrets.\n\n``server`` keeps one server's changes and its tools' (named ``server/tool``),\nfor the History on its page; without it, a server's older changes fall out\nof the newest ``limit`` once enough happens elsewhere.\n\n**Needs:** a console session (viewer or admin).",
         "operationId": "changes_api_activity_changes_get",
         "parameters": [
           {
@@ -1924,6 +1973,22 @@
               "maximum": 500,
               "default": 100,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "server",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Server"
             }
           }
         ],

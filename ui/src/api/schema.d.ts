@@ -271,6 +271,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Approvals
+         * @description How many definitions wait for review, for the console's sidebar. One count query.
+         */
+        get: operations["count_approvals_api_approvals_count_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals": {
         parameters: {
             query?: never;
@@ -365,6 +385,7 @@ export interface paths {
          *     A tool waiting for review has no approved definition yet; it shows the pending one,
          *     so its description and "may change data" marks are there before anyone approves it.
          *     A ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.
+         *     ``apps`` includes an app whose rule gives the tool only to people in some groups.
          */
         get: operations["list_tools_api_tools_get"];
         put?: never;
@@ -568,6 +589,9 @@ export interface paths {
          * @description The newest calls, with filters, one page at a time. Arguments and results are never stored.
          *
          *     ``call`` is one call's ID, for Try it's link to the row of the run it made.
+         *     With ``ts``, the call's time from the run's answer, it is one primary-key
+         *     lookup; without it (older links), only the last 24 hours are searched, as
+         *     no index starts with the ID.
          *     Pages run newest first, ordered by time and then ID, so calls logged in the
          *     same instant keep a fixed order. ``next`` is the cursor for the following
          *     page, or null on the last one. A cursor points just past the last row
@@ -592,6 +616,10 @@ export interface paths {
         /**
          * Changes
          * @description Who changed which setting. Never secrets.
+         *
+         *     ``server`` keeps one server's changes and its tools' (named ``server/tool``),
+         *     for the History on its page; without it, a server's older changes fall out
+         *     of the newest ``limit`` once enough happens elsewhere.
          */
         get: operations["changes_api_activity_changes_get"];
         put?: never;
@@ -2062,6 +2090,28 @@ export interface operations {
             };
         };
     };
+    count_approvals_api_approvals_count_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     list_approvals_api_approvals_get: {
         parameters: {
             query?: never;
@@ -2589,6 +2639,7 @@ export interface operations {
                 tool?: string | null;
                 result?: string | null;
                 call?: string | null;
+                ts?: string | null;
                 before?: string | null;
                 cursor?: string | null;
                 limit?: number;
@@ -2625,6 +2676,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                server?: string | null;
             };
             header?: never;
             path?: never;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { get, loggedOut, post } from "../api/client";
-import type { Approval, AuthState, LogoutOut } from "../api/types";
+import type { AuthState, LogoutOut } from "../api/types";
 import { useTheme, type ThemeChoice } from "../lib/theme";
 import { Drawer } from "./ui/overlay";
 import { cx } from "./ui/primitives";
@@ -30,8 +30,10 @@ export function Layout({ auth, children }: { auth: AuthState; children: ReactNod
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const main = useRef<HTMLElement>(null);
-  const approvals = useQuery({ queryKey: ["approvals"], queryFn: () => get<Approval[]>("/api/approvals"), refetchInterval: LIVE });
-  const pending = approvals.data?.length ?? 0;
+  // Just the count: the full list costs the server a few queries per waiting tool, every few seconds, on every tab.
+  // Under ["approvals", …], so invalidating ["approvals"] after a decision refreshes it too.
+  const approvals = useQuery({ queryKey: ["approvals", "count"], queryFn: () => get<{ pending: number }>("/api/approvals/count"), refetchInterval: LIVE });
+  const pending = approvals.data?.pending ?? 0;
   // Below lg the sidebar is a menu in a drawer, opened from the top bar.
   const [menuOpen, setMenuOpen] = useState(false);
 

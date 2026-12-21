@@ -48,9 +48,10 @@ def run(stack: Stack, app: str, tool: str, arguments: dict | None = None, **kw):
     return stack.api("POST", "/api/try/run", json=body)
 
 
-async def logged(stack: Stack, call_id: str) -> dict:
+async def logged(stack: Stack, call_id: str, ts: str | None = None) -> dict:
     async def row():
-        rows = stack.api("GET", f"/api/activity/calls?call={call_id}").json()["items"]
+        params = {"call": call_id, **({"ts": ts} if ts else {})}
+        rows = stack.api("GET", "/api/activity/calls", params=params).json()["items"]
         return rows[0] if rows else None
 
     return await eventually(row)
@@ -125,9 +126,10 @@ async def test_the_apps_rate_limit_applies(stack):
     assert first["result"] == "ok"
     assert second["result"] == "limited"
     assert "Too many calls" in second["content"][0]["text"]
-    # The link from Try it finds its own row, not just the newest one.
-    row = await logged(stack, first["call_id"])
-    assert (row["id"], row["result"]) == (first["call_id"], "ok")
+    # The link from Try it finds its own row, not just the newest one, by its
+    # time and ID: the call log's primary key (#50).
+    row = await logged(stack, first["call_id"], first["ts"])
+    assert (row["id"], row["result"], row["ts"]) == (first["call_id"], "ok", first["ts"])
 
 
 async def test_the_result_size_cap_applies(stack):

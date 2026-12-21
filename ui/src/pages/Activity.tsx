@@ -52,8 +52,8 @@ const ROW_TINT = {
  */
 function Calls({ live, onOlder }: { live: boolean; onOlder: () => void }) {
   const [params, setParams] = useSearchParams();
-  // `call`: one call, from Try it's "See it in Activity".
-  const filters = { app: params.get("app") ?? "", server: params.get("server") ?? "", tool: params.get("tool") ?? "", result: params.get("result") ?? "", call: params.get("call") ?? "" };
+  // `call`: one call, from Try it's "See it in Activity"; `ts`, its time, makes that a primary-key lookup.
+  const filters = { app: params.get("app") ?? "", server: params.get("server") ?? "", tool: params.get("tool") ?? "", result: params.get("result") ?? "", call: params.get("call") ?? "", ts: params.get("ts") ?? "" };
   const qs = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
   // Pages chain by cursor: each asks for the calls after the last row of the one before.
   const calls = useInfiniteQuery({
@@ -77,6 +77,16 @@ function Calls({ live, onOlder }: { live: boolean; onOlder: () => void }) {
         const next = new URLSearchParams(prev);
         if (value) next.set(key, value);
         else next.delete(key);
+        return next;
+      },
+      { replace: true },
+    );
+  const showAll = () =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("call");
+        next.delete("ts");
         return next;
       },
       { replace: true },
@@ -120,7 +130,7 @@ function Calls({ live, onOlder }: { live: boolean; onOlder: () => void }) {
             </span>{" "}
             It appears a second or two after it ends.
           </span>
-          <Button variant="ghost" size="sm" onClick={() => setFilter("call", "")}>
+          <Button variant="ghost" size="sm" onClick={showAll}>
             Show all calls
           </Button>
         </p>

@@ -164,6 +164,8 @@ async def run_tool(body: RunIn, request: Request, session: Session, admin: Runne
     refused = code not in _ANSWERED
     answer: dict[str, Any] = {
         "call_id": str(call_id) if record else None,
+        # With the ID, the call log's primary key: Activity's link finds the row at once.
+        "ts": record.ts if record else None,
         "result": code,
         "detail": record.detail if record else error,
         "duration_ms": record.duration_ms

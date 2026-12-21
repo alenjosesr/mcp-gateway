@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NotificationsPage, NotifyChannel, SettingsPage as SettingsData } from "../api/types";
 import { fakeBackend, renderPage } from "../test/render";
 import { SettingsPage } from "./Settings";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
+});
 
 const SECRET_URL = "https://hooks.slack.com/services/T000/B000/s3cr3tPart";
 const SETTINGS: SettingsData = {
@@ -71,6 +75,27 @@ function open(channels: NotifyChannel[], extra: Record<string, unknown> = {}) {
   renderPage(<SettingsPage />, { path: "/settings", url: "/settings" });
   return backend;
 }
+
+it("keeps the page and a half-typed secret address when a background refresh fails", async () => {
+  let down = false;
+  open([], {
+    "GET /api/settings": () => {
+      if (down) throw new Error("connection refused");
+      return SETTINGS;
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Add channel" }));
+  const address = () => within(screen.getByRole("dialog", { name: "Add a notification channel" })).getByLabelText("Address") as HTMLInputElement;
+  fireEvent.change(address(), { target: { value: SECRET_URL } });
+
+  down = true;
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true); // refetches, as coming back to the tab does
+  });
+  expect(await screen.findByText(/Refreshing the settings didn't work/)).toBeTruthy();
+  expect(address().value).toBe(SECRET_URL);
+});
 
 describe("notification channels", () => {
   it("adds a channel and never shows its address afterwards", async () => {

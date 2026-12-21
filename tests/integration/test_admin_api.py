@@ -53,6 +53,20 @@ async def test_rename_must_keep_the_server_prefix(stack, samples):
     stack.api("DELETE", "/api/servers/docs-two")
 
 
+async def test_the_sidebar_count_matches_the_approvals_list(stack, samples):
+    """The sidebar's badge reads one count instead of the whole list (#45)."""
+    stack.add_server(docs_body(samples, name="docs-counted"), approve=False, on=False)
+    waiting = stack.api("GET", "/api/approvals").json()
+    assert any(a["server"] == "docs-counted" for a in waiting)
+    r = stack.api("GET", "/api/approvals/count")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"pending": len(waiting)}
+    stack.api("DELETE", "/api/servers/docs-counted")
+    assert stack.api("GET", "/api/approvals/count").json() == {
+        "pending": len(stack.api("GET", "/api/approvals").json())
+    }
+
+
 async def test_server_can_move_to_another_sign_in_and_delete_cleans_up(stack, samples):
     stack.add_server(docs_body(samples, name="docs-moving"), approve=False, on=False)
     assert "docs-moving" in _sign_in(stack, "docs-moving-key")["used_by"]
@@ -93,6 +107,25 @@ async def test_changes_have_ids_and_bare_api_path_is_json(stack):
     r = stack.api("GET", "/api")
     assert r.status_code == 404
     assert r.headers["content-type"].startswith("application/json")
+
+
+async def test_a_servers_history_keeps_its_changes_however_much_happens_elsewhere(stack, samples):
+    """History read the newest changes of the whole installation, then filtered (#47)."""
+    stack.add_server(docs_body(samples, name="docs-history"), on=False)
+    for owner in ("a", "b", "c"):  # newer changes elsewhere, one with a look-alike name
+        assert stack.api("PATCH", "/api/servers/docs", json={"owner": owner}).status_code == 200
+    rows = stack.api("GET", "/api/activity/changes?server=docs-history&limit=3").json()
+    assert len(rows) == 3
+    assert all(
+        (r["kind"] == "server" and r["name"] == "docs-history")
+        or (r["kind"] == "tool" and r["name"].startswith("docs-history/"))
+        for r in rows
+    ), rows
+    assert any(r["kind"] == "tool" and r["action"] == "approve" for r in rows)
+    # "docs" doesn't take in docs-history's tools.
+    docs = stack.api("GET", "/api/activity/changes?server=docs").json()
+    assert docs and all(r["name"] == "docs" or r["name"].startswith("docs/") for r in docs)
+    stack.api("DELETE", "/api/servers/docs-history")
 
 
 async def test_tools_waiting_for_review_show_the_pending_definition(stack, samples):

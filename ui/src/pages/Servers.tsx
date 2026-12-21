@@ -11,7 +11,7 @@ import { Badge, ButtonLink, cx, LoadingRows, Panel } from "../components/ui/prim
 import { Table, Td, Th, useRowExit } from "../components/Table";
 import { ago } from "../lib/format";
 import { LIVE } from "../lib/live";
-import { useCanEdit, VIEWER_HINT } from "../lib/role";
+import { EditOnly, useCanEdit, VIEWER_HINT } from "../lib/role";
 import { TYPE_LABELS } from "../lib/schemaForm";
 import { canDelete, PrunedBadge, SourceBadge, switchState } from "../components/SourceBadge";
 
@@ -75,9 +75,11 @@ export function ServersPage() {
                       )}
                     </div>
                     {s.state === "draft" && (
-                      <Link to={`/servers/new?continue=${encodeURIComponent(s.name)}`} className="mt-1 block text-[12.5px] text-accent-ink underline underline-offset-2">
-                        Continue setup
-                      </Link>
+                      <EditOnly>
+                        <Link to={`/servers/new?continue=${encodeURIComponent(s.name)}`} className="mt-1 block text-[12.5px] text-accent-ink underline underline-offset-2">
+                          Continue setup
+                        </Link>
+                      </EditOnly>
                     )}
                   </Td>
                   <Td>

@@ -356,7 +356,7 @@ export function RunOutcome({ result }: { result: RunResult }) {
         <ResultBadge result={result.result} />
         <span className="tabular-nums text-[13px] text-muted">{Math.round(result.duration_ms)} ms</span>
         {result.call_id && (
-          <Link to={`/activity?call=${result.call_id}`} className="ml-auto text-[13px] text-accent-ink underline underline-offset-2">
+          <Link to={`/activity?${new URLSearchParams({ call: result.call_id, ...(result.ts ? { ts: result.ts } : {}) })}`} className="ml-auto text-[13px] text-accent-ink underline underline-offset-2">
             See it in Activity
           </Link>
         )}

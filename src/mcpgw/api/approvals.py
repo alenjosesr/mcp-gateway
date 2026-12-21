@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from mcpgw import approvals
+from mcpgw import approvals, budget
 from mcpgw.api.deps import Editor, Session, State, Viewer
 from mcpgw.db.models import App, Rule, Server, ToolDefinition
 from mcpgw.names import name_problem
@@ -56,6 +56,15 @@ async def _taken_names(session, server_id, original_name: str) -> set[str]:
         .all()
     )
     return set(rows)
+
+
+@router.get("/approvals/count")
+async def count_approvals(session: Session, _: Viewer) -> dict:
+    """How many definitions wait for review, for the console's sidebar. One count query."""
+    pending = await session.scalar(
+        select(func.count()).select_from(ToolDefinition).where(ToolDefinition.state == "pending")
+    )
+    return {"pending": pending or 0}
 
 
 @router.get("/approvals")
@@ -190,6 +199,7 @@ async def list_tools(state: State, session: Session, _: Viewer) -> list[dict]:
     A tool waiting for review has no approved definition yet; it shows the pending one,
     so its description and "may change data" marks are there before anyone approves it.
     A ``rejected`` tool (rejected or withdrawn, nothing pending) shows no definition.
+    ``apps`` includes an app whose rule gives the tool only to people in some groups.
     """
     snapshot = state.holder.current
     if snapshot is None:
@@ -200,7 +210,13 @@ async def list_tools(state: State, session: Session, _: Viewer) -> list[dict]:
     )
     out = []
     for tool in tools:
-        apps = sorted(a.name for a in snapshot.apps.values() if rule_matches(a, tool))
+        # As the context budget counts: a rule for some groups counts, as if
+        # the person were in every group, so a group-only rule isn't "nobody".
+        apps = sorted(
+            a.name
+            for a in snapshot.apps.values()
+            if rule_matches(budget.app_snap(a.id, a.name, a.rules), tool)
+        )
         pending = not tool.definition
         definition = tool.definition or waiting.get((tool.server_id, tool.original_name)) or {}
         out.append(

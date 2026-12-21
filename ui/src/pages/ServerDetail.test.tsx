@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ServerDetail, Stats } from "../api/types";
 import { fakeBackend, renderPage } from "../test/render";
 import { RoleProvider, VIEWER_HINT, type Role } from "../lib/role";
 import { ServerDetailPage } from "./ServerDetail";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
+});
 
 const SERVER: ServerDetail = {
   name: "tickets",
@@ -161,4 +165,44 @@ it("explains in the danger zone why a file entry can't be deleted here", async (
   const zone = await screen.findByRole("region", { name: "Delete this server" });
   expect(within(zone).getByText("Managed by platform-team; remove it from the files and apply with --prune, or switch it off.")).toBeTruthy();
   expect((within(zone).getByRole("button", { name: "Delete this server…" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("keeps the page and an open Edit dialog when a background refresh fails", async () => {
+  let down = false;
+  fakeBackend({
+    "GET /api/servers/tickets": () => {
+      if (down) throw new Error("connection refused");
+      return SERVER;
+    },
+    "GET /api/activity/stats": stats("1h"),
+  });
+  renderPage(
+    <RoleProvider role="admin">
+      <ServerDetailPage />
+    </RoleProvider>,
+    { path: "/servers/:name", url: "/servers/tickets" },
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  const owner = within(await screen.findByRole("dialog")).getByLabelText("Owner") as HTMLInputElement;
+  fireEvent.change(owner, { target: { value: "half-typed" } });
+
+  down = true;
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true); // refetches, as coming back to the tab does
+  });
+  expect(await screen.findByText(/Refreshing tickets didn't work/)).toBeTruthy();
+  expect((within(screen.getByRole("dialog")).getByLabelText("Owner") as HTMLInputElement).value).toBe("half-typed");
+  expect(screen.getByRole("table", { name: "Tools of tickets" })).toBeTruthy();
+});
+
+it("asks the gateway for this server's history only, once the panel opens", async () => {
+  const { backend } = open();
+  await screen.findByRole("table", { name: "Tools of tickets" });
+  const changeCalls = () => backend.calls.filter((c) => c.path.startsWith("/api/activity/changes"));
+  expect(changeCalls()).toEqual([]); // nothing while History is closed
+
+  fireEvent.click(screen.getByRole("button", { name: /History/ }));
+  await waitFor(() => expect(changeCalls().map((c) => c.path)).toEqual(["/api/activity/changes?server=tickets&limit=200"]));
+  expect(await screen.findByText("No changes recorded.")).toBeTruthy();
 });

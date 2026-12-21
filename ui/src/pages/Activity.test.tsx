@@ -106,6 +106,19 @@ describe("calls", () => {
     expect(q.get("limit")).toBe(String(PAGE_SIZE));
   });
 
+  it("asks for the one call by time and ID, and drops both for all calls", async () => {
+    const backend = open([call(7, "ok")]);
+    renderAt("/activity?call=7&ts=2026-12-21T16%3A23%3A02.920176Z");
+    await screen.findByText(/Showing one call/);
+    const q = new URL(backend.calls.find((c) => c.path.startsWith("/api/activity/calls"))!.path, "http://x").searchParams;
+    expect([q.get("call"), q.get("ts")]).toEqual(["7", "2026-12-21T16:23:02.920176Z"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show all calls" }));
+    await waitFor(() => expect(screen.queryByText(/Showing one call/)).toBeNull());
+    const last = new URL(backend.calls.filter((c) => c.path.startsWith("/api/activity/calls")).at(-1)!.path, "http://x").searchParams;
+    expect([last.get("call"), last.get("ts")]).toEqual([null, null]);
+  });
+
   it("keeps the one-call banner's full stop next to the call ID", async () => {
     open([call(7, "ok")]);
     renderAt("/activity?call=7");

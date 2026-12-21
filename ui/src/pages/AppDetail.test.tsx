@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppDetail, Stats } from "../api/types";
 import { fakeBackend, renderPage } from "../test/render";
 import { RoleProvider, VIEWER_HINT, type Role } from "../lib/role";
 import { AppDetailPage } from "./AppDetail";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
+});
 
 const connect = { claude_code: "claude mcp add", claude_code_project: "{}", cursor: "{}", vscode: "{}", python: "print()" };
 const APP: AppDetail = {
@@ -72,6 +76,35 @@ describe("adding a second key", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Add a key/ })).toBeNull());
     expect(backend.calls.filter((c) => c.method === "POST")).toEqual([]);
   });
+});
+
+it("keeps the page and an open dialog when a background refresh fails", async () => {
+  let down = false;
+  fakeBackend({
+    "GET /api/apps/support-assistant": () => {
+      if (down) throw new Error("connection refused");
+      return APP;
+    },
+    "GET /api/servers": [],
+    "GET /api/activity/stats": STATS,
+  });
+  renderPage(
+    <RoleProvider role="admin">
+      <AppDetailPage />
+    </RoleProvider>,
+    { path: "/apps/:name", url: "/apps/support-assistant" },
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Add a second key" }));
+  const name = () => within(screen.getByRole("dialog", { name: /Add a key/ })).getByLabelText("Name") as HTMLInputElement;
+  fireEvent.change(name(), { target: { value: "laptop" } });
+
+  down = true;
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true); // refetches, as coming back to the tab does
+  });
+  expect(await screen.findByText(/Refreshing support-assistant didn't work/)).toBeTruthy();
+  expect(name().value).toBe("laptop");
 });
 
 describe("unsaved changes", () => {
