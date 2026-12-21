@@ -24,7 +24,9 @@ Keys: discovery and the key set are read on first use and again after
 ``REFRESH_S``. A token signed with a key we don't know (the login rotated its
 keys) makes us read them again, but at most once per ``RETRY_S``, so tokens
 with made-up key IDs can't turn the gateway into a load generator for the
-login. If the login is away, the keys we have keep working.
+login. If the login is away, the keys we have keep working, and while one
+request waits on a slow login the others use the keys we have instead of
+waiting with it.
 
 Company login for the console (``mcpgw.console_login``) reuses ``Discovery`` and
 ``OidcVerifier.claims`` with its own audience, the console's client ID.
@@ -316,6 +318,10 @@ class Discovery:
     async def _refresh(self, have: Callable[[], bool]) -> None:
         """Fetch again unless what ``have`` checks is there and fresh; rate limited."""
         if self._fresh() and have():
+            return
+        if have() and self._lock.locked():
+            # Another request is already fetching. The keys we hold still work,
+            # so don't queue behind a login that may take 10-20 s to answer.
             return
         async with self._lock:
             if self._fresh() and have():

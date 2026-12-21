@@ -4,6 +4,18 @@ What changed in each release. The design behind each one is in
 [ADR 0001](docs/adr/0001-mcp-gateway-and-registry.md), section 23, and what
 went wrong while building it is in the [build log](docs/build-log.md).
 
+## Unreleased
+
+### Fixes
+
+- **A slow company login no longer holds up every company-token call
+  ([#43](https://github.com/alenjosesr/mcp-gateway/issues/43)).** When the
+  login's keys were due for their hourly refresh and the login was slow or
+  away, every call with a company token waited for the one request that was
+  fetching them, up to 20 seconds. Now only that request waits; the others
+  check tokens with the keys already held. The rate limit on fetches is
+  unchanged.
+
 ## 2.0.1 (2026-12-19)
 
 ### Fixes

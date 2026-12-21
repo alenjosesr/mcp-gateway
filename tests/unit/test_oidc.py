@@ -9,6 +9,7 @@ decoded. The token checks use our own keys and a fake login over
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hmac
 import json
@@ -559,6 +560,30 @@ async def test_login_away_keeps_the_keys_we_have(verifier, login, clock):
     login.fail = True
     clock.t += 3601
     assert await verifier.verify(login.token())
+
+
+async def test_slow_login_doesnt_hold_up_calls_while_we_have_keys(verifier, login, clock):
+    """Issue #43: one request waits on a slow login; the others use the keys we have."""
+    assert await verifier.verify(login.token())
+    fast = login.handler
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(request: httpx2.Request) -> httpx2.Response:
+        reached.set()
+        await release.wait()
+        return fast(request)
+
+    login.handler = slow
+    clock.t += 3601  # the keys are due for a refresh
+    first = asyncio.create_task(verifier.verify(login.token()))
+    await asyncio.wait_for(reached.wait(), 1)
+    # The refresh is still running; a second call answers at once with the held keys.
+    caller = await asyncio.wait_for(verifier.verify(login.token()), 1)
+    assert caller.client_id == "support-assistant"
+    assert not first.done()
+    release.set()
+    assert await first
+    assert login.jwks_fetches == 2
 
 
 async def test_discovery_naming_another_issuer_is_refused(verifier, login):
