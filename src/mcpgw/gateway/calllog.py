@@ -302,7 +302,10 @@ class CallLogWriter:
                 stats: dict[tuple, _Minute] = {}
                 for r in batch:
                     minute = r.ts.replace(second=0, microsecond=0)
-                    k = (minute, r.app or "", r.server or "", r.tool or "", r.result)
+                    # A name the app made up isn't a stats row of its own, as in the
+                    # metrics: random names would add rows without limit (#49).
+                    tool = "" if r.result == "unknown_tool" else r.tool or ""
+                    k = (minute, r.app or "", r.server or "", tool, r.result)
                     stats.setdefault(k, _Minute()).add(r.duration_ms)
                 # In key order, so two copies lock the same rows in the same order
                 # and can't deadlock each other (#41).

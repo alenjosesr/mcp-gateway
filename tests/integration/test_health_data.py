@@ -11,7 +11,7 @@ from sqlalchemy import delete, event, select
 from mcpgw.crypto import Vault
 from mcpgw.db.engine import Database
 from mcpgw.db.migrate import migrate
-from mcpgw.db.models import Server, ServerCopy, ToolDefinition
+from mcpgw.db.models import CallStats, Server, ServerCopy, ToolDefinition
 from mcpgw.gateway.calllog import CallLogWriter, CallRecord
 from mcpgw.health import HealthChecker, add_definition
 from mcpgw.settings import Settings
@@ -107,3 +107,18 @@ async def test_call_stats_rows_are_upserted_in_key_order(db):
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", seen)
     assert tools == ["order-a", "order-b", "order-c"]
+
+
+async def test_made_up_tool_names_share_one_call_stats_row(db):
+    """#49: each random name would be a new stats row per minute; they get an empty name."""
+    writer = CallLogWriter(db, people="none")
+    for name in ("made-up-1", "made-up-2"):
+        writer.write(_record(name, "unknown_tool"))
+    await writer.flush()
+    async with db.session() as session:
+        rows = (
+            await session.execute(
+                select(CallStats.tool, CallStats.count).where(CallStats.result == "unknown_tool")
+            )
+        ).all()
+    assert [tuple(r) for r in rows] == [("", 2)]
