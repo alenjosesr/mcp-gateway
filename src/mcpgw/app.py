@@ -248,7 +248,6 @@ def create_app(settings: Settings) -> FastAPI:
     keeper = TokenKeeper(
         db,
         vault,
-        resource=settings.audience,
         local_setup=settings.local_setup,
         notify_repeat=settings.notify_repeat,
     )

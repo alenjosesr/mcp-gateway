@@ -1,5 +1,38 @@
 # Upgrading
 
+## Upgrading from 2.0.1 to the next release
+
+No migrations and no new settings. One change alters what token services
+receive, so check it before you roll out.
+
+### `service_token` sign-ins: the `resource` field names the server
+
+Token requests carry the `resource` field (RFC 8707) unless the sign-in has
+`send_resource: false`. Up to 2.0.1 it was the gateway's own `/mcp` address
+(`MCPGW_AUDIENCE`, by default `<public URL>/mcp`). It now names the server
+the token is for, by its canonical address: the confirmed server address with
+lowercase scheme and host, without the default port, query, fragment or
+trailing `/`. A sign-in used by several servers sends one `resource` per
+server ([#63](https://github.com/alenjosesr/mcp-gateway/issues/63)).
+
+What that means for each token service:
+
+- **It ignores `resource`** (many in-house services and most client
+  credentials setups): nothing changes.
+- **It uses `resource` as the token's audience**: tokens are now issued for
+  the server, which is what a server that checks the audience expects. If you
+  had registered the gateway's `/mcp` address as a resource there, register
+  the servers' addresses instead.
+- **It refuses values it doesn't know**, or accepts only one `resource` per
+  request: register the servers' addresses, split a shared sign-in into one
+  per server, or keep the old value with
+  `extra_fields: {resource: https://gateway.example.com/mcp}`.
+
+To check before the rollout, run **Test** on each `service_token` sign-in on
+the new version: it asks for a token with the new value, and stores nothing.
+The renewals of copies still on 2.0.1 keep sending the old value until they
+are replaced; the token they share in the database is the one fetched last.
+
 ## Upgrading from 1.1 to 2
 
 Copies of 1.1 and 2 can share one database while you roll out, and you can

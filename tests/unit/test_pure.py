@@ -410,6 +410,64 @@ def test_database_url_from_a_file(monkeypatch, tmp_path):
         Settings()
 
 
+def test_tls_options_in_the_database_url_reach_both_kinds_of_connection():
+    """Issue #65: ``?sslmode=`` broke the SQLAlchemy pools, ``?ssl=`` the LISTEN connection."""
+    from mcpgw.settings import split_tls_options
+
+    url = "postgresql://u:p%40ss@db:5432/x?sslmode=verify-full&sslrootcert=/ca/ca.crt&app=a"
+    settings = _settings(database_url=url)
+    assert settings.sqlalchemy_url == "postgresql+asyncpg://u:p%40ss@db:5432/x?app=a"
+    assert settings.database_tls_dsn == (
+        "postgresql://?sslmode=verify-full&sslrootcert=%2Fca%2Fca.crt"
+    )
+    assert settings.asyncpg_url == (
+        "postgresql://u:p%40ss@db:5432/x?app=a&sslmode=verify-full&sslrootcert=%2Fca%2Fca.crt"
+    )
+    # SQLAlchemy's spelling counts too; an address without options is unchanged.
+    assert split_tls_options("postgresql://u@db/x?ssl=require") == (
+        "postgresql://u@db/x",
+        "postgresql://?sslmode=require",
+    )
+    assert _settings(database_url="postgresql://u@db/x?ssl=require").asyncpg_url == (
+        "postgresql://u@db/x?sslmode=require"
+    )
+    plain = _settings(database_url="postgresql://u:p@db/x")
+    assert plain.sqlalchemy_url == "postgresql+asyncpg://u:p@db/x"
+    assert plain.database_tls_dsn is None and plain.asyncpg_url == "postgresql://u:p@db/x"
+
+
+async def test_the_pools_give_asyncpg_tls_options_it_accepts(monkeypatch):
+    """Issue #65: SQLAlchemy handed ``sslmode`` to ``asyncpg.connect``, which takes no such name."""
+    import inspect
+
+    import asyncpg
+
+    from mcpgw.db.engine import Database
+
+    accepted = set(inspect.signature(asyncpg.connect).parameters)
+    seen: list[dict] = []
+
+    async def connect(*args, **kwargs):
+        seen.append(kwargs)
+        raise OSError("no database in unit tests")
+
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    url = "postgresql://u:p@db:5433/x?sslmode=verify-full&sslrootcert=/ca/ca.crt"
+    db = Database.connect(_settings(database_url=url))
+    try:
+        for engine in (db.engine, db.renewal_engine):
+            with pytest.raises(OSError):
+                async with engine.connect():
+                    pass
+    finally:
+        await db.close()
+    assert len(seen) == 2
+    for kwargs in seen:
+        assert set(kwargs) <= accepted, set(kwargs) - accepted
+        assert kwargs["dsn"] == "postgresql://?sslmode=verify-full&sslrootcert=%2Fca%2Fca.crt"
+        assert (kwargs["host"], kwargs["port"], kwargs["database"]) == ("db", 5433, "x")
+
+
 # -- egress: hidden IPv4 and pinned addresses ---------------------------------------------
 
 
