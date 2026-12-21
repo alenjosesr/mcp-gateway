@@ -695,7 +695,7 @@ PAGES = {
     "docs/upgrading.md": (
         "guides/upgrade-to-2",
         "Upgrading",
-        "What to check before upgrading from 2.0.1, and the order of a rolling upgrade from "
+        "What to check before upgrading within release 2, and the order of a rolling upgrade from "
         "release 1.1 to 2, the migrations, and what 1.1 copies can't protect while both run.",
     ),
     "deploy/README.md": (

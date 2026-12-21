@@ -48,6 +48,7 @@ MAY_NAME_OLD_VERSIONS = (
     "CONTRIBUTING.md",
     "docs",
     "site/src/content/docs/project",
+    "site/src/content/docs/guides/upgrade-to-2.md",  # made from docs/upgrading.md
     "tests/unit/test_release.py",
     ".github",
     "pyproject.toml",
@@ -56,6 +57,7 @@ MAY_NAME_OLD_VERSIONS = (
     "site/package-lock.json",
     "ui/package.json",
     "ui/package-lock.json",
+    "ui/tools/package-lock.json",
 )
 
 _NUMBER = r"(?:0|[1-9][0-9]*)"
