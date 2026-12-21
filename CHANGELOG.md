@@ -37,6 +37,14 @@ change below alters what token services receive.
   what restarted copies wrote. They now follow the order in the ADR and the
   backup guide: add the key at the end, restart, move it to the top, restart,
   `mcpgw rotate-key`, then remove the old key.
+- **TLS options in `MCPGW_DATABASE_URL` work
+  ([#65](https://github.com/alenjosesr/mcp-gateway/issues/65)).**
+  `?sslmode=verify-full&sslrootcert=…` stopped the gateway's main connection
+  pools from connecting, and `?ssl=require` stopped the `LISTEN` connection, so
+  only `PGSSLMODE` and `PGSSLROOTCERT` worked. Now `sslmode`, `sslrootcert`,
+  `sslcert`, `sslkey` and libpq's other TLS options in the address apply to
+  every connection, with the same rules as libpq; `?ssl=<mode>` counts as
+  `sslmode`.
 
 ## 2.0.1 (2026-12-19)
 

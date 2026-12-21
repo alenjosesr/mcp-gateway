@@ -846,7 +846,7 @@ secret or an address. `mcpgw check-config` checks without starting.
 | Variable | Default | What |
 |---|---|---|
 | **Basics** | | |
-| `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN` |
+| `MCPGW_DATABASE_URL` | required | `postgresql://user:pass@host/db`. Needs a direct connection (no transaction pooler), for `LISTEN`. TLS options in the address (`?sslmode=verify-full&sslrootcert=/path/ca.crt`, also `sslcert` and `sslkey`) apply to every connection, as do `PGSSLMODE` and `PGSSLROOTCERT` |
 | `MCPGW_DATABASE_URL_FILE` | | A file holding that address instead, such as a mounted Secret, so the password isn't in the environment. Set one of the two |
 | `MCPGW_ENCRYPTION_KEYS_FILE` | required | One Fernet key per line, newest first. `mcpgw keygen` makes one |
 | `MCPGW_PUBLIC_URL` | `http://localhost:8080` | The address apps use. Must be HTTPS unless it is `localhost` |

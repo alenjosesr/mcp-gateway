@@ -267,3 +267,43 @@ async def test_a_day_already_in_the_default_partition_does_not_stop_the_others(p
         )
     finally:
         await db.close()
+
+
+async def test_sslmode_in_the_database_url_works_for_every_connection(pg, tmp_path):
+    """Issue #65: ``?sslmode=`` reaches the SQLAlchemy pools and the LISTEN connection alike.
+
+    The test Postgres has no TLS, so ``disable`` must connect everywhere and
+    ``require`` must fail everywhere for want of TLS, not for an unknown option.
+    """
+    import asyncpg
+    from sqlalchemy import text
+
+    keys = tmp_path / "k"
+    keys.write_text(Vault.new_key())
+    url = pg.new_database()
+    sep = "&" if "?" in url else "?"
+
+    off = _settings(f"{url}{sep}sslmode=disable", keys)
+    db = Database.connect(off)
+    try:
+        for engine in (db.engine, db.renewal_engine):
+            async with engine.connect() as conn:
+                assert await conn.scalar(
+                    text("SELECT NOT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+                )
+    finally:
+        await db.close()
+    listen = await asyncpg.connect(off.asyncpg_url, timeout=5)
+    await listen.close()
+
+    on = _settings(f"{url}{sep}sslmode=require", keys)
+    db = Database.connect(on)
+    try:
+        for engine in (db.engine, db.renewal_engine):
+            with pytest.raises(ConnectionError, match="SSL"):
+                async with engine.connect():
+                    pass
+    finally:
+        await db.close()
+    with pytest.raises(ConnectionError, match="SSL"):
+        await asyncpg.connect(on.asyncpg_url, timeout=5)
