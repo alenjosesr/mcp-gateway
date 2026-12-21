@@ -44,6 +44,12 @@ went wrong while building it is in the [build log](https://github.com/alenjosesr
   passes it, and `GET /api/activity/calls?call=…&ts=…` is a primary-key
   lookup. Links with only the ID search the last 24 hours
   ([#50](https://github.com/alenjosesr/mcp-gateway/issues/50)).
+- **Viewers no longer get a "Continue setup" link that ends in a 403.** The
+  server list showed it on draft rows to viewers too, and the setup page then
+  ran a server test they may not run. The link is now for admins only, as
+  the row menu already was; a viewer who opens the page gets no automatic
+  test, and "Test again" is locked for them
+  ([#51](https://github.com/alenjosesr/mcp-gateway/issues/51)).
 
 ## 2.0.1 (2026-12-19)
 

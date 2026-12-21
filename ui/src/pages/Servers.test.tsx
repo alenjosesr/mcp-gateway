@@ -152,6 +152,18 @@ it("locks every change in the menu for a viewer, and keeps Open", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("offers a draft's Continue setup link only to people who may change things", async () => {
+  open("viewer");
+  await screen.findByRole("button", { name: "Actions for billing" });
+  expect(screen.queryByRole("link", { name: "Continue setup" })).toBeNull(); // it ends in a 403 for a viewer
+});
+
+it("keeps a draft's Continue setup link for an admin", async () => {
+  open("admin");
+  const link = await screen.findByRole("link", { name: "Continue setup" });
+  expect(link.getAttribute("href")).toBe("/servers/new?continue=billing");
+});
+
 it("works from the keyboard: arrows open and move, Esc closes and returns focus", async () => {
   open();
   const button = await screen.findByRole("button", { name: "Actions for tickets" });

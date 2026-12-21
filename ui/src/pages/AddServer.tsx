@@ -16,6 +16,7 @@ import { ChangesData, ErrorBox, Notice, PageHeader, StepList } from "../componen
 import { Accordion } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Checkbox, cx, Field, Input, LoadingRows, Panel, Select, Spinner } from "../components/ui/primitives";
 import { hostOf, suggestName } from "../lib/format";
+import { useCanEdit } from "../lib/role";
 import { cleanSettings, defaultsFor, fieldsOf, mergeDeep, secretKeys, secretNeeded, type HeaderRow } from "../lib/schemaForm";
 
 const STEPS = ["Address", "Sign-in", "Test", "Tools", "Apps"];
@@ -589,10 +590,11 @@ function TestStep({
     setRuns((r) => r + 1);
     test.mutate();
   };
-  // Test once on arrival (the ref keeps StrictMode from testing twice).
+  // Test once on arrival (the ref keeps StrictMode from testing twice), if this person may run tests.
+  const canEdit = useCanEdit();
   const started = useRef(false);
   useEffect(() => {
-    if (started.current) return;
+    if (started.current || !canEdit) return;
     started.current = true;
     run();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -675,7 +677,7 @@ function TestStep({
               Back to change settings
             </Button>
           )}
-          <Button variant="quiet" onClick={run} busy={test.isPending}>
+          <Button variant="quiet" onClick={run} busy={test.isPending} edits>
             Test again
           </Button>
         </div>
