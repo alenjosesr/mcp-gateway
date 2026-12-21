@@ -613,6 +613,10 @@ export interface paths {
         /**
          * Changes
          * @description Who changed which setting. Never secrets.
+         *
+         *     ``server`` keeps one server's changes and its tools' (named ``server/tool``),
+         *     for the History on its page; without it, a server's older changes fall out
+         *     of the newest ``limit`` once enough happens elsewhere.
          */
         get: operations["changes_api_activity_changes_get"];
         put?: never;
@@ -2668,6 +2672,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                server?: string | null;
             };
             header?: never;
             path?: never;

@@ -375,12 +375,20 @@ function Item({ label, children, stacked }: { label: string; children: React.Rea
 }
 
 function History({ name }: { name: string }) {
-  const changes = useQuery({ queryKey: ["changes"], queryFn: () => get<ChangeRow[]>("/api/activity/changes?limit=200"), refetchInterval: LIVE });
-  const mine = (changes.data ?? []).filter((c) => (c.kind === "server" && c.name === name) || (c.kind === "tool" && c.name.startsWith(`${name}/`)));
+  // This server's changes only, filtered by the gateway, and only while the panel is open.
+  const [open, setOpen] = useState(false);
+  const changes = useQuery({
+    queryKey: ["changes", name],
+    queryFn: () => get<ChangeRow[]>(`/api/activity/changes?server=${enc(name)}&limit=200`),
+    enabled: open,
+  });
+  const mine = changes.data ?? [];
   return (
-    <Accordion heading="h2" summary={<Heading title="History" sub={changes.data ? `${mine.length} changes` : undefined} />} bodyClassName="pt-3">
+    <Accordion heading="h2" open={open} onToggle={setOpen} summary={<Heading title="History" sub={changes.data ? `${mine.length} changes` : undefined} />} bodyClassName="pt-3">
       <ErrorBox error={changes.error} what="Loading the history" />
-      {mine.length === 0 ? (
+      {changes.isPending ? (
+        open && <LoadingRows rows={2} />
+      ) : mine.length === 0 ? (
         <p className="text-[13px] text-muted">No changes recorded.</p>
       ) : (
         <ol className="grid gap-2 text-[13px]">

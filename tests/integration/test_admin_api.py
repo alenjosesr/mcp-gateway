@@ -109,6 +109,25 @@ async def test_changes_have_ids_and_bare_api_path_is_json(stack):
     assert r.headers["content-type"].startswith("application/json")
 
 
+async def test_a_servers_history_keeps_its_changes_however_much_happens_elsewhere(stack, samples):
+    """History read the newest changes of the whole installation, then filtered (#47)."""
+    stack.add_server(docs_body(samples, name="docs-history"), on=False)
+    for owner in ("a", "b", "c"):  # newer changes elsewhere, one with a look-alike name
+        assert stack.api("PATCH", "/api/servers/docs", json={"owner": owner}).status_code == 200
+    rows = stack.api("GET", "/api/activity/changes?server=docs-history&limit=3").json()
+    assert len(rows) == 3
+    assert all(
+        (r["kind"] == "server" and r["name"] == "docs-history")
+        or (r["kind"] == "tool" and r["name"].startswith("docs-history/"))
+        for r in rows
+    ), rows
+    assert any(r["kind"] == "tool" and r["action"] == "approve" for r in rows)
+    # "docs" doesn't take in docs-history's tools.
+    docs = stack.api("GET", "/api/activity/changes?server=docs").json()
+    assert docs and all(r["name"] == "docs" or r["name"].startswith("docs/") for r in docs)
+    stack.api("DELETE", "/api/servers/docs-history")
+
+
 async def test_tools_waiting_for_review_show_the_pending_definition(stack, samples):
     """The Tools page showed no description or marks for a tool nobody approved yet."""
     stack.add_server(docs_body(samples, name="docs-waiting"), approve=False, on=True)

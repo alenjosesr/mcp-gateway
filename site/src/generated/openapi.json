@@ -1944,7 +1944,7 @@
           "activity"
         ],
         "summary": "Changes",
-        "description": "Who changed which setting. Never secrets.\n\n**Needs:** a console session (viewer or admin).",
+        "description": "Who changed which setting. Never secrets.\n\n``server`` keeps one server's changes and its tools' (named ``server/tool``),\nfor the History on its page; without it, a server's older changes fall out\nof the newest ``limit`` once enough happens elsewhere.\n\n**Needs:** a console session (viewer or admin).",
         "operationId": "changes_api_activity_changes_get",
         "parameters": [
           {
@@ -1956,6 +1956,22 @@
               "maximum": 500,
               "default": 100,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "server",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Server"
             }
           }
         ],

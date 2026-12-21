@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, select, text, tuple_
+from sqlalchemy import and_, func, or_, select, text, tuple_
 
 from mcpgw import budget, latency
 from mcpgw.api.deps import Session, State, Viewer
@@ -132,11 +132,30 @@ async def calls(
 
 
 @router.get("/activity/changes")
-async def changes(session: Session, _: Viewer, limit: int = Query(default=100, le=500)) -> list:
-    """Who changed which setting. Never secrets."""
-    rows = (
-        await session.scalars(select(ChangeLog).order_by(ChangeLog.id.desc()).limit(limit))
-    ).all()
+async def changes(
+    session: Session,
+    _: Viewer,
+    limit: int = Query(default=100, le=500),
+    server: str | None = None,
+) -> list:
+    """Who changed which setting. Never secrets.
+
+    ``server`` keeps one server's changes and its tools' (named ``server/tool``),
+    for the History on its page; without it, a server's older changes fall out
+    of the newest ``limit`` once enough happens elsewhere.
+    """
+    query = select(ChangeLog).order_by(ChangeLog.id.desc()).limit(limit)
+    if server:
+        query = query.where(
+            or_(
+                and_(ChangeLog.kind == "server", ChangeLog.name == server),
+                and_(
+                    ChangeLog.kind == "tool",
+                    ChangeLog.name.startswith(f"{server}/", autoescape=True),
+                ),
+            )
+        )
+    rows = (await session.scalars(query)).all()
     return [
         {
             "id": r.id,

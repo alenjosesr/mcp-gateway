@@ -31,6 +31,12 @@ went wrong while building it is in the [build log](https://github.com/alenjosesr
   now only for a first load that failed; a failed refresh shows a line above
   the content and keeps the page
   ([#46](https://github.com/alenjosesr/mcp-gateway/issues/46)).
+- **A server's History no longer empties itself.** It read the newest 200
+  changes of the whole installation and kept this server's, so once 200
+  changes happened elsewhere it said "No changes recorded". It now asks for
+  this server's changes only (`GET /api/activity/changes?server=`), and only
+  while the panel is open instead of every 5 seconds
+  ([#47](https://github.com/alenjosesr/mcp-gateway/issues/47)).
 
 ## 2.0.1 (2026-12-19)
 

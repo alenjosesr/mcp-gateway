@@ -195,3 +195,14 @@ it("keeps the page and an open Edit dialog when a background refresh fails", asy
   expect((within(screen.getByRole("dialog")).getByLabelText("Owner") as HTMLInputElement).value).toBe("half-typed");
   expect(screen.getByRole("table", { name: "Tools of tickets" })).toBeTruthy();
 });
+
+it("asks the gateway for this server's history only, once the panel opens", async () => {
+  const { backend } = open();
+  await screen.findByRole("table", { name: "Tools of tickets" });
+  const changeCalls = () => backend.calls.filter((c) => c.path.startsWith("/api/activity/changes"));
+  expect(changeCalls()).toEqual([]); // nothing while History is closed
+
+  fireEvent.click(screen.getByRole("button", { name: /History/ }));
+  await waitFor(() => expect(changeCalls().map((c) => c.path)).toEqual(["/api/activity/changes?server=tickets&limit=200"]));
+  expect(await screen.findByText("No changes recorded.")).toBeTruthy();
+});
