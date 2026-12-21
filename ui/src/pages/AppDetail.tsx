@@ -108,6 +108,7 @@ export function AppDetailPage() {
       refresh();
     },
   });
+  const canEdit = useCanEdit();
   if (app.isPending) return <LoadingRows rows={6} />;
   if (app.isError && !app.data)
     return (
@@ -121,7 +122,6 @@ export function AppDetailPage() {
     );
   const a = app.data;
   const managed = fromFile(a.source);
-  const canEdit = useCanEdit();
   const toggle = switchState(a.source, a.state);
   const deletable = canDelete(a.source, a.state);
   const empty = rules ? emptyRules(rules) : [];
