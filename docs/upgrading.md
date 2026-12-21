@@ -1,6 +1,6 @@
 # Upgrading
 
-## Upgrading from 2.0.1 to the next release
+## Upgrading from 2.0.1 to 2.1.0
 
 No migrations and no new settings. One change alters what token services
 receive, so check it before you roll out.
@@ -8,7 +8,7 @@ receive, so check it before you roll out.
 ### `service_token` sign-ins: the `resource` field names the server
 
 Token requests carry the `resource` field (RFC 8707) unless the sign-in has
-`send_resource: false`. Up to 2.0.1 it was the gateway's own `/mcp` address
+`send_resource: false`. Before 2.1.0 it was the gateway's own `/mcp` address
 (`MCPGW_AUDIENCE`, by default `<public URL>/mcp`). It now names the server
 the token is for, by its canonical address: the confirmed server address with
 lowercase scheme and host, without the default port, query, fragment or

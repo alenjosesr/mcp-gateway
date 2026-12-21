@@ -10,7 +10,7 @@ What changed in each release. The design behind each one is in
 [ADR 0001](/mcp-gateway/project/design-decisions/), section 23, and what
 went wrong while building it is in the [build log](https://github.com/alenjosesr/mcp-gateway/blob/main/docs/build-log.md).
 
-## Unreleased
+## 2.1.0 (2026-12-21)
 
 Upgrading from 2.0.1: read [docs/upgrading.md](/mcp-gateway/guides/upgrade-to-2/) first. One
 change below alters what token services receive.

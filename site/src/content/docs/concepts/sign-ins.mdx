@@ -171,7 +171,7 @@ Some details:
   one token, so each of their addresses is sent, once per server. A token
   service that wants another value can have it with
   `extra_fields: {resource: …}`. Set `send_resource: false` for token services
-  that refuse unknown fields. Up to 2.0.1 the gateway sent its own `/mcp`
+  that refuse unknown fields. Before 2.1.0 the gateway sent its own `/mcp`
   address here instead.
 - The gateway waits at most 10 seconds for the token service, and reads at most
   64 KB of its answer.
