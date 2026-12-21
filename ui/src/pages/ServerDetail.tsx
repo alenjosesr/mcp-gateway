@@ -8,7 +8,7 @@ import { SecretInput } from "../components/SignInForm";
 import { Table, Td, Th } from "../components/Table";
 import { Traffic } from "../components/Traffic";
 import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
-import { ChangesData, DangerZone, Empty, ErrorBox, Notice, OneLine, PageHeader, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
+import { ChangesData, DangerZone, Empty, ErrorBox, Notice, OneLine, PageHeader, RefreshError, ServerStatus, StepList, ToolState } from "../components/ui/feedback";
 import { DeleteServerDialog } from "../components/DeleteServer";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Checkbox, Field, Input, LoadingRows, Panel, Select, Switch } from "../components/ui/primitives";
@@ -67,7 +67,8 @@ export function ServerDetailPage() {
     },
   });
   if (server.isPending) return <LoadingRows rows={6} />;
-  if (server.isError)
+  // Only a first load that failed replaces the page; a failed refresh keeps it, and any open dialog.
+  if (server.isError && !server.data)
     return (
       <>
         <PageHeader title={name} />
@@ -127,6 +128,7 @@ export function ServerDetailPage() {
           </span>
         </div>
       </PageHeader>
+      <RefreshError error={server.error} what={name} />
 
       {s.problem && (
         <div className="mb-5">

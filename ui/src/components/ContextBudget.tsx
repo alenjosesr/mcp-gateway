@@ -17,7 +17,7 @@ import { approxTokens, endsAllApproved, LEVEL, rulesWithout } from "../lib/budge
 import { ago, dateTime } from "../lib/format";
 import { LIVE } from "../lib/live";
 import { Table, Td, Th } from "./Table";
-import { ErrorBox, Notice } from "./ui/feedback";
+import { ErrorBox, Notice, RefreshError } from "./ui/feedback";
 import { Accordion, ConfirmDialog, useToast } from "./ui/overlay";
 import { Badge, Button, cx, Dot, LoadingRows, Panel } from "./ui/primitives";
 
@@ -81,11 +81,12 @@ export function ContextBudgetPanel({
         <p className="mb-4 text-[13px] text-muted">What the app's model reads before the first question: every tool's name, description and inputs. Fewer tools leave more room for the work, and the model picks the right one more often.</p>
         {budget.isPending ? (
           <LoadingRows rows={3} />
-        ) : budget.isError ? (
+        ) : budget.isError && !b ? (
           <ErrorBox error={budget.error} what="Loading the context budget" onRetry={() => budget.refetch()} />
         ) : (
           b && (
             <div className="grid gap-5">
+              <RefreshError error={budget.error} what="the context budget" className="" />
               {b.state === "off" && <Notice>{app} is switched off, so it gets no tools now. These are the figures for when it is on.</Notice>}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Meter label="Tools" value={b.tool_count} warn={b.thresholds.warn.tools} high={b.thresholds.high.tools} format={(n) => n.toLocaleString()} />

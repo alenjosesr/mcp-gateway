@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppBudget, BudgetTool } from "../api/types";
 import { fakeBackend, renderPage } from "../test/render";
 import { ContextBudgetPanel } from "./ContextBudget";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  focusManager.setFocused(undefined);
+});
 
 const tool = (server: string, name: string, tokens: number, calls: number): BudgetTool => ({
   name: `${server}_${name}`,
@@ -52,6 +56,26 @@ function open(b: AppBudget, props: { rulesDirty?: boolean } = {}) {
   const puts = () => backend.calls.filter((c) => c.method === "PUT");
   return { backend, puts, onRulesChanged };
 }
+
+it("keeps the figures when a background refresh fails", async () => {
+  let down = false;
+  fakeBackend({
+    "GET /api/apps/support/budget": () => {
+      if (down) throw new Error("connection refused");
+      return budget();
+    },
+  });
+  renderPage(<ContextBudgetPanel app="support" />, { path: "/apps/:name", url: "/apps/support" });
+  expect(await screen.findByText("Lean")).toBeTruthy();
+
+  down = true;
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true); // refetches, as coming back to the tab does
+  });
+  expect(await screen.findByText(/Refreshing the context budget didn't work/)).toBeTruthy();
+  expect(screen.getByRole("meter", { name: "Tools" })).toBeTruthy();
+});
 
 describe("levels", () => {
   it("shows a light list as light, with both thresholds on the meters", async () => {

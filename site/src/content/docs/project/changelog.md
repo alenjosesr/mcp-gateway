@@ -24,6 +24,13 @@ went wrong while building it is in the [build log](https://github.com/alenjosesr
   database a few queries per waiting tool. It now reads the new
   `GET /api/approvals/count`
   ([#45](https://github.com/alenjosesr/mcp-gateway/issues/45)).
+- **A failed refresh no longer throws away an open dialog.** When a page's
+  background refresh failed (a short database failover, say), the server,
+  app and settings pages turned into an error page and lost an open edit
+  dialog with what was typed in it, a new secret included. The error page is
+  now only for a first load that failed; a failed refresh shows a line above
+  the content and keeps the page
+  ([#46](https://github.com/alenjosesr/mcp-gateway/issues/46)).
 
 ## 2.0.1 (2026-12-19)
 

@@ -7,7 +7,7 @@ import type { CompanyLoginStatus, SettingsPage as SettingsData } from "../api/ty
 import { AdminKeys } from "../components/AdminKeys";
 import { NotificationChannels } from "../components/NotificationChannels";
 import { Table, Td, Th } from "../components/Table";
-import { Empty, ErrorBox, Notice, OneLine, PageHeader, SectionTitle } from "../components/ui/feedback";
+import { Empty, ErrorBox, Notice, OneLine, PageHeader, RefreshError, SectionTitle } from "../components/ui/feedback";
 import { ConfirmDialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, Checkbox, Dot, Field, Input, LoadingRows, Panel, Select } from "../components/ui/primitives";
 import { EditOnly } from "../lib/role";
@@ -56,7 +56,7 @@ export function SettingsPage() {
   };
 
   if (settings.isPending) return <LoadingRows rows={6} />;
-  if (settings.isError)
+  if (settings.isError && !settings.data)
     return (
       <>
         <PageHeader title="Settings" />
@@ -69,6 +69,7 @@ export function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" question="Where the gateway may connect, who hears about problems, the keys pipelines use, and how this installation is set up." />
+      <RefreshError error={settings.error} what="the settings" />
       {s.left_out.length > 0 && (
         <div className="mb-5">
           <Notice tone="warn" title="Left out of the running settings">

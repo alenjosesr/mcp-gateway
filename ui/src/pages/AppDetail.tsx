@@ -13,7 +13,7 @@ import { emptyRules, RulesEditor } from "../components/RulesEditor";
 import { Table, Td, Th } from "../components/Table";
 import { Traffic } from "../components/Traffic";
 import { UnsavedHint, useUnsavedGuard } from "../components/Unsaved";
-import { CopyButton, DangerZone, ErrorBox, Notice, PageHeader } from "../components/ui/feedback";
+import { CopyButton, DangerZone, ErrorBox, Notice, PageHeader, RefreshError } from "../components/ui/feedback";
 import { DeleteAppDialog } from "../components/DeleteApp";
 import { Accordion, ConfirmDialog, Dialog, useToast } from "../components/ui/overlay";
 import { Badge, Button, ButtonLink, Dot, Field, Input, LoadingRows, Panel, Switch } from "../components/ui/primitives";
@@ -109,7 +109,7 @@ export function AppDetailPage() {
     },
   });
   if (app.isPending) return <LoadingRows rows={6} />;
-  if (app.isError)
+  if (app.isError && !app.data)
     return (
       <>
         <PageHeader title={name} />
@@ -164,6 +164,7 @@ export function AppDetailPage() {
           {a.state === "pruned" && <PrunedBadge source={a.source} />}
         </div>
       </PageHeader>
+      <RefreshError error={app.error} what={name} />
 
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="grid content-start gap-5">

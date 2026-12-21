@@ -49,7 +49,8 @@ export function App() {
       </div>
     );
   }
-  if (auth.isError) {
+  // Only when there is no answer yet: a failed refresh keeps the console, and any open dialog.
+  if (auth.isError && !auth.data) {
     return (
       <div className="mx-auto max-w-lg p-10">
         <ErrorBox error={auth.error} what="Reaching the gateway" onRetry={() => auth.refetch()} />
