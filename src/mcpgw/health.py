@@ -548,9 +548,14 @@ class HealthChecker:
         total = await session.scalar(
             select(func.count()).select_from(Server).where(Server.state == "on")
         )
+        # Only servers that are on, like ``total``: broken drafts must not hide an outage.
         failing = await session.scalar(
-            select(func.count(func.distinct(ServerCopy.server_id))).where(
-                ServerCopy.failures > 0, ServerCopy.last_check_at > now - timedelta(minutes=1)
+            select(func.count(func.distinct(ServerCopy.server_id)))
+            .join(Server, Server.id == ServerCopy.server_id)
+            .where(
+                Server.state == "on",
+                ServerCopy.failures > 0,
+                ServerCopy.last_check_at > now - timedelta(minutes=1),
             )
         )
         doubt = failing >= 3 and failing * 2 > total
