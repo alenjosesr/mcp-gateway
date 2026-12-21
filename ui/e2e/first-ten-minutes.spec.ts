@@ -238,12 +238,13 @@ test("keyboard: skip link, focus ring, dialog traps focus and closes on Esc", as
   expect(outline, "focus ring style").toBe("solid");
 
   await page.goto(`/servers/tickets`);
-  await page.getByRole("button", { name: "Delete" }).focus();
+  await page.getByRole("button", { name: "Delete", exact: true }).focus();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText(APP); // lists the apps using it first
-  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  // Apps use it, so it asks for the name, and that field has the focus.
+  await expect(dialog.getByRole("textbox")).toBeFocused();
   for (let i = 0; i < 4; i++) {
     await page.keyboard.press("Tab");
     expect(await dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
@@ -256,7 +257,7 @@ test("keyboard: skip link, focus ring, dialog traps focus and closes on Esc", as
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole("button", { name: "Delete" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
 
   // Accordions are buttons with aria-expanded.
   const acc = page.getByRole("button", { name: /History/ });
@@ -361,10 +362,10 @@ test("docs sample: fixed API key header with an empty prefix tests green", async
   await expect(page.getByRole("heading", { name: "Set up docs" })).toBeVisible();
   await expect(page.getByText(/Found \d+ tools?/)).toBeVisible({ timeout: 60_000 });
 
-  // Delete from the server page: the dialog says no app uses it.
+  // Discard it from the server page: it's still a draft, so no app uses it.
   await page.goto("/servers/docs");
-  await page.getByRole("button", { name: "Delete" }).click();
-  await expect(page.getByRole("dialog")).toContainText("No app uses it.");
-  await page.getByRole("dialog").getByRole("button", { name: "Delete docs" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("Its setup isn't finished, so no app uses it.");
+  await page.getByRole("dialog").getByRole("button", { name: "Discard draft" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Servers" })).toBeVisible();
 });
