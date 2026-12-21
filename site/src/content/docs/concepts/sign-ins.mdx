@@ -148,7 +148,7 @@ Every setting:
 | `method` | `POST` | `GET` for services that want one. Fields then go in the URL |
 | `grant_type` | `client_credentials` | Empty for services without OAuth grant types |
 | `extra_fields` | none | Other fields to send, such as `scope` or `audience` |
-| `send_resource` | `true` | Send the `resource` field (RFC 8707) that the MCP specification asks for |
+| `send_resource` | `true` | Send the `resource` field (RFC 8707) that the MCP specification asks for: the address of each server using the sign-in |
 | `response.token` | `access_token` | Where the token is in the answer. A dotted path such as `data.token` works |
 | `response.expires_in` | `expires_in` | The lifetime in seconds |
 | `response.expires_in_ms` | none | The lifetime in milliseconds |
@@ -165,9 +165,14 @@ Some details:
   the console warns you. A token URL with plain HTTP gets a warning too.
 - **No token in the answer counts as an error**, even with status 200. The
   console shows the service's message, with the secret replaced by `***`.
-- **The `resource` field** is set to the gateway's own audience
-  ([`MCPGW_AUDIENCE`](/mcp-gateway/reference/settings/#mcpgw_audience)). Set
-  `send_resource: false` for token services that refuse unknown fields.
+- **The `resource` field** (RFC 8707) names the server the token is for, by
+  its canonical address: `https://Tickets.example.com:443/mcp/` is sent as
+  `https://tickets.example.com/mcp`. A sign-in used by several servers shares
+  one token, so each of their addresses is sent, once per server. A token
+  service that wants another value can have it with
+  `extra_fields: {resource: …}`. Set `send_resource: false` for token services
+  that refuse unknown fields. Up to 2.0.1 the gateway sent its own `/mcp`
+  address here instead.
 - The gateway waits at most 10 seconds for the token service, and reads at most
   64 KB of its answer.
 

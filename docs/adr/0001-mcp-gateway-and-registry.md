@@ -347,7 +347,7 @@ servers:
 | The token belongs in another header | `attach`: header name and prefix |
 | Each fetch cancels the previous token | `new_token_cancels_old: true`. All servers and health checks share one stored token, and it is only renewed under the lock |
 
-For standard OAuth we also send the `resource` field the MCP specification asks for. You can switch it off for token services that reject unknown fields.
+For standard OAuth we also send the `resource` field (RFC 8707) the MCP specification asks for. It names the server the token is for, by its canonical address: the server's confirmed address with lowercase scheme and host, without the default port, query, fragment or trailing `/`. Here the gateway is the MCP client and the server is the resource, so the gateway's own `/mcp` address (`MCPGW_AUDIENCE`) is never sent: a server that checks the audience would refuse such a token. A sign-in that serves several servers shares one token, so each server's address is sent, as RFC 8707 allows; adding a server or confirming a new address saves the sign-in, and the next token is fetched for the new list. A token service that wants another value gets it from `extra_fields: {resource: …}`, and `send_resource: false` switches the field off for token services that reject unknown fields. (Until the release after 2.0.1 the gateway sent its own `/mcp` address here, issue #63.)
 
 **Saving a sign-in throws away its current token.** Otherwise "Test again" would keep using a token without the scope you just added. A renewal that started before the save isn't stored.
 

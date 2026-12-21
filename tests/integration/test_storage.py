@@ -186,7 +186,7 @@ async def test_sixteen_renewals_in_two_processes_fetch_once(stack, samples):
             await s.execute(SignInToken.__table__.delete().where(SignInToken.sign_in_id == row.id))
             await s.commit()
         snap = _sign_in(row, vault)
-        keepers = [TokenKeeper(db, vault, resource=None) for db in dbs]
+        keepers = [TokenKeeper(db, vault) for db in dbs]
         hosts = stack.api("GET", "/api/settings").json()["hosts"]
         from mcpgw.egress import HostRule
 

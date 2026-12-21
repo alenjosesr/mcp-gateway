@@ -137,7 +137,7 @@ export default defineConfig({
 						{ label: 'Manage config from Git', slug: 'guides/gitops' },
 						{ label: 'Monitoring', slug: 'guides/monitoring' },
 						{ label: 'Slack and webhooks', slug: 'guides/notifications' },
-						{ label: 'Upgrade from 1.1 to 2', slug: 'guides/upgrade-to-2' },
+						{ label: 'Upgrading', slug: 'guides/upgrade-to-2' },
 						{ label: 'Backup and restore', slug: 'guides/backup-and-restore' },
 						{ label: 'High availability', slug: 'guides/high-availability' },
 						{ label: 'Hardening checklist', slug: 'guides/hardening' },

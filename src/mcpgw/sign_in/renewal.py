@@ -44,13 +44,30 @@ from mcpgw.logs import alert
 from mcpgw.notify import messages
 from mcpgw.notify.outbox import enqueue
 from mcpgw.registry.snapshot import SignInSnap
-from mcpgw.sign_in.service_token import Fetched, FetchError, credential, fetch_token
+from mcpgw.sign_in.service_token import (
+    Fetched,
+    FetchError,
+    credential,
+    fetch_token,
+    resource_urls,
+)
 
 _DB_DOWN = (DBAPIError, OSError, TimeoutError, PoolTimeout)
 log = logging.getLogger("mcpgw.renewal")
 REFUSED_LIMIT = 3
 REFUSED_RETRY = timedelta(minutes=15)
 REVOKED_PER_MINUTE = 5
+
+
+def resources(sign_in: SignInSnap) -> list[str]:
+    """The servers a sign-in's token is for: the confirmed address of each one using it.
+
+    The ``resource`` field of a token request (RFC 8707). Adding a server to a
+    sign-in, or confirming a new address, saves the sign-in, so the next token
+    is fetched for the new list.
+    """
+    servers = sign_in.bound.get("servers", {})
+    return resource_urls(url for name, url in servers.items() if name in sign_in.used_by)
 
 
 class SignInFailed(Exception):
@@ -120,14 +137,12 @@ class TokenKeeper:
         db: Database,
         vault: Vault,
         *,
-        resource: str | None,
         local_setup: bool = False,
         notify_repeat: timedelta = timedelta(minutes=30),
     ):
         self.db = db
         self.notify_repeat = notify_repeat
         self.vault = vault
-        self.resource = resource
         self.local_setup = local_setup
         self.hosts: dict[str, HostRule] = {}
         self._cache: dict[uuid.UUID, Cached] = {}
@@ -257,7 +272,7 @@ class TokenKeeper:
             except _DB_DOWN:
                 raise FetchError(f"the token URL is not allowed: {denied}") from None
         self.fetches += 1
-        return await fetch_token(settings, credential(settings, sign_in.values), self.resource)
+        return await fetch_token(settings, credential(settings, sign_in.values), resources(sign_in))
 
     def _remember(self, sign_in_id: uuid.UUID, token: Cached) -> Cached:
         """Keep a token in memory. Postgres answered or a fetch worked: no more local backoff."""

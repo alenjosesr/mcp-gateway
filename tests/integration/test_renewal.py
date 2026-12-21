@@ -100,7 +100,7 @@ async def _change_version(db: Database, sign_in_id: uuid.UUID) -> None:
 
 def _keeper(db: Database, vault: Vault, *, delay: float = 0.0, error: Exception | None = None):
     """A keeper whose token service answers after ``delay`` seconds, or fails with ``error``."""
-    keeper = TokenKeeper(db, vault, resource=None)
+    keeper = TokenKeeper(db, vault)
 
     async def fetch(_: SignInSnap) -> Fetched:
         keeper.fetches += 1
@@ -320,14 +320,14 @@ async def test_a_host_allowed_after_the_last_snapshot_is_read_from_the_database(
         if "tokens.example" not in hosts:
             raise EgressDenied("tokens.example is not an allowed host.")
 
-    async def fetch_token(settings, secret, resource):
+    async def fetch_token(settings, secret, resources):
         now = datetime.now(UTC)
         return Fetched(Secret("fresh"), now, now + timedelta(minutes=10))
 
     monkeypatch.setattr(renewal, "check_url", check_url)
     monkeypatch.setattr(renewal, "fetch_token", fetch_token)
     db = dbs[0]
-    keeper = TokenKeeper(db, vault, resource=None)
+    keeper = TokenKeeper(db, vault)
     snap = await _snap(db, vault, await _new_sign_in(db, vault))
 
     with pytest.raises(FetchError, match="not an allowed host"):

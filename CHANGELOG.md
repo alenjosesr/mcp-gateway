@@ -6,6 +6,22 @@ went wrong while building it is in the [build log](docs/build-log.md).
 
 ## Unreleased
 
+Upgrading from 2.0.1: read [docs/upgrading.md](docs/upgrading.md) first. One
+change below alters what token services receive.
+
+### Behaviour changes
+
+- **`service_token` asks for a token for the server, not for the gateway
+  ([#63](https://github.com/alenjosesr/mcp-gateway/issues/63)).** The
+  `resource` field (RFC 8707) of a token request was the gateway's own `/mcp`
+  address (`MCPGW_AUDIENCE`). It now names the server the token is for, by its
+  canonical address, as the MCP authorization specification asks; a sign-in
+  that serves several servers sends one `resource` per server. A token
+  service that checks `resource` may now issue tokens with another audience,
+  or refuse a value it doesn't know: see
+  [docs/upgrading.md](docs/upgrading.md) for what to check. To keep the old
+  value, set `extra_fields: {resource: <the old value>}` on the sign-in.
+
 ### Fixes
 
 - **A slow company login no longer holds up every company-token call
