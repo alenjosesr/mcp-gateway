@@ -14,7 +14,7 @@
 # node:24-alpine. The UI is plain HTML, JS and CSS, the same for every
 # architecture, so this stage runs on the build machine's own platform: a
 # cross-build doesn't run npm under emulation.
-FROM --platform=$BUILDPLATFORM docker.io/library/node@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS ui
+FROM --platform=$BUILDPLATFORM docker.io/library/node@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21 AS ui
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
