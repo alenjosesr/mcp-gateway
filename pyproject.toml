@@ -7,16 +7,16 @@ license = "Apache-2.0"
 requires-python = ">=3.13,<3.14"
 authors = [{ name = "Alen Joses" }]
 dependencies = [
-  "fastmcp==4.2.10",
-  "mcp==2.3.0",
-  "fastapi==0.168.3",
+  "fastmcp==4.2.12",
+  "mcp==2.4.1",
+  "fastapi==0.170.1",
   "uvicorn[standard]==0.58.0",
   "pydantic-settings==2.16.4",
   "sqlalchemy[asyncio]==2.1.10",
   "asyncpg==0.32.0",
   "alembic==1.20.1",
   "cryptography==51.0.1",
-  "httpx2==2.18.1",
+  "httpx2==2.18.4",
   "opentelemetry-sdk==1.46.2",
   "opentelemetry-exporter-otlp-proto-http==1.46.2",
   "opentelemetry-exporter-prometheus==0.67b2",
